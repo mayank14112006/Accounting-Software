@@ -1,0 +1,41 @@
+{
+  "documentKind": "purchase_bill",
+  "partyName": "Hindustan Wholesale Hub",
+  "partyGstin": "07AAACH1234F1Z5",
+  "billNumber": "HWH/2026-27/0412",
+  "billDate": "2026-11-18",
+  "placeOfSupplyStateCode": "07",
+  "isReverseCharge": false,
+  "lines": [
+    {
+      "name": "LED Bulb 9W Cool White",
+      "hsnSac": "8539",
+      "qty": 20,
+      "unit": "PCS",
+      "rate": 85.0,
+      "discount": 0,
+      "gstRatePercent": 18,
+      "cessRatePercent": 0,
+      "confidence": 0.96
+    },
+    {
+      "name": "Copper Wire 1.5mm Coil",
+      "hsnSac": "8544",
+      "qty": 5,
+      "unit": "BOX",
+      "rate": 1200.0,
+      "discount": 100.0,
+      "gstRatePercent": 18,
+      "cessRatePercent": 0,
+      "confidence": 0.72
+    }
+  ],
+  "extractedTotal": 8968.0,
+  "confidence": {
+    "partyName": 0.95,
+    "partyGstin": 0.65,
+    "billNumber": 0.94,
+    "billDate": 0.91,
+    "extractedTotal": 0.97
+  }
+}

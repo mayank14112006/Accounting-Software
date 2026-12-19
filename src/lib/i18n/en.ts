@@ -95,7 +95,7 @@ export const en = {
       { label: "Items & Stock CRUD, weighted-average valuation, stock ledger & adjustments", active: true },
       { label: "Vouchers & GST billing (all 9 types, bill-wise settlement, 3 print templates + UPI QR)", active: true },
       { label: "Bank statement import & rules engine (CSV/Excel, no AI)", active: true },
-      { label: "Gemini AI bill & PDF reading with review queue", active: false },
+      { label: "Gemini AI bill & PDF reading with review queue", active: true },
     ],
   },
   uploads: {

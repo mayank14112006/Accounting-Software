@@ -1,0 +1,45 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { confirmAndPostExtractedBill } from "@/lib/services/bill-import.ts";
+import { apiErrorResponse } from "@/lib/api-utils.ts";
+
+const postSchema = z.object({
+  voucherType: z.enum(["purchase", "sales"]),
+  partyId: z.string().min(1, "Select or create a party first."),
+  voucherDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  partyBillNo: z.string().optional().nullable(),
+  placeOfSupplyStateCode: z.string().optional(),
+  isReverseCharge: z.boolean().optional(),
+  lines: z
+    .array(
+      z.object({
+        itemId: z.string().optional().nullable(),
+        description: z.string().optional().nullable(),
+        hsnSac: z.string().optional().nullable(),
+        qtyMilli: z.number().int().positive(),
+        rateTenK: z.number().int().min(0),
+        discountPaise: z.number().int().min(0).optional(),
+        gstRateBps: z.number().int().min(0).max(10000),
+        cessRateBps: z.number().int().min(0).max(10000).optional(),
+      })
+    )
+    .min(1),
+});
+
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ batchId: string }> }
+) {
+  try {
+    const { batchId } = await context.params;
+    const db = getDb();
+    const { businessId } = ensureDefaultWorkspace(db);
+    const body = postSchema.parse(await req.json());
+    const result = confirmAndPostExtractedBill(db, businessId, batchId, body);
+    return NextResponse.json(result, { status: 201 });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}

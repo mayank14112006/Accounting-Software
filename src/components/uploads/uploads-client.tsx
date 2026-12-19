@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FileSpreadsheet, Settings2, UploadCloud } from "lucide-react";
+import { Camera, FileSpreadsheet, ReceiptText, Settings2, Sparkles, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,35 +30,66 @@ interface BankOption {
 interface BatchRow {
   id: string;
   fileName: string;
+  confirmedType: string;
   bankName: string | null;
-  accountNumberMasked: string | null;
   status: string;
   totalRows: number;
-  matchedRows: number;
   postedRows: number;
   balanceCheckPassed: number | null;
   createdAt: string;
 }
 
+interface AiUsageInfo {
+  dailyLimit: number;
+  docsUsedToday: number;
+  remainingToday: number;
+  estimatedCostMicroUsdToday: number;
+  configured: boolean;
+  model: string;
+}
+
 interface UploadsClientProps {
   initialBanks: BankOption[];
   initialBatches: BatchRow[];
+  initialAiUsage: AiUsageInfo;
 }
 
-export function UploadsClient({ initialBanks, initialBatches }: UploadsClientProps) {
+export function UploadsClient({
+  initialBanks,
+  initialBatches,
+  initialAiUsage,
+}: UploadsClientProps) {
   const router = useRouter();
+  const [uploadKind, setUploadKind] = React.useState<"bank_statement" | "bill">("bank_statement");
   const [banks, setBanks] = React.useState(initialBanks);
   const [bankAccountId, setBankAccountId] = React.useState(initialBanks[0]?.id ?? "");
-  const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = React.useState<File[]>([]);
+  const [pdfPassword, setPdfPassword] = React.useState("");
   const [dragOver, setDragOver] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
-  // Quick add bank account
-  const [showAddBank, setShowAddBank] = React.useState(initialBanks.length === 0);
+  const [aiUsage, setAiUsage] = React.useState(initialAiUsage);
+  const [limitInput, setLimitInput] = React.useState(String(initialAiUsage.dailyLimit));
+
+  const [showAddBank, setShowAddBank] = React.useState(false);
   const [newBankName, setNewBankName] = React.useState("");
   const [newBankAcctNo, setNewBankAcctNo] = React.useState("");
   const [newBankIfsc, setNewBankIfsc] = React.useState("");
+
+  const handleFilesPicked = (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const arr = Array.from(list);
+    setSelectedFiles(arr);
+    // Auto-detect type from extension (user can still override with one click)
+    const first = arr[0]!;
+    const lower = first.name.toLowerCase();
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+      setUploadKind("bill");
+    } else if (lower.endsWith(".csv") || lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
+      setUploadKind("bank_statement");
+    }
+  };
 
   const handleQuickAddBank = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,32 +118,74 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
   };
 
   const handleUpload = async () => {
-    if (!selectedFile) {
-      setError("Choose a CSV or Excel statement first.");
-      return;
-    }
-    if (!bankAccountId) {
-      setError("Add and select a bank account first.");
+    if (selectedFiles.length === 0) {
+      setError("Choose at least one file.");
       return;
     }
     setUploading(true);
     setError(null);
     try {
-      const fd = new FormData();
-      fd.append("file", selectedFile);
-      fd.append("bankAccountId", bankAccountId);
-      const res = await fetch("/api/uploads", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Upload failed");
+      if (uploadKind === "bill") {
+        const fd = new FormData();
+        for (const f of selectedFiles) fd.append("files", f);
+        const res = await fetch("/api/uploads/bills", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error ?? "Bill upload failed");
+          return;
+        }
+        const firstBatch = data.batches?.[0]?.batchId;
+        if (firstBatch) {
+          router.push(`/uploads/bills/${firstBatch}`);
+        }
+        router.refresh();
         return;
       }
-      router.push(`/uploads/${data.batch.id}`);
+
+      // Bank statement (CSV / Excel / PDF)
+      const file = selectedFiles[0]!;
+      if (!bankAccountId) {
+        setError("Add and select a bank account first.");
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("bankAccountId", bankAccountId);
+
+      const isPdf = file.name.toLowerCase().endsWith(".pdf");
+      if (isPdf && pdfPassword) {
+        fd.append("password", pdfPassword);
+      }
+      const res = await fetch(isPdf ? "/api/uploads/bank-pdf" : "/api/uploads", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      setPdfPassword(""); // Clear from memory immediately
+      if (!res.ok) {
+        setError(data.error ?? "Statement upload failed");
+        return;
+      }
+      router.push(`/uploads/${data.batch?.id ?? data.batchId}`);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const saveAiLimit = async () => {
+    const val = Number.parseInt(limitInput, 10);
+    if (!Number.isFinite(val) || val < 0) return;
+    const res = await fetch("/api/ai/usage", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dailyLimit: val }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      setAiUsage((prev) => ({ ...prev, ...d }));
     }
   };
 
@@ -122,7 +195,7 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{en.uploads.title}</h1>
           <p className="text-sm text-[var(--color-muted-foreground)] max-w-2xl">
-            {en.uploads.subtitle}
+            Upload bank statements (CSV, Excel, PDF) or bill photos (JPG, PNG, PDF). Review before posting.
           </p>
         </div>
         <Link href="/uploads/rules">
@@ -133,60 +206,116 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
         </Link>
       </div>
 
+      {/* AI Cost Guard Strip */}
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Sparkles className="h-3.5 w-3.5 text-[var(--color-primary)]" />
+              <span>Gemini AI ({aiUsage.model})</span>
+            </span>
+            <Badge variant={aiUsage.configured ? "success" : "warning"}>
+              {aiUsage.configured ? "Key configured" : "GEMINI_API_KEY not set"}
+            </Badge>
+            <span>
+              Today: <strong className="tabular-nums">{aiUsage.docsUsedToday}</strong> /{" "}
+              <strong className="tabular-nums">{aiUsage.dailyLimit}</strong> docs
+            </span>
+            <span className="text-[var(--color-subtle-foreground)]">
+              Est. cost: ${(aiUsage.estimatedCostMicroUsdToday / 1000000).toFixed(4)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Label htmlFor="ai-limit" className="text-xs">Daily limit</Label>
+            <Input
+              id="ai-limit"
+              type="number"
+              min={0}
+              value={limitInput}
+              onChange={(e) => setLimitInput(e.target.value)}
+              className="h-7 w-20 text-xs tabular-nums"
+            />
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void saveAiLimit()}>
+              {en.common.save}
+            </Button>
+          </div>
+        </div>
+      </Card>
+
       {error && (
         <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           {error}
         </div>
       )}
 
-      {/* Drag & Drop Upload Card */}
+      {/* Drag & Drop Area */}
       <Card>
         <CardContent className="p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-            <div className="space-y-1 flex-1 max-w-sm">
-              <Label htmlFor="bank-select">{en.uploads.bankAccount}</Label>
-              <Select
-                id="bank-select"
-                value={bankAccountId}
-                onChange={(e) => setBankAccountId(e.target.value)}
-              >
-                <option value="">Select bank...</option>
-                {banks.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.bankName} {b.accountNumberMasked ? `(${b.accountNumberMasked})` : ""}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <Button variant="outline" size="sm" onClick={() => setShowAddBank((v) => !v)}>
-              {en.uploads.addBankQuick}
+          {/* One-click type toggle */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant={uploadKind === "bank_statement" ? "default" : "outline"}
+              onClick={() => setUploadKind("bank_statement")}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Bank Statement (CSV / Excel / PDF)</span>
+            </Button>
+            <Button
+              size="sm"
+              variant={uploadKind === "bill" ? "default" : "outline"}
+              onClick={() => setUploadKind("bill")}
+            >
+              <ReceiptText className="h-3.5 w-3.5" />
+              <span>Bill Photo / PDF (AI)</span>
             </Button>
           </div>
+
+          {uploadKind === "bank_statement" && (
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="space-y-1 flex-1 max-w-sm">
+                <Label htmlFor="bank-select">{en.uploads.bankAccount}</Label>
+                <Select
+                  id="bank-select"
+                  value={bankAccountId}
+                  onChange={(e) => setBankAccountId(e.target.value)}
+                >
+                  <option value="">Select bank...</option>
+                  {banks.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.bankName} {b.accountNumberMasked ? `(${b.accountNumberMasked})` : ""}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setShowAddBank((v) => !v)}>
+                {en.uploads.addBankQuick}
+              </Button>
+              {selectedFiles[0]?.name.toLowerCase().endsWith(".pdf") && (
+                <div className="space-y-1 w-48">
+                  <Label htmlFor="pdf-pwd">PDF password (never stored)</Label>
+                  <Input
+                    id="pdf-pwd"
+                    type="password"
+                    autoComplete="off"
+                    value={pdfPassword}
+                    onChange={(e) => setPdfPassword(e.target.value)}
+                    placeholder="If protected"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {showAddBank && (
             <form
               onSubmit={handleQuickAddBank}
               className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-3"
             >
-              <Input
-                required
-                placeholder={en.uploads.rules.bankName}
-                value={newBankName}
-                onChange={(e) => setNewBankName(e.target.value)}
-              />
-              <Input
-                placeholder={en.uploads.rules.accountNo}
-                value={newBankAcctNo}
-                onChange={(e) => setNewBankAcctNo(e.target.value)}
-              />
-              <Input
-                placeholder={en.uploads.rules.ifsc}
-                value={newBankIfsc}
-                onChange={(e) => setNewBankIfsc(e.target.value.toUpperCase())}
-              />
-              <Button type="submit" size="sm">
-                {en.common.save}
-              </Button>
+              <Input required placeholder={en.uploads.rules.bankName} value={newBankName} onChange={(e) => setNewBankName(e.target.value)} />
+              <Input placeholder={en.uploads.rules.accountNo} value={newBankAcctNo} onChange={(e) => setNewBankAcctNo(e.target.value)} />
+              <Input placeholder={en.uploads.rules.ifsc} value={newBankIfsc} onChange={(e) => setNewBankIfsc(e.target.value.toUpperCase())} />
+              <Button type="submit" size="sm">{en.common.save}</Button>
             </form>
           )}
 
@@ -199,8 +328,7 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
             onDrop={(e) => {
               e.preventDefault();
               setDragOver(false);
-              const f = e.dataTransfer.files?.[0];
-              if (f) setSelectedFile(f);
+              handleFilesPicked(e.dataTransfer.files);
             }}
             className={`rounded-[8px] border-2 border-dashed p-8 text-center transition-colors ${
               dragOver
@@ -209,29 +337,49 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
             }`}
           >
             <UploadCloud className="h-8 w-8 mx-auto text-[var(--color-primary)] mb-2" />
-            <div className="text-sm font-medium">{en.uploads.dropTitle}</div>
-            <p className="text-xs text-[var(--color-subtle-foreground)] mt-1">
-              {en.uploads.dropHint}
-            </p>
+            <div className="text-sm font-medium">
+              {uploadKind === "bill"
+                ? "Drag & drop bill photos (JPG/PNG) or PDFs"
+                : en.uploads.dropTitle}
+            </div>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
               <label className="cursor-pointer">
                 <input
                   type="file"
-                  accept=".csv,.xlsx,.xls"
+                  multiple={uploadKind === "bill"}
+                  accept={uploadKind === "bill" ? "image/*,.pdf" : ".csv,.xlsx,.xls,.pdf"}
                   className="sr-only"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => handleFilesPicked(e.target.files)}
                 />
                 <span className="inline-flex h-9 items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 text-sm font-medium hover:bg-[var(--color-surface-muted)]">
                   {en.uploads.selectFile}
                 </span>
               </label>
-              {selectedFile && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-foreground)]">
-                  <FileSpreadsheet className="h-4 w-4 text-[var(--color-success)]" />
-                  <span>{selectedFile.name}</span>
+
+              {uploadKind === "bill" && (
+                <label className="cursor-pointer sm:hidden">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="sr-only"
+                    onChange={(e) => handleFilesPicked(e.target.files)}
+                  />
+                  <span className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 text-sm font-medium">
+                    <Camera className="h-4 w-4" />
+                    <span>Camera</span>
+                  </span>
+                </label>
+              )}
+
+              {selectedFiles.length > 0 && (
+                <span className="text-xs font-medium text-[var(--color-foreground)]">
+                  {selectedFiles.length === 1
+                    ? selectedFiles[0]!.name
+                    : `${selectedFiles.length} files selected`}
                 </span>
               )}
-              <Button onClick={() => void handleUpload()} disabled={uploading || !selectedFile}>
+              <Button onClick={() => void handleUpload()} disabled={uploading || selectedFiles.length === 0}>
                 {uploading ? en.uploads.uploading : en.uploads.uploadButton}
               </Button>
             </div>
@@ -251,10 +399,9 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
             <TableRow>
               <TableHead>{en.common.date}</TableHead>
               <TableHead>File</TableHead>
-              <TableHead>{en.uploads.bankAccount}</TableHead>
+              <TableHead>Type</TableHead>
               <TableHead className="text-right">Rows</TableHead>
               <TableHead className="text-right">Posted</TableHead>
-              <TableHead>Check</TableHead>
               <TableHead>{en.common.status}</TableHead>
               <TableHead className="text-right">{en.common.actions}</TableHead>
             </TableRow>
@@ -262,53 +409,45 @@ export function UploadsClient({ initialBanks, initialBatches }: UploadsClientPro
           <TableBody>
             {initialBatches.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center py-8 text-[var(--color-muted-foreground)]">
+                <TableCell colSpan={7} className="text-center py-8 text-[var(--color-muted-foreground)]">
                   {en.uploads.noBatches}
                 </TableCell>
               </TableRow>
             ) : (
-              initialBatches.map((b) => (
-                <TableRow key={b.id}>
-                  <TableCell>{formatDateDDMMYYYY(b.createdAt.slice(0, 10))}</TableCell>
-                  <TableCell className="font-medium max-w-[220px] truncate">{b.fileName}</TableCell>
-                  <TableCell className="text-xs text-[var(--color-muted-foreground)]">
-                    {b.bankName ?? "—"}
-                  </TableCell>
-                  <TableCell className="tabular-nums-money">{b.totalRows}</TableCell>
-                  <TableCell className="tabular-nums-money">{b.postedRows}</TableCell>
-                  <TableCell>
-                    {b.balanceCheckPassed === 1 ? (
-                      <Badge variant="success">{en.uploads.review.balanced}</Badge>
-                    ) : b.balanceCheckPassed === 0 ? (
-                      <Badge variant="danger">{en.uploads.review.mismatch}</Badge>
-                    ) : (
-                      "—"
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant={
-                        b.status === "posted"
-                          ? "success"
-                          : b.status === "failed_retry"
-                            ? "danger"
-                            : b.status === "undone"
-                              ? "neutral"
-                              : "warning"
-                      }
-                    >
-                      {en.uploads.statuses[b.status as keyof typeof en.uploads.statuses] ?? b.status}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Link href={`/uploads/${b.id}`}>
-                      <Button variant="outline" size="sm">
-                        {en.uploads.openReview}
-                      </Button>
-                    </Link>
-                  </TableCell>
-                </TableRow>
-              ))
+              initialBatches.map((b) => {
+                const href = b.confirmedType === "bill" ? `/uploads/bills/${b.id}` : `/uploads/${b.id}`;
+                return (
+                  <TableRow key={b.id}>
+                    <TableCell>{formatDateDDMMYYYY(b.createdAt.slice(0, 10))}</TableCell>
+                    <TableCell className="font-medium max-w-[220px] truncate">{b.fileName}</TableCell>
+                    <TableCell className="text-xs capitalize">{b.confirmedType.replace("_", " ")}</TableCell>
+                    <TableCell className="tabular-nums-money">{b.totalRows}</TableCell>
+                    <TableCell className="tabular-nums-money">{b.postedRows}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          b.status === "posted"
+                            ? "success"
+                            : b.status === "failed_retry"
+                              ? "danger"
+                              : b.status === "undone"
+                                ? "neutral"
+                                : "warning"
+                        }
+                      >
+                        {en.uploads.statuses[b.status as keyof typeof en.uploads.statuses] ?? b.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Link href={href}>
+                        <Button variant="outline" size="sm">
+                          {en.uploads.openReview}
+                        </Button>
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
             )}
           </TableBody>
         </Table>

@@ -506,6 +506,33 @@ export function BankReviewClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {counts.suspense > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  const res = await fetch(`/api/uploads/${batch.id}/ai-suggest`, {
+                    method: "POST",
+                  });
+                  const d = await res.json();
+                  if (!res.ok) {
+                    setError(d.error ?? "AI suggestion failed");
+                    return;
+                  }
+                  await reloadDetail();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI suggest unmatched ({counts.suspense})</span>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"

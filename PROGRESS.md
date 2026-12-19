@@ -3,29 +3,31 @@
 Project build status across phases.
 
 ## Current Phase
-- **Phase 3: Bank Statement Import (CSV/Excel, no AI)** — Complete (awaiting approval to begin Phase 4)
+- **Phase 4: Gemini Bill/PDF Extraction, Background Worker Queue & Cost Guard** — Complete (awaiting Phase 5 screen list approval + "continue")
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
 - **Phase 0 (`2ae7b97`):** Project setup, Drizzle SQLite schema (29 tables, WAL mode, FK enforcement), migration, Tally-style Chart of Accounts seed, design system, `en.ts`, and `AppShell`.
 - **Phase 1 (`a136d6f`):** Exact integer math/rounding/GST/stock helpers, accounting engine (double-entry, audit log, period lock, ledgers, Trial Balance), Parties & Items CRUD + ledgers + stock adjustments, live dashboard shell, 22/22 tests.
 - **Phase 2 (`f7a7a8d`):** Shared voucher engine (all 9 types), GST + stock/COGS + back-dated COGS sync, bill-wise settlement, offline UPI QR + 3 print templates, demo data loader/clearer, keyboard-first entry & registers, 26/26 tests.
-- **Phase 3:**
-  - Installed approved Section 2 packages: `papaparse`, `@types/papaparse`, `exceljs`.
-  - Added anonymised Indian bank CSV fixtures (`fixtures/bank-{sbi,hdfc,icici,axis,kotak}.csv` + `sample-bank-statement.csv`).
-  - Built code-based CSV/Excel parser (`src/lib/bank/parser.ts`): header auto-detection, saved column mapping signature, flexible Indian date parsing, strict integer paise amounts, SHA-256 `rowFingerprint` duplicate hash, and `opening + credits - debits = closing` balance check.
-  - Built priority rules matcher (`src/lib/bank/matcher.ts`): (1) saved user rules by priority → (2) exact/fuzzy party name match → (3) `Suspense A/c` fallback.
-  - Built bank import service (`src/lib/services/bank-import.ts`) + 10 API routes (`/api/bank-accounts`, `/api/bank-rules`, `/api/uploads/*`): local file storage in `./data/uploads/`, duplicate detection across prior batches, learn-rule-on-correction, `approve-high`, atomic batch posting (`receipt`/`payment`/`contra`/`journal`), and `undo` import (cancels posted vouchers cleanly).
-  - Built UI screens: `/uploads` (drag-and-drop CSV/Excel + quick bank account creator + batch history), `/uploads/[batchId]` (manual mapping step + hero review screen with balance check strip, filters, confidence badges, inline ledger editing, save-rule prompt, `Approve all high-confidence`, `Post confirmed`, `Undo import`), `/uploads/rules` (bank accounts & priority rules manager). Enabled sidebar & floating `+ Upload` button.
-  - Checks: `35/35` Vitest tests passed (all 6 CSV fixtures + Excel `.xlsx` + rules priority + dedup + post + undo TB balance check), `tsc --noEmit` 0 errors, `next build` clean across 39 routes.
+- **Phase 3 (`0e2203e`):** CSV/Excel bank statement import (`papaparse`, `exceljs`), 5 bank fixtures + sample CSV, auto-detect & saved column mapping, priority rules engine, duplicate detection, balance check, batch posting, undo import, 35/35 tests.
+- **Phase 4:**
+  - Installed approved Section 2 package: `pdfjs-dist`.
+  - Server-side-only Gemini REST client (`src/lib/ai/gemini.ts`) using native `fetch`, structured JSON output, Zod validation, **retry once on invalid JSON**, `needs_manual_entry` fallback, `failed_retry` preservation on errors/timeouts.
+  - Strict AI rules (`src/lib/ai/schemas.ts`): account-number masking before AI calls, code recomputation of every line/tax/total (`verifyAndRecomputeBill`), `hasTotalMismatch` flagging, micro-USD cost estimator.
+  - Fuzzy matching (`src/lib/ai/fuzzy.ts`): party (GSTIN exact → normalized/token similarity) & item (name + HSN similarity).
+  - Password-protected PDF detection (`src/lib/ai/pdf-text.ts`) via `pdfjs-dist`; passwords are kept strictly in memory for the single call and never stored.
+  - DB-backed background worker queue (`src/lib/jobs/worker.ts`) using `jobs` table + daily cost guard (`settings` + `ai_usage_logs`).
+  - Bill import & bank PDF services (`src/lib/services/bill-import.ts`) + 8 API routes (`/api/ai/usage`, `/api/uploads/bills/*`, `/api/uploads/bank-pdf`, `/api/uploads/[batchId]/ai-suggest`).
+  - UI: Multi-file/camera bill photo & PDF upload + AI usage cost-guard strip on `/uploads`, `"AI suggest unmatched"` button on bank review (only sends `suspense` rows), and side-by-side **Bill Review** screen (`/uploads/bills/[batchId]`) with original preview, total-mismatch & duplicate alerts, confidence highlights, PDF unlock/retry, one-tap Create party/item, and Confirm & Post into books + stock.
+  - Checks: `40/40` Vitest tests passed, `tsc --noEmit` 0 errors, `next build` clean across 48 routes.
 
 ## Next Up
-- **Phase 4:** Google Gemini API (server-side only via native `fetch` + Zod structured JSON): bill photos & PDF/scanned bank statements, DB-backed background worker queue (`jobs` table), confidence flags, code arithmetic verification, stock updates, fuzzy matching, password-protected PDF support, daily cost guard.
+- **Phase 5:** All V1 reports with drill-down, Excel/PDF export, GST summary (`GSTR-1`, `GSTR-3B`, HSN summary), Tally-importable XML export, and full dashboard wiring. (*Requires screen list approval first.*)
 
 ## Not Built Yet (Scheduled in Later Phases)
-- Gemini extraction, background worker queue, PDF/bill photo reading & cost guard (Phase 4)
-- Full V1 reports with drill-down, Excel/PDF exports, GST summary, Tally XML export (Phase 5)
-- Global search (`Ctrl+K`), undo, backup/restore, settings, wizard, roles enforcement (Phase 6)
+- Full V1 reports, exports, GST summary & Tally XML (Phase 5)
+- Global search (`Ctrl+K`), undo, backup/restore, settings, first-run wizard, roles enforcement, CSV opening balance import (Phase 6)
 
 ## Known Bugs
 - None.

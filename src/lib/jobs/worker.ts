@@ -1,0 +1,223 @@
+import { and, asc, eq, lte } from "drizzle-orm";
+import type { AppDb } from "@/db/index.ts";
+import { jobs, settings } from "@/db/schema/core.ts";
+import { aiUsageLogs } from "@/db/schema/imports.ts";
+import { newId } from "../accounting/engine.ts";
+import { estimateGeminiCostMicroUsd } from "../ai/schemas.ts";
+
+export const DEFAULT_DAILY_AI_LIMIT = 50;
+
+export function getAiDailyLimit(db: AppDb, businessId: string): number {
+  const row = db
+    .select()
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, "ai_daily_doc_limit")))
+    .get();
+  if (!row) return DEFAULT_DAILY_AI_LIMIT;
+  try {
+    const parsed = JSON.parse(row.valueJson) as { limit?: number };
+    return typeof parsed.limit === "number" && parsed.limit >= 0 ? parsed.limit : DEFAULT_DAILY_AI_LIMIT;
+  } catch {
+    return DEFAULT_DAILY_AI_LIMIT;
+  }
+}
+
+export function setAiDailyLimit(db: AppDb, businessId: string, limit: number): number {
+  const clean = Math.max(0, Math.floor(limit));
+  const now = new Date().toISOString();
+  const existing = db
+    .select()
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, "ai_daily_doc_limit")))
+    .get();
+  if (existing) {
+    db.update(settings)
+      .set({ valueJson: JSON.stringify({ limit: clean }), updatedAt: now })
+      .where(eq(settings.id, existing.id))
+      .run();
+  } else {
+    db.insert(settings)
+      .values({
+        id: newId("set"),
+        businessId,
+        key: "ai_daily_doc_limit",
+        valueJson: JSON.stringify({ limit: clean }),
+        updatedAt: now,
+      })
+      .run();
+  }
+  return clean;
+}
+
+export function getAiUsageSummary(db: AppDb, businessId: string, date = new Date().toISOString().slice(0, 10)) {
+  const limit = getAiDailyLimit(db, businessId);
+  const todayRows = db
+    .select()
+    .from(aiUsageLogs)
+    .where(and(eq(aiUsageLogs.businessId, businessId), eq(aiUsageLogs.usageDate, date)))
+    .all();
+
+  const docsUsedToday = todayRows
+    .filter((r) => r.status === "success" || r.status === "retry")
+    .reduce((s, r) => s + r.documentCount, 0);
+  const estimatedCostMicroUsdToday = todayRows.reduce(
+    (s, r) => s + r.estimatedCostMicroUsd,
+    0
+  );
+
+  return {
+    date,
+    dailyLimit: limit,
+    docsUsedToday,
+    remainingToday: Math.max(0, limit - docsUsedToday),
+    limitReached: docsUsedToday >= limit,
+    estimatedCostMicroUsdToday,
+  };
+}
+
+export function logAiUsage(
+  db: AppDb,
+  entry: {
+    businessId: string;
+    model: string;
+    batchId?: string | null;
+    inputTokens: number;
+    outputTokens: number;
+    status: "success" | "retry" | "failed";
+    errorMessage?: string | null;
+    documentCount?: number;
+  }
+) {
+  const now = new Date().toISOString();
+  db.insert(aiUsageLogs)
+    .values({
+      id: newId("aiu"),
+      businessId: entry.businessId,
+      usageDate: now.slice(0, 10),
+      model: entry.model,
+      documentCount: entry.documentCount ?? 1,
+      inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens,
+      estimatedCostMicroUsd: estimateGeminiCostMicroUsd(entry.inputTokens, entry.outputTokens),
+      batchId: entry.batchId ?? null,
+      status: entry.status,
+      errorMessage: entry.errorMessage ?? null,
+      createdAt: now,
+    })
+    .run();
+}
+
+export function enqueueJob(
+  db: AppDb,
+  input: {
+    businessId: string;
+    type: string;
+    payload: Record<string, unknown>;
+    maxAttempts?: number;
+  }
+): string {
+  const id = newId("job");
+  const now = new Date().toISOString();
+  db.insert(jobs)
+    .values({
+      id,
+      businessId: input.businessId,
+      type: input.type,
+      payloadJson: JSON.stringify(input.payload),
+      status: "pending",
+      attempts: 0,
+      maxAttempts: input.maxAttempts ?? 2,
+      runAfter: now,
+      lockedAt: null,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+  return id;
+}
+
+export type JobHandler = (
+  db: AppDb,
+  job: { id: string; businessId: string; type: string; payload: Record<string, unknown> }
+) => Promise<void>;
+
+/**
+ * Simple DB-backed worker loop (no Redis). Claims pending jobs due now, executes handler,
+ * marks completed, or retries / moves to dead status on error.
+ */
+export async function processPendingJobs(
+  db: AppDb,
+  handlers: Record<string, JobHandler>,
+  maxJobs = 5
+): Promise<{ processed: number; failed: number }> {
+  let processed = 0;
+  let failed = 0;
+
+  for (let i = 0; i < maxJobs; i++) {
+    const now = new Date().toISOString();
+    const next = db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.status, "pending"), lte(jobs.runAfter, now)))
+      .orderBy(asc(jobs.createdAt))
+      .get();
+    if (!next) break;
+
+    db.update(jobs)
+      .set({
+        status: "processing",
+        attempts: next.attempts + 1,
+        lockedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(jobs.id, next.id))
+      .run();
+
+    const handler = handlers[next.type];
+    if (!handler) {
+      db.update(jobs)
+        .set({
+          status: "dead",
+          lastError: `Unknown job type: ${next.type}`,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(jobs.id, next.id))
+        .run();
+      failed += 1;
+      continue;
+    }
+
+    try {
+      const payload = JSON.parse(next.payloadJson) as Record<string, unknown>;
+      await handler(db, {
+        id: next.id,
+        businessId: next.businessId,
+        type: next.type,
+        payload,
+      });
+      db.update(jobs)
+        .set({ status: "completed", lockedAt: null, updatedAt: new Date().toISOString() })
+        .where(eq(jobs.id, next.id))
+        .run();
+      processed += 1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Job failed";
+      const attempts = next.attempts + 1;
+      const isDead = attempts >= next.maxAttempts;
+      db.update(jobs)
+        .set({
+          status: isDead ? "failed" : "pending",
+          lastError: msg,
+          lockedAt: null,
+          runAfter: new Date(Date.now() + 5000).toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(jobs.id, next.id))
+        .run();
+      failed += 1;
+    }
+  }
+
+  return { processed, failed };
+}
