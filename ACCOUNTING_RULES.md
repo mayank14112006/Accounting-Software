@@ -1,0 +1,109 @@
+# ACCOUNTING_RULES.md
+
+Non-negotiable accounting, GST, and inventory rules enforced by the application. Written for CA / accountant review.
+
+## 1. Precision & Numeric Storage
+
+| Quantity | Storage Unit | Example |
+|---|---|---|
+| Money (INR) | Integer **paise** (`10^-2` ₹) | ₹1,234.56 → `123456` |
+| Stock Quantity | Integer **thousandths** (`10^-3` unit) | 2.500 kg → `2500` |
+| Unit Rate | Integer **ten-thousandths** (`10^-4` ₹) | ₹12.3456 → `123456` |
+| Tax Rate (GST/Cess) | Integer **basis points** (`10^-2` %) | 18.00% → `1800` |
+
+- Floating-point arithmetic is **never** stored or persisted for money, tax, or balances.
+- **Single rounding helper**: half-up rounding to nearest integer paise, used uniformly across all calculations.
+
+## 2. Double-Entry Bookkeeping
+
+- Every **posted** voucher produces `journal_lines` inside a single SQLite database transaction.
+- Invariant: `SUM(debit_paise) === SUM(credit_paise)` for every posted voucher. Any imbalance rejects the entire transaction (atomic rollback).
+- A voucher, its `voucher_lines`, `journal_lines`, `stock_movements`, `bill_allocations`, and `audit_logs` record are committed together or not at all.
+- Draft vouchers do **not** create `journal_lines` or `stock_movements`.
+
+## 3. Chart of Accounts (Tally-Style Hierarchy)
+
+Primary groups and standard ledgers seeded automatically:
+
+- **Capital Account** (Equity): Owner's Capital, Drawings
+- **Loans (Liability)**: Secured Loans, Unsecured Loans, Bank OD/CC
+- **Current Liabilities**:
+  - Sundry Creditors (party sub-ledgers)
+  - Duties & Taxes: GST Output CGST, GST Output SGST, GST Output IGST, GST Output Cess, TDS Payable
+  - Provisions / Other Current Liabilities
+- **Fixed Assets**: Furniture & Fixtures, Office Equipment, Computers, Vehicles, Accumulated Depreciation
+- **Current Assets**:
+  - Cash-in-Hand: Cash
+  - Bank Accounts (one ledger per bank account)
+  - Sundry Debtors (party sub-ledgers)
+  - Stock-in-Hand (Inventory asset)
+  - Deposits / Advances / Other Current Assets: GST Input CGST, GST Input SGST, GST Input IGST, GST Input Cess, TDS Receivable
+- **Sales Accounts**: Sales (Taxable / Exempt / Nil-rated / Non-GST), Sales Returns
+- **Purchase Accounts**: Purchases (Taxable / Exempt / Nil-rated / Non-GST), Purchase Returns
+- **Direct Income**: Freight Collected, Service Income
+- **Direct Expenses**: Freight Inward, Cost of Goods Sold (COGS)
+- **Indirect Income**: Discount Received, Interest Received, Miscellaneous Income
+- **Indirect Expenses**: Bank Charges, Interest Paid, Discount Allowed, Rent, Salaries, Electricity, Office Expenses, Round-off
+- **Suspense A/c**: Suspense (for unmatched imported bank entries pending classification)
+
+## 4. Party Ledgers & Bill-Wise Settlement
+
+- Every customer/supplier has a dedicated ledger with opening balance (Dr/Cr), running balance, and explicit **Dr / Cr** indicator.
+- Indian formatting: `₹1,23,456.00 Dr` / `₹1,23,456.00 Cr`.
+- Amount in words uses the Indian system (`Thousand`, `Lakh`, `Crore`).
+- Settlement reference types:
+  - **New Reference** (`new_ref`): created by Sales/Purchase Invoice or Opening Balance bill.
+  - **Against Reference** (`against_ref`): Receipt, Payment, Credit Note, or Debit Note settled against a specific bill (full or partial).
+  - **Advance** (`advance`): Payment/Receipt received before an invoice exists.
+  - **On Account** (`on_account`): Lump-sum settlement not tied to a specific bill.
+- Aging buckets computed from due date (or voucher date when no credit days): `0–30`, `31–60`, `61–90`, `90+` days.
+
+## 5. Immutability, Corrections & Audit Trail
+
+- Posted records are **never silently deleted**.
+- Every `create`, `alter`, `cancel`, `delete` (draft only), `lock`, `unlock`, `import`, and `undo` writes an `audit_logs` record with actor, timestamp, old JSON snapshot, new JSON snapshot, and optional reason.
+- Corrections to posted vouchers:
+  - **Alter**: updates voucher and atomically replaces journal/stock/bill impact while logging full before/after JSON snapshots.
+  - **Cancel**: sets voucher status to `cancelled`, retains its original voucher number (blocks silent reuse), and posts reversing entries so net ledger and stock effect becomes zero.
+
+## 6. Financial Year & Dates
+
+- Financial year runs **1 April to 31 March** (e.g., `FY 2026-27`: `2026-04-01` to `2027-03-31`).
+- Voucher numbering series support prefix, suffix, zero-padding, and automatic FY reset. Duplicate numbers within `(business, voucher_type, financial_year)` are blocked.
+- All UI and report dates display as `DD/MM/YYYY`.
+
+## 7. GST Rules (India)
+
+- **Place of Supply**:
+  - Same state (`business.state_code === place_of_supply_state_code`) → **CGST + SGST** (50% / 50% split of tax rate).
+  - Different state (`business.state_code !== place_of_supply_state_code`) → **IGST** (100% of tax rate).
+- **Per-line calculation**:
+  - Taxable value computed from `qty × rate − line_discount`.
+  - If **tax-inclusive**, taxable value is back-calculated from inclusive amount: `inclusive × 10000 / (10000 + gst_rate_bps + cess_rate_bps)` rounded to paise, with tax derived cleanly so `taxable + taxes === inclusive`.
+  - CGST, SGST, IGST, and Cess are computed per line, rounded to paise, then summed at invoice level.
+  - Note: for intra-state split, CGST = `round(tax / 2)` and SGST = `tax - cgst` when ensuring exact sum for odd paise on inclusive amounts, or each rounded half-up from half rate on exclusive amounts (documented and tested in Phase 1).
+- **Invoice Round-off**: Net grand total rounded to nearest whole rupee (`₹1.00 = 100 paise`); difference posted to the `Round-off` ledger.
+- **Supported treatments**: HSN/SAC, per-item GST rate, Cess, Reverse Charge (RCM), Composition (Bill of Supply, no tax collected), Exempt, Nil-rated, Non-GST.
+- **GSTIN validation**: 15-character Indian format check AND official mod-36 checksum verification.
+
+## 8. Inventory & Weighted Average Cost
+
+- Purchases (and opening stock) **add** quantity and value to stock.
+- Sales **reduce** quantity at the current weighted-average cost and post **COGS** (`Dr COGS`, `Cr Stock-in-Hand`).
+- Formula for new weighted average cost after an inward movement:
+  `new_avg_cost_ten_k = round((prev_value_paise + inward_value_paise) * 100000 / (prev_qty_milli + inward_qty_milli))`
+  (Wait: verify unit scaling! `value_paise` is ₹×100; `qty_milli` is unit×1000; rate `ten_k` is ₹×10000. So `(value_paise / 100) / (qty_milli / 1000) * 10000 = value_paise * 100000 / qty_milli`. Exact scaling verified!)
+- **Back-dated entries**: inserting, altering, or cancelling a stock movement dated earlier than existing movements triggers deterministic recalculation of all subsequent movements for that item (in order of `movement_date, movement_seq, id`) and updates the corresponding COGS journal lines.
+- **Negative stock**: configurable warning (non-blocking by default). When quantity dips to/below zero, average cost is held at last known non-negative average cost until positive inward stock resumes.
+
+## 9. Period Locking
+
+- Closed accounting periods (`period_locks.is_locked = 1`) reject any create, alter, or cancel of vouchers dated inside `[from_date, to_date]`.
+
+## 10. AI Rules
+
+- AI only extracts and suggests; it never posts directly to the books.
+- Every AI output is validated with Zod schemas and lands in the review queue.
+- Code always recomputes line amounts, taxes, and totals; discrepancies against AI-extracted totals are explicitly flagged for human review.
+- Bank row classification priority: (1) saved user rules → (2) exact/fuzzy party match in code → (3) Gemini AI for remainder.
+- Account numbers masked before sending to Gemini; PDF passwords are never persisted.
