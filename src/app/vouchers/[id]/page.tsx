@@ -1,0 +1,42 @@
+import { notFound } from "next/navigation";
+import { getDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { getVoucherDetail } from "@/lib/services/vouchers.ts";
+import { buildWhatsAppReminderUrl } from "@/lib/services/parties.ts";
+import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money.ts";
+import { VoucherDetailClient } from "@/components/vouchers/voucher-detail-client";
+
+export const dynamic = "force-dynamic";
+
+export default async function VoucherDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const db = getDb();
+  const { businessId } = ensureDefaultWorkspace(db);
+
+  let detail;
+  try {
+    detail = getVoucherDetail(db, businessId, id);
+  } catch {
+    notFound();
+  }
+
+  const msg = `Hello ${detail.party?.name ?? ""}, ${detail.voucher.voucherNumber} dated ${formatDateDDMMYYYY(
+    detail.voucher.voucherDate
+  )} for ${formatINR(detail.voucher.grandTotalPaise)} from ${detail.business.name}. Thank you.`;
+  const waUrl = buildWhatsAppReminderUrl(detail.party?.phone, msg);
+
+  return (
+    <VoucherDetailClient
+      voucher={detail.voucher}
+      party={detail.party}
+      lines={detail.lines}
+      journalLines={detail.journalLines}
+      allocations={detail.allocations}
+      waUrl={waUrl}
+    />
+  );
+}

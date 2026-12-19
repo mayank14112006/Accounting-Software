@@ -2,9 +2,10 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  ChevronDown,
   FileSpreadsheet,
   HelpCircle,
   Home,
@@ -33,9 +34,9 @@ interface NavItem {
 const SIDEBAR_ITEMS: NavItem[] = [
   { href: "/", label: en.nav.dashboard, icon: Home, enabled: true },
   { href: "/uploads", label: en.nav.uploads, icon: Upload, enabled: false },
-  { href: "/sales", label: en.nav.sales, icon: ReceiptText, enabled: false },
-  { href: "/purchases", label: en.nav.purchases, icon: ShoppingCart, enabled: false },
-  { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: false },
+  { href: "/sales", label: en.nav.sales, icon: ReceiptText, enabled: true },
+  { href: "/purchases", label: en.nav.purchases, icon: ShoppingCart, enabled: true },
+  { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: true },
   { href: "/parties", label: en.nav.parties, icon: Users, enabled: true },
   { href: "/items", label: en.nav.items, icon: Package, enabled: true },
   { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: false },
@@ -44,10 +45,22 @@ const SIDEBAR_ITEMS: NavItem[] = [
 
 const MOBILE_NAV_ITEMS: NavItem[] = [
   SIDEBAR_ITEMS[0]!,
+  SIDEBAR_ITEMS[2]!,
   SIDEBAR_ITEMS[5]!,
   SIDEBAR_ITEMS[6]!,
-  SIDEBAR_ITEMS[1]!,
-  SIDEBAR_ITEMS[7]!,
+  SIDEBAR_ITEMS[4]!,
+];
+
+const NEW_MENU_ITEMS = [
+  { label: en.vouchers.types.sales, href: "/vouchers/new?type=sales" },
+  { label: en.vouchers.types.bill_of_supply, href: "/vouchers/new?type=bill_of_supply" },
+  { label: en.vouchers.types.purchase, href: "/vouchers/new?type=purchase" },
+  { label: en.vouchers.types.receipt, href: "/vouchers/new?type=receipt" },
+  { label: en.vouchers.types.payment, href: "/vouchers/new?type=payment" },
+  { label: en.vouchers.types.credit_note, href: "/vouchers/new?type=credit_note" },
+  { label: en.vouchers.types.debit_note, href: "/vouchers/new?type=debit_note" },
+  { label: en.vouchers.types.journal, href: "/vouchers/new?type=journal" },
+  { label: en.vouchers.types.contra, href: "/vouchers/new?type=contra" },
 ];
 
 export interface AppShellProps {
@@ -62,7 +75,9 @@ export function AppShell({
   fyLabel = en.app.defaultFyLabel,
 }: AppShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
+  const [newMenuOpen, setNewMenuOpen] = React.useState(false);
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -74,16 +89,36 @@ export function AppShell({
           target.tagName === "SELECT" ||
           target.isContentEditable);
 
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        const key = event.key.toLowerCase();
+        if (key === "s") {
+          event.preventDefault();
+          router.push("/vouchers/new?type=sales");
+          return;
+        }
+        if (key === "p") {
+          event.preventDefault();
+          router.push("/vouchers/new?type=purchase");
+          return;
+        }
+        if (key === "r") {
+          event.preventDefault();
+          router.push("/vouchers/new?type=receipt");
+          return;
+        }
+      }
+
       if (event.key === "?" && !isEditable) {
         event.preventDefault();
         setShortcutsOpen((prev) => !prev);
-      } else if (event.key === "Escape" && shortcutsOpen) {
-        setShortcutsOpen(false);
+      } else if (event.key === "Escape") {
+        if (shortcutsOpen) setShortcutsOpen(false);
+        if (newMenuOpen) setNewMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcutsOpen]);
+  }, [shortcutsOpen, newMenuOpen, router]);
 
   return (
     <div className="min-h-screen flex bg-[var(--color-background)] text-[var(--color-foreground)]">
@@ -156,7 +191,7 @@ export function AppShell({
             <Badge variant="neutral">{fyLabel}</Badge>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 relative">
             <button
               type="button"
               disabled
@@ -172,15 +207,37 @@ export function AppShell({
               </kbd>
             </button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              disabled
-              title={en.quickActions.comingInPhase}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{en.nav.newMenu.replace("+ ", "")}</span>
-            </Button>
+            <div className="relative">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setNewMenuOpen((prev) => !prev)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{en.nav.newMenu.replace("+ ", "")}</span>
+                <ChevronDown className="h-3 w-3" />
+              </Button>
+              {newMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setNewMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-1 w-48 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] py-1 z-40">
+                    {NEW_MENU_ITEMS.map((item) => (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setNewMenuOpen(false)}
+                        className="block px-3 py-1.5 text-sm text-[var(--color-foreground)] hover:bg-[var(--color-surface-muted)]"
+                      >
+                        {item.label}
+                      </Link>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
 
             <Button
               variant="ghost"
@@ -220,7 +277,10 @@ export function AppShell({
       >
         {MOBILE_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = pathname === item.href;
+          const isActive =
+            item.href === "/"
+              ? pathname === "/"
+              : pathname === item.href || pathname.startsWith(`${item.href}/`);
           return (
             <Link
               key={item.href}

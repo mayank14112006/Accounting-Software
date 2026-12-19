@@ -1,0 +1,392 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, Ban, MessageCircle, Printer, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { en } from "@/lib/i18n/en";
+import {
+  amountInWordsINR,
+  formatBps,
+  formatDateDDMMYYYY,
+  formatINR,
+  formatQty,
+  formatRate,
+} from "@/lib/accounting/money";
+
+interface VoucherDetailProps {
+  voucher: {
+    id: string;
+    voucherType: string;
+    voucherNumber: string;
+    voucherDate: string;
+    dueDate: string | null;
+    status: string;
+    narration: string | null;
+    partyBillNo: string | null;
+    taxableTotalPaise: number;
+    cgstTotalPaise: number;
+    sgstTotalPaise: number;
+    igstTotalPaise: number;
+    cessTotalPaise: number;
+    roundOffPaise: number;
+    grandTotalPaise: number;
+    cancelReason: string | null;
+  };
+  party: { id: string; name: string; gstin: string | null; phone: string | null } | null;
+  lines: Array<{
+    id: string;
+    description: string | null;
+    hsnSac: string | null;
+    qtyMilli: number;
+    rateTenK: number;
+    discountPaise: number;
+    taxableValuePaise: number;
+    gstRateBps: number;
+    cgstPaise: number;
+    sgstPaise: number;
+    igstPaise: number;
+    lineTotalPaise: number;
+  }>;
+  journalLines: Array<{
+    id: string;
+    accountName: string;
+    debitPaise: number;
+    creditPaise: number;
+    isReversal: number;
+  }>;
+  allocations: Array<{
+    id: string;
+    allocationType: string;
+    refNumber: string | null;
+    amountPaise: number;
+  }>;
+  waUrl: string | null;
+}
+
+const PRINTABLE = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
+
+export function VoucherDetailClient({
+  voucher,
+  party,
+  lines,
+  journalLines,
+  allocations,
+  waUrl,
+}: VoucherDetailProps) {
+  const router = useRouter();
+  const [cancelOpen, setCancelOpen] = React.useState(false);
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const handleCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/vouchers/${voucher.id}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to cancel voucher");
+        return;
+      }
+      setCancelOpen(false);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to cancel voucher");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const typeLabel =
+    en.vouchers.types[voucher.voucherType as keyof typeof en.vouchers.types] ??
+    voucher.voucherType;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <Link
+            href="/vouchers"
+            className="inline-flex items-center gap-1 text-xs text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{en.vouchers.title}</span>
+          </Link>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl font-semibold tracking-tight font-mono">
+              {voucher.voucherNumber}
+            </h1>
+            <Badge variant="neutral">{typeLabel}</Badge>
+            <Badge
+              variant={
+                voucher.status === "posted"
+                  ? "success"
+                  : voucher.status === "cancelled"
+                    ? "danger"
+                    : "neutral"
+              }
+            >
+              {en.vouchers.statuses[voucher.status as keyof typeof en.vouchers.statuses] ??
+                voucher.status}
+            </Badge>
+          </div>
+          <div className="text-xs text-[var(--color-subtle-foreground)] flex flex-wrap gap-3">
+            <span>Date: {formatDateDDMMYYYY(voucher.voucherDate)}</span>
+            {voucher.dueDate && <span>Due: {formatDateDDMMYYYY(voucher.dueDate)}</span>}
+            {party && (
+              <Link href={`/parties/${party.id}`} className="text-[var(--color-primary)] hover:underline">
+                {party.name}
+              </Link>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {PRINTABLE.has(voucher.voucherType) && (
+            <Link href={`/vouchers/${voucher.id}/print`}>
+              <Button variant="outline" size="sm">
+                <Printer className="h-3.5 w-3.5" />
+                <span>{en.common.print}</span>
+              </Button>
+            </Link>
+          )}
+          {waUrl && (
+            <a href={waUrl} target="_blank" rel="noopener noreferrer">
+              <Button variant="outline" size="sm">
+                <MessageCircle className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                <span>{en.common.shareWhatsApp}</span>
+              </Button>
+            </a>
+          )}
+          {voucher.status === "posted" && (
+            <Button variant="danger" size="sm" onClick={() => setCancelOpen(true)}>
+              <Ban className="h-3.5 w-3.5" />
+              <span>{en.vouchers.detail.cancelVoucher}</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {voucher.status === "cancelled" && voucher.cancelReason && (
+        <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+          Cancelled: {voucher.cancelReason}
+        </div>
+      )}
+
+      {/* Line Items */}
+      {lines.length > 0 && (
+        <Card className="overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              {en.vouchers.detail.linesTitle}
+            </CardTitle>
+          </CardHeader>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{en.vouchers.form.description}</TableHead>
+                <TableHead>{en.vouchers.form.hsn}</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.qty}</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.rate}</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.taxable}</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.gst}</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.lineTotal}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {lines.map((l) => (
+                <TableRow key={l.id}>
+                  <TableCell>{l.description ?? "—"}</TableCell>
+                  <TableCell className="font-mono text-xs">{l.hsnSac ?? "—"}</TableCell>
+                  <TableCell className="tabular-nums-money">{formatQty(l.qtyMilli)}</TableCell>
+                  <TableCell className="tabular-nums-money">{formatRate(l.rateTenK)}</TableCell>
+                  <TableCell className="tabular-nums-money">
+                    {formatINR(l.taxableValuePaise, { showSymbol: false })}
+                  </TableCell>
+                  <TableCell className="tabular-nums-money text-xs">
+                    {formatBps(l.gstRateBps)}
+                  </TableCell>
+                  <TableCell className="tabular-nums-money font-medium">
+                    {formatINR(l.lineTotalPaise, { showSymbol: false })}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <CardContent className="p-4 flex flex-col sm:flex-row justify-between gap-4 border-t border-[var(--color-border)] bg-[var(--color-surface-muted)]/20">
+            <div className="text-xs text-[var(--color-muted-foreground)] max-w-md">
+              <span className="font-medium text-[var(--color-foreground)]">
+                {en.vouchers.detail.amountInWords}:{" "}
+              </span>
+              {amountInWordsINR(voucher.grandTotalPaise)}
+            </div>
+            <div className="w-64 space-y-1 text-sm">
+              {voucher.cgstTotalPaise > 0 && (
+                <div className="flex justify-between text-xs">
+                  <span>{en.vouchers.form.cgst}</span>
+                  <span className="tabular-nums-money">{formatINR(voucher.cgstTotalPaise)}</span>
+                </div>
+              )}
+              {voucher.sgstTotalPaise > 0 && (
+                <div className="flex justify-between text-xs">
+                  <span>{en.vouchers.form.sgst}</span>
+                  <span className="tabular-nums-money">{formatINR(voucher.sgstTotalPaise)}</span>
+                </div>
+              )}
+              {voucher.igstTotalPaise > 0 && (
+                <div className="flex justify-between text-xs">
+                  <span>{en.vouchers.form.igst}</span>
+                  <span className="tabular-nums-money">{formatINR(voucher.igstTotalPaise)}</span>
+                </div>
+              )}
+              <div className="flex justify-between font-semibold text-base pt-1 border-t border-[var(--color-border)]">
+                <span>{en.vouchers.form.grandTotal}</span>
+                <span className="tabular-nums-money">{formatINR(voucher.grandTotalPaise)}</span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Bill-wise Allocations */}
+      {allocations.length > 0 && (
+        <Card className="overflow-hidden">
+          <CardHeader>
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              {en.vouchers.detail.allocationsTitle}
+            </CardTitle>
+          </CardHeader>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{en.vouchers.form.allocationType}</TableHead>
+                <TableHead>Ref No.</TableHead>
+                <TableHead className="text-right">{en.vouchers.form.amount}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {allocations.map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell className="capitalize text-xs">
+                    {a.allocationType.replace("_", " ")}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{a.refNumber ?? "—"}</TableCell>
+                  <TableCell className="tabular-nums-money font-medium">
+                    {formatINR(a.amountPaise)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+
+      {/* Double-Entry Journal Impact */}
+      <Card className="overflow-hidden">
+        <CardHeader>
+          <CardTitle className="text-[var(--color-foreground)] font-semibold">
+            {en.vouchers.detail.journalTitle}
+          </CardTitle>
+        </CardHeader>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{en.vouchers.form.account}</TableHead>
+              <TableHead className="text-right">{en.vouchers.form.debit}</TableHead>
+              <TableHead className="text-right">{en.vouchers.form.credit}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {journalLines.map((jl) => (
+              <TableRow key={jl.id} className={jl.isReversal === 1 ? "opacity-65 italic" : undefined}>
+                <TableCell>
+                  {jl.accountName}
+                  {jl.isReversal === 1 && (
+                    <Badge variant="danger" className="ml-2">
+                      Reversal
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="tabular-nums-money">
+                  {jl.debitPaise > 0 ? formatINR(jl.debitPaise, { showSymbol: false }) : ""}
+                </TableCell>
+                <TableCell className="tabular-nums-money">
+                  {jl.creditPaise > 0 ? formatINR(jl.creditPaise, { showSymbol: false }) : ""}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+
+      {/* Cancel Modal */}
+      {cancelOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setCancelOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border)]">
+              <h2 className="text-base font-semibold">{en.vouchers.detail.cancelTitle}</h2>
+              <Button variant="ghost" size="icon" onClick={() => setCancelOpen(false)} aria-label={en.common.close}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <form onSubmit={handleCancel} className="mt-4 space-y-3">
+              <p className="text-xs text-[var(--color-muted-foreground)]">
+                {en.vouchers.detail.cancelDescription}
+              </p>
+              {error && (
+                <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+                  {error}
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label htmlFor="cancel-reason">{en.vouchers.detail.cancelReason}</Label>
+                <Input
+                  id="cancel-reason"
+                  required
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" onClick={() => setCancelOpen(false)}>
+                  {en.common.close}
+                </Button>
+                <Button variant="danger" type="submit" disabled={busy}>
+                  {busy ? en.common.saving : en.vouchers.detail.confirmCancel}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

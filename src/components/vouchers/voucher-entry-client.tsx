@@ -1,0 +1,1056 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import { AlertTriangle, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { en } from "@/lib/i18n/en";
+import { GST_RATE_BPS_OPTIONS, INDIAN_STATES } from "@/lib/constants/gst";
+import {
+  formatBps,
+  formatDateDDMMYYYY,
+  formatINR,
+  parseQtyToMilli,
+  parseRateToTenK,
+  parseRupeesToPaise,
+} from "@/lib/accounting/money";
+import {
+  computeInvoiceTotals,
+  computeLineGst,
+  isInterstateSupply,
+} from "@/lib/accounting/gst";
+import type { VoucherType } from "@/lib/accounting/engine";
+
+interface PartyOption {
+  id: string;
+  name: string;
+  type: string;
+  stateCode: string;
+  accountId: string;
+}
+
+interface ItemOption {
+  id: string;
+  name: string;
+  hsnSac: string | null;
+  gstRateBps: number;
+  cessRateBps: number;
+  saleRateTenK: number;
+  purchaseRateTenK: number;
+  isTaxInclusiveSale: boolean;
+  isTaxInclusivePurchase: boolean;
+  baseUnitId: string;
+  unitCode: string;
+  avgCostTenK: number;
+  currentQtyMilli: number;
+}
+
+interface AccountOption {
+  id: string;
+  code: string;
+  name: string;
+  groupCode: string;
+  groupName: string;
+  isPartyLedger: number;
+  isBankAccount: number;
+}
+
+interface OpenBill {
+  id: string;
+  refNumber: string;
+  refDate: string;
+  dueDate: string;
+  pendingAmountPaise: number;
+  overdueDays: number;
+}
+
+interface LineDraft {
+  key: string;
+  itemId: string;
+  description: string;
+  hsnSac: string;
+  qty: string;
+  rate: string;
+  discount: string;
+  gstRateBps: string;
+  isTaxInclusive: boolean;
+}
+
+interface JournalDraft {
+  key: string;
+  accountId: string;
+  debit: string;
+  credit: string;
+}
+
+interface VoucherEntryClientProps {
+  initialType: VoucherType;
+  businessStateCode: string;
+  parties: PartyOption[];
+  items: ItemOption[];
+  accounts: AccountOption[];
+}
+
+function makeLine(): LineDraft {
+  return {
+    key: Math.random().toString(36).slice(2, 10),
+    itemId: "",
+    description: "",
+    hsnSac: "",
+    qty: "1",
+    rate: "0",
+    discount: "0",
+    gstRateBps: "1800",
+    isTaxInclusive: false,
+  };
+}
+
+function makeJournalLine(): JournalDraft {
+  return {
+    key: Math.random().toString(36).slice(2, 10),
+    accountId: "",
+    debit: "",
+    credit: "",
+  };
+}
+
+export function VoucherEntryClient({
+  initialType,
+  businessStateCode,
+  parties,
+  items,
+  accounts,
+}: VoucherEntryClientProps) {
+  const router = useRouter();
+  const [voucherType, setVoucherType] = React.useState<VoucherType>(initialType);
+  const [voucherDate, setVoucherDate] = React.useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [voucherNumber, setVoucherNumber] = React.useState("");
+  const [partyId, setPartyId] = React.useState("");
+  const [placeOfSupply, setPlaceOfSupply] = React.useState(businessStateCode);
+  const [partyBillNo, setPartyBillNo] = React.useState("");
+  const [isReverseCharge, setIsReverseCharge] = React.useState(false);
+  const [narration, setNarration] = React.useState("");
+  const [idempotencyKey] = React.useState(
+    () => `vch_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  // Item mode lines
+  const [lines, setLines] = React.useState<LineDraft[]>([makeLine()]);
+
+  // Receipt / Payment state
+  const cashBankAccounts = React.useMemo(
+    () => accounts.filter((a) => a.groupCode === "CASH_IN_HAND" || a.groupCode === "BANK_ACCOUNTS"),
+    [accounts]
+  );
+  const [cashBankAccountId, setCashBankAccountId] = React.useState(
+    () => cashBankAccounts[0]?.id ?? ""
+  );
+  const [settlementMode, setSettlementMode] = React.useState<"party" | "ledger">("party");
+  const [counterAccountId, setCounterAccountId] = React.useState("");
+  const [amount, setAmount] = React.useState("");
+  const [openBills, setOpenBills] = React.useState<OpenBill[]>([]);
+  const [billAllocAmounts, setBillAllocAmounts] = React.useState<Record<string, string>>({});
+  const [remainderMode, setRemainderMode] = React.useState<"advance" | "on_account">("on_account");
+
+  // Journal / Contra lines
+  const [journalDrafts, setJournalDrafts] = React.useState<JournalDraft[]>([
+    makeJournalLine(),
+    makeJournalLine(),
+  ]);
+
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [warnings, setWarnings] = React.useState<Array<{ code: string; message: string }>>([]);
+
+  const isItemMode =
+    voucherType === "sales" ||
+    voucherType === "bill_of_supply" ||
+    voucherType === "purchase" ||
+    voucherType === "credit_note" ||
+    voucherType === "debit_note";
+  const isMoneyMode = voucherType === "receipt" || voucherType === "payment";
+  const isJournalMode = voucherType === "journal" || voucherType === "contra";
+
+  // Auto-set place of supply when party changes + fetch open bills for Receipt/Payment
+  React.useEffect(() => {
+    const p = parties.find((x) => x.id === partyId);
+    if (p) {
+      setPlaceOfSupply(p.stateCode);
+    }
+    if (isMoneyMode && settlementMode === "party" && partyId) {
+      fetch(`/api/parties/${partyId}/open-bills?asOfDate=${voucherDate}`)
+        .then((r) => r.json())
+        .then((data) => {
+          setOpenBills(data.bills ?? []);
+          setBillAllocAmounts({});
+        })
+        .catch(() => setOpenBills([]));
+    } else {
+      setOpenBills([]);
+      setBillAllocAmounts({});
+    }
+  }, [partyId, isMoneyMode, settlementMode, voucherDate, parties]);
+
+  // Live GST computation for item vouchers
+  const isInterstate = isInterstateSupply(businessStateCode, placeOfSupply);
+  const isTaxExemptDoc = voucherType === "bill_of_supply";
+
+  const computedLineResults = React.useMemo(() => {
+    return lines.map((l) => {
+      try {
+        const qtyMilli = parseQtyToMilli(l.qty || "0");
+        const rateTenK = parseRateToTenK(l.rate || "0");
+        const discountPaise = parseRupeesToPaise(l.discount || "0");
+        const gstRateBps = Number.parseInt(l.gstRateBps || "0", 10) || 0;
+        return computeLineGst({
+          qtyMilli: Math.max(0, qtyMilli),
+          rateTenK: Math.max(0, rateTenK),
+          discountPaise: Math.max(0, discountPaise),
+          gstRateBps,
+          isTaxInclusive: l.isTaxInclusive,
+          isInterstate,
+          isTaxExemptDocument: isTaxExemptDoc,
+        });
+      } catch {
+        return {
+          grossAmountPaise: 0,
+          discountPaise: 0,
+          taxableValuePaise: 0,
+          cgstPaise: 0,
+          sgstPaise: 0,
+          igstPaise: 0,
+          cessPaise: 0,
+          totalTaxPaise: 0,
+          lineTotalPaise: 0,
+        };
+      }
+    });
+  }, [lines, isInterstate, isTaxExemptDoc]);
+
+  const invoiceTotals = React.useMemo(
+    () => computeInvoiceTotals(computedLineResults, true),
+    [computedLineResults]
+  );
+
+  // Live balance check for Journal/Contra
+  const journalSums = React.useMemo(() => {
+    let dr = 0;
+    let cr = 0;
+    for (const j of journalDrafts) {
+      try {
+        dr += parseRupeesToPaise(j.debit || "0");
+        cr += parseRupeesToPaise(j.credit || "0");
+      } catch {
+        // ignore invalid mid-typing
+      }
+    }
+    return { dr, cr, balanced: dr > 0 && dr === cr };
+  }, [journalDrafts]);
+
+  const handleItemSelect = (lineKey: string, itemId: string) => {
+    const it = items.find((i) => i.id === itemId);
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.key !== lineKey) return l;
+        if (!it) return { ...l, itemId: "" };
+        const isPurchaseSide = voucherType === "purchase" || voucherType === "debit_note";
+        const rate = isPurchaseSide ? it.purchaseRateTenK : it.saleRateTenK;
+        const incl = isPurchaseSide ? it.isTaxInclusivePurchase : it.isTaxInclusiveSale;
+        return {
+          ...l,
+          itemId: it.id,
+          description: it.name,
+          hsnSac: it.hsnSac ?? "",
+          rate: String(rate / 10000),
+          gstRateBps: String(it.gstRateBps),
+          isTaxInclusive: incl,
+        };
+      })
+    );
+  };
+
+  const addLine = React.useCallback(() => {
+    if (isItemMode) setLines((p) => [...p, makeLine()]);
+    if (isJournalMode) setJournalDrafts((p) => [...p, makeJournalLine()]);
+  }, [isItemMode, isJournalMode]);
+
+  const removeLastOrLine = React.useCallback(
+    (key?: string) => {
+      if (isItemMode) {
+        setLines((p) => (p.length <= 1 ? p : key ? p.filter((x) => x.key !== key) : p.slice(0, -1)));
+      }
+      if (isJournalMode) {
+        setJournalDrafts((p) =>
+          p.length <= 2 ? p : key ? p.filter((x) => x.key !== key) : p.slice(0, -1)
+        );
+      }
+    },
+    [isItemMode, isJournalMode]
+  );
+
+  const submitVoucher = React.useCallback(async () => {
+    setError(null);
+    setWarnings([]);
+    setSaving(true);
+    try {
+      let payload: Record<string, unknown> = {
+        voucherType,
+        voucherDate,
+        voucherNumber: voucherNumber.trim() || undefined,
+        narration: narration.trim() || null,
+        idempotencyKey,
+      };
+
+      if (isItemMode) {
+        payload = {
+          ...payload,
+          partyId,
+          placeOfSupplyStateCode: placeOfSupply,
+          partyBillNo: partyBillNo.trim() || null,
+          isReverseCharge,
+          lines: lines.map((l) => ({
+            itemId: l.itemId || null,
+            description: l.description.trim() || null,
+            hsnSac: l.hsnSac.trim() || null,
+            qtyMilli: parseQtyToMilli(l.qty || "0"),
+            rateTenK: parseRateToTenK(l.rate || "0"),
+            discountPaise: parseRupeesToPaise(l.discount || "0"),
+            gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0,
+            isTaxInclusive: l.isTaxInclusive,
+          })),
+        };
+      } else if (isMoneyMode) {
+        const totalPaise = parseRupeesToPaise(amount || "0");
+        const allocations: Array<Record<string, unknown>> = [];
+        if (settlementMode === "party" && partyId) {
+          let allocatedSum = 0;
+          for (const b of openBills) {
+            const rawVal = billAllocAmounts[b.id];
+            if (!rawVal || rawVal.trim() === "") continue;
+            const allocPaise = parseRupeesToPaise(rawVal);
+            if (allocPaise > 0) {
+              allocations.push({
+                allocationType: "against_ref",
+                billReferenceId: b.id,
+                amountPaise: allocPaise,
+              });
+              allocatedSum += allocPaise;
+            }
+          }
+          const remainder = totalPaise - allocatedSum;
+          if (remainder > 0) {
+            allocations.push({
+              allocationType: remainderMode,
+              amountPaise: remainder,
+            });
+          }
+        }
+
+        payload = {
+          ...payload,
+          cashBankAccountId,
+          partyId: settlementMode === "party" ? partyId : null,
+          counterAccountId: settlementMode === "ledger" ? counterAccountId : null,
+          amountPaise: totalPaise,
+          allocations,
+        };
+      } else {
+        payload = {
+          ...payload,
+          journalLines: journalDrafts
+            .filter((j) => j.accountId && (j.debit || j.credit))
+            .map((j) => ({
+              accountId: j.accountId,
+              debitPaise: parseRupeesToPaise(j.debit || "0"),
+              creditPaise: parseRupeesToPaise(j.credit || "0"),
+            })),
+        };
+      }
+
+      const res = await fetch("/api/vouchers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to save voucher");
+        return;
+      }
+
+      if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+        setWarnings(data.warnings);
+      }
+      router.push(`/vouchers/${data.voucher.id}`);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save voucher");
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    voucherType,
+    voucherDate,
+    voucherNumber,
+    narration,
+    idempotencyKey,
+    isItemMode,
+    isMoneyMode,
+    partyId,
+    placeOfSupply,
+    partyBillNo,
+    isReverseCharge,
+    lines,
+    amount,
+    settlementMode,
+    openBills,
+    billAllocAmounts,
+    remainderMode,
+    cashBankAccountId,
+    counterAccountId,
+    journalDrafts,
+    router,
+  ]);
+
+  // Keyboard-first shortcuts: Ctrl+S save, Ctrl+N add line, Ctrl+D delete line, Esc cancel
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void submitVoucher();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        addLine();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        removeLastOrLine();
+      } else if (e.key === "Escape") {
+        router.back();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitVoucher, addLine, removeLastOrLine, router]);
+
+  const pickerAccounts =
+    voucherType === "contra"
+      ? cashBankAccounts
+      : accounts.filter((a) => a.isPartyLedger === 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {en.vouchers.types[voucherType]}
+          </h1>
+          <p className="text-xs text-[var(--color-subtle-foreground)]">
+            {en.vouchers.form.shortcutHint}
+          </p>
+        </div>
+
+        <Select
+          value={voucherType}
+          onChange={(e) => setVoucherType(e.target.value as VoucherType)}
+          className="w-48"
+        >
+          {(Object.keys(en.vouchers.types) as VoucherType[]).map((t) => (
+            <option key={t} value={t}>
+              {en.vouchers.types[t]}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      {error && (
+        <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+          {error}
+        </div>
+      )}
+
+      {warnings.length > 0 && (
+        <div className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)] space-y-1">
+          <div className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            <span>{en.vouchers.form.warningsTitle}</span>
+          </div>
+          {warnings.map((w, i) => (
+            <div key={i}>{w.message}</div>
+          ))}
+        </div>
+      )}
+
+      <Card>
+        <CardContent className="p-4 space-y-4">
+          {/* Common Header */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="vch-date">{en.vouchers.form.voucherDate}</Label>
+              <Input
+                id="vch-date"
+                type="date"
+                value={voucherDate}
+                onChange={(e) => setVoucherDate(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="vch-no">{en.vouchers.form.voucherNumber}</Label>
+              <Input
+                id="vch-no"
+                value={voucherNumber}
+                onChange={(e) => setVoucherNumber(e.target.value)}
+              />
+            </div>
+
+            {isItemMode && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="vch-party">{en.vouchers.form.party}</Label>
+                  <Select
+                    id="vch-party"
+                    value={partyId}
+                    onChange={(e) => setPartyId(e.target.value)}
+                  >
+                    <option value="">{en.vouchers.form.selectParty}</option>
+                    {parties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="vch-pos">{en.vouchers.form.placeOfSupply}</Label>
+                  <Select
+                    id="vch-pos"
+                    value={placeOfSupply}
+                    onChange={(e) => setPlaceOfSupply(e.target.value)}
+                  >
+                    {INDIAN_STATES.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.code} - {s.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </>
+            )}
+
+            {isMoneyMode && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="vch-cash-bank">{en.vouchers.form.cashBankAccount}</Label>
+                  <Select
+                    id="vch-cash-bank"
+                    value={cashBankAccountId}
+                    onChange={(e) => setCashBankAccountId(e.target.value)}
+                  >
+                    {cashBankAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="vch-amt">{en.vouchers.form.amount}</Label>
+                  <Input
+                    id="vch-amt"
+                    className="tabular-nums-money font-semibold"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="0.00"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Item mode options */}
+          {isItemMode && (voucherType === "purchase" || voucherType === "debit_note") && (
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="space-y-1 w-56">
+                <Label htmlFor="vch-party-bill">{en.vouchers.form.partyBillNo}</Label>
+                <Input
+                  id="vch-party-bill"
+                  value={partyBillNo}
+                  onChange={(e) => setPartyBillNo(e.target.value)}
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--color-muted-foreground)] mt-5">
+                <input
+                  type="checkbox"
+                  checked={isReverseCharge}
+                  onChange={(e) => setIsReverseCharge(e.target.checked)}
+                />
+                <span>{en.vouchers.form.reverseCharge}</span>
+              </label>
+            </div>
+          )}
+
+          {/* ITEM LINES GRID */}
+          {isItemMode && (
+            <div className="space-y-2">
+              <div className="overflow-x-auto border border-[var(--color-border)] rounded-[6px]">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-[var(--color-surface-muted)] border-b border-[var(--color-border)]">
+                    <tr>
+                      <th className="p-2 text-left">{en.vouchers.form.item}</th>
+                      <th className="p-2 text-left w-24">{en.vouchers.form.hsn}</th>
+                      <th className="p-2 text-right w-20">{en.vouchers.form.qty}</th>
+                      <th className="p-2 text-right w-28">{en.vouchers.form.rate}</th>
+                      <th className="p-2 text-right w-24">{en.vouchers.form.discount}</th>
+                      {!isTaxExemptDoc && (
+                        <>
+                          <th className="p-2 text-left w-24">{en.vouchers.form.gst}</th>
+                          <th className="p-2 text-center w-12">{en.vouchers.form.inclusive}</th>
+                        </>
+                      )}
+                      <th className="p-2 text-right w-28">{en.vouchers.form.taxable}</th>
+                      <th className="p-2 text-right w-28">{en.vouchers.form.lineTotal}</th>
+                      <th className="p-2 w-10"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lines.map((line, idx) => {
+                      const res = computedLineResults[idx]!;
+                      return (
+                        <tr key={line.key} className="border-b border-[var(--color-border)] last:border-0">
+                          <td className="p-1.5 min-w-[200px]">
+                            <Select
+                              className="h-8 text-xs"
+                              value={line.itemId}
+                              onChange={(e) => handleItemSelect(line.key, e.target.value)}
+                            >
+                              <option value="">{en.vouchers.form.description}...</option>
+                              {items.map((it) => (
+                                <option key={it.id} value={it.id}>
+                                  {it.name} ({it.unitCode})
+                                </option>
+                              ))}
+                            </Select>
+                            {!line.itemId && (
+                              <Input
+                                className="h-7 text-xs mt-1"
+                                placeholder={en.vouchers.form.description}
+                                value={line.description}
+                                onChange={(e) =>
+                                  setLines((p) =>
+                                    p.map((x) =>
+                                      x.key === line.key ? { ...x, description: e.target.value } : x
+                                    )
+                                  )
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              className="h-8 text-xs font-mono"
+                              value={line.hsnSac}
+                              onChange={(e) =>
+                                setLines((p) =>
+                                  p.map((x) =>
+                                    x.key === line.key ? { ...x, hsnSac: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              className="h-8 text-xs tabular-nums-money"
+                              value={line.qty}
+                              onChange={(e) =>
+                                setLines((p) =>
+                                  p.map((x) => (x.key === line.key ? { ...x, qty: e.target.value } : x))
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              className="h-8 text-xs tabular-nums-money"
+                              value={line.rate}
+                              onChange={(e) =>
+                                setLines((p) =>
+                                  p.map((x) => (x.key === line.key ? { ...x, rate: e.target.value } : x))
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              className="h-8 text-xs tabular-nums-money"
+                              value={line.discount}
+                              onChange={(e) =>
+                                setLines((p) =>
+                                  p.map((x) =>
+                                    x.key === line.key ? { ...x, discount: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                          </td>
+                          {!isTaxExemptDoc && (
+                            <>
+                              <td className="p-1.5">
+                                <Select
+                                  className="h-8 text-xs"
+                                  value={line.gstRateBps}
+                                  onChange={(e) =>
+                                    setLines((p) =>
+                                      p.map((x) =>
+                                        x.key === line.key
+                                          ? { ...x, gstRateBps: e.target.value }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                >
+                                  {GST_RATE_BPS_OPTIONS.map((bps) => (
+                                    <option key={bps} value={String(bps)}>
+                                      {formatBps(bps)}
+                                    </option>
+                                  ))}
+                                </Select>
+                              </td>
+                              <td className="p-1.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={line.isTaxInclusive}
+                                  onChange={(e) =>
+                                    setLines((p) =>
+                                      p.map((x) =>
+                                        x.key === line.key
+                                          ? { ...x, isTaxInclusive: e.target.checked }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                />
+                              </td>
+                            </>
+                          )}
+                          <td className="p-1.5 tabular-nums-money">
+                            {formatINR(res.taxableValuePaise, { showSymbol: false })}
+                          </td>
+                          <td className="p-1.5 tabular-nums-money font-medium">
+                            {formatINR(res.lineTotalPaise, { showSymbol: false })}
+                          </td>
+                          <td className="p-1.5 text-center">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              onClick={() => removeLastOrLine(line.key)}
+                              aria-label="Delete line"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                <Button variant="outline" size="sm" onClick={addLine}>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{en.vouchers.form.addLine}</span>
+                </Button>
+
+                <div className="w-full sm:w-80 space-y-1.5 text-sm border border-[var(--color-border)] rounded-[6px] p-3 bg-[var(--color-surface-muted)]/30">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.taxableTotal}</span>
+                    <span className="tabular-nums-money">{formatINR(invoiceTotals.taxableTotalPaise)}</span>
+                  </div>
+                  {invoiceTotals.cgstTotalPaise > 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.cgst}</span>
+                      <span className="tabular-nums-money">{formatINR(invoiceTotals.cgstTotalPaise)}</span>
+                    </div>
+                  )}
+                  {invoiceTotals.sgstTotalPaise > 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.sgst}</span>
+                      <span className="tabular-nums-money">{formatINR(invoiceTotals.sgstTotalPaise)}</span>
+                    </div>
+                  )}
+                  {invoiceTotals.igstTotalPaise > 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.igst}</span>
+                      <span className="tabular-nums-money">{formatINR(invoiceTotals.igstTotalPaise)}</span>
+                    </div>
+                  )}
+                  {invoiceTotals.roundOffPaise !== 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.roundOff}</span>
+                      <span className="tabular-nums-money">{formatINR(invoiceTotals.roundOffPaise)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between font-semibold text-base border-t border-[var(--color-border)] pt-2">
+                    <span>{en.vouchers.form.grandTotal}</span>
+                    <span className="tabular-nums-money text-[var(--color-primary)]">
+                      {formatINR(invoiceTotals.grandTotalPaise)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* RECEIPT / PAYMENT BILL-WISE MODE */}
+          {isMoneyMode && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  size="sm"
+                  variant={settlementMode === "party" ? "default" : "outline"}
+                  onClick={() => setSettlementMode("party")}
+                >
+                  {en.vouchers.form.modeParty}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={settlementMode === "ledger" ? "default" : "outline"}
+                  onClick={() => setSettlementMode("ledger")}
+                >
+                  {en.vouchers.form.modeLedger}
+                </Button>
+              </div>
+
+              {settlementMode === "party" ? (
+                <div className="space-y-3">
+                  <div className="w-full sm:w-80 space-y-1">
+                    <Label htmlFor="rp-party">{en.vouchers.form.party}</Label>
+                    <Select
+                      id="rp-party"
+                      value={partyId}
+                      onChange={(e) => setPartyId(e.target.value)}
+                    >
+                      <option value="">{en.vouchers.form.selectParty}</option>
+                      {parties.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  {partyId && (
+                    <Card className="p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <CardTitle className="text-xs font-semibold text-[var(--color-foreground)]">
+                          {en.vouchers.form.billWiseTitle}
+                        </CardTitle>
+                        <Select
+                          className="w-40 h-7 text-xs"
+                          value={remainderMode}
+                          onChange={(e) =>
+                            setRemainderMode(e.target.value as "advance" | "on_account")
+                          }
+                        >
+                          <option value="on_account">{en.vouchers.form.allocOnAccount}</option>
+                          <option value="advance">{en.vouchers.form.allocAdvance}</option>
+                        </Select>
+                      </div>
+                      {openBills.length === 0 ? (
+                        <p className="text-xs text-[var(--color-muted-foreground)]">
+                          {en.vouchers.form.noOpenBills}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {openBills.map((bill) => (
+                            <div
+                              key={bill.id}
+                              className="flex items-center justify-between gap-3 text-xs border-b border-[var(--color-border)] pb-1.5 last:border-0"
+                            >
+                              <div>
+                                <span className="font-mono font-medium">{bill.refNumber}</span>
+                                <span className="ml-2 text-[var(--color-subtle-foreground)]">
+                                  Due {formatDateDDMMYYYY(bill.dueDate)}
+                                </span>
+                                {bill.overdueDays > 0 && (
+                                  <Badge variant="danger" className="ml-2">
+                                    {bill.overdueDays}d
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="tabular-nums-money text-[var(--color-muted-foreground)]">
+                                  {formatINR(bill.pendingAmountPaise)}
+                                </span>
+                                <Input
+                                  className="h-7 w-28 text-xs tabular-nums-money"
+                                  placeholder="0.00"
+                                  value={billAllocAmounts[bill.id] ?? ""}
+                                  onChange={(e) =>
+                                    setBillAllocAmounts((prev) => ({
+                                      ...prev,
+                                      [bill.id]: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+                  )}
+                </div>
+              ) : (
+                <div className="w-full sm:w-80 space-y-1">
+                  <Label htmlFor="rp-ledger">{en.vouchers.form.selectLedger}</Label>
+                  <Select
+                    id="rp-ledger"
+                    value={counterAccountId}
+                    onChange={(e) => setCounterAccountId(e.target.value)}
+                  >
+                    <option value="">{en.vouchers.form.selectLedger}</option>
+                    {pickerAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.groupName})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* JOURNAL / CONTRA MODE */}
+          {isJournalMode && (
+            <div className="space-y-2">
+              <div className="overflow-x-auto border border-[var(--color-border)] rounded-[6px]">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-[var(--color-surface-muted)] border-b border-[var(--color-border)]">
+                    <tr>
+                      <th className="p-2 text-left">{en.vouchers.form.account}</th>
+                      <th className="p-2 text-right w-36">{en.vouchers.form.debit}</th>
+                      <th className="p-2 text-right w-36">{en.vouchers.form.credit}</th>
+                      <th className="p-2 w-10"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {journalDrafts.map((j) => (
+                      <tr key={j.key} className="border-b border-[var(--color-border)] last:border-0">
+                        <td className="p-1.5">
+                          <Select
+                            className="h-8 text-xs"
+                            value={j.accountId}
+                            onChange={(e) =>
+                              setJournalDrafts((p) =>
+                                p.map((x) =>
+                                  x.key === j.key ? { ...x, accountId: e.target.value } : x
+                                )
+                              )
+                            }
+                          >
+                            <option value="">{en.vouchers.form.selectLedger}</option>
+                            {pickerAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </Select>
+                        </td>
+                        <td className="p-1.5">
+                          <Input
+                            className="h-8 text-xs tabular-nums-money"
+                            value={j.debit}
+                            onChange={(e) =>
+                              setJournalDrafts((p) =>
+                                p.map((x) =>
+                                  x.key === j.key ? { ...x, debit: e.target.value, credit: "" } : x
+                                )
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <Input
+                            className="h-8 text-xs tabular-nums-money"
+                            value={j.credit}
+                            onChange={(e) =>
+                              setJournalDrafts((p) =>
+                                p.map((x) =>
+                                  x.key === j.key ? { ...x, credit: e.target.value, debit: "" } : x
+                                )
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="p-1.5 text-center">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            onClick={() => removeLastOrLine(j.key)}
+                            aria-label="Delete line"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <Button variant="outline" size="sm" onClick={addLine}>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{en.vouchers.form.addLine}</span>
+                </Button>
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="tabular-nums-money">Dr: {formatINR(journalSums.dr)}</span>
+                  <span className="tabular-nums-money">Cr: {formatINR(journalSums.cr)}</span>
+                  <Badge variant={journalSums.balanced ? "success" : "danger"}>
+                    {journalSums.balanced
+                      ? en.vouchers.form.balancedLabel
+                      : en.vouchers.form.unbalancedLabel}
+                  </Badge>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Narration & Submit */}
+          <div className="space-y-1">
+            <Label htmlFor="vch-narr">{en.vouchers.form.narration}</Label>
+            <Textarea
+              id="vch-narr"
+              rows={2}
+              value={narration}
+              onChange={(e) => setNarration(e.target.value)}
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--color-border)]">
+            <Button variant="outline" onClick={() => router.back()}>
+              {en.common.cancel}
+            </Button>
+            <Button onClick={() => void submitVoucher()} disabled={saving}>
+              {saving ? en.common.saving : en.vouchers.form.savePost}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

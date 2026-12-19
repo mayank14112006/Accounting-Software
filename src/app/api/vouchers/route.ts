@@ -1,0 +1,177 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getDb } from "@/db/index.ts";
+import {
+  ensureDefaultWorkspace,
+  postJournalVoucher,
+  type VoucherType,
+} from "@/lib/accounting/engine.ts";
+import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
+import {
+  createItemVoucher,
+  createReceiptOrPayment,
+  listVouchers,
+} from "@/lib/services/vouchers.ts";
+import { apiErrorResponse } from "@/lib/api-utils.ts";
+
+const itemLineSchema = z.object({
+  itemId: z.string().optional().nullable(),
+  accountId: z.string().optional().nullable(),
+  description: z.string().max(300).optional().nullable(),
+  hsnSac: z.string().max(16).optional().nullable(),
+  qtyMilli: z.number().int().positive(),
+  unitId: z.string().optional().nullable(),
+  rateTenK: z.number().int().min(0),
+  discountPaise: z.number().int().min(0).optional(),
+  taxability: z.enum(["taxable", "exempt", "nil_rated", "non_gst"]).optional(),
+  gstRateBps: z.number().int().min(0).max(10000),
+  cessRateBps: z.number().int().min(0).max(10000).optional(),
+  isTaxInclusive: z.boolean().optional(),
+});
+
+const billAllocSchema = z.object({
+  allocationType: z.enum(["against_ref", "new_ref", "advance", "on_account"]),
+  billReferenceId: z.string().optional().nullable(),
+  amountPaise: z.number().int().positive(),
+  refNumber: z.string().optional().nullable(),
+  dueDate: z.string().optional().nullable(),
+});
+
+const journalLineSchema = z.object({
+  accountId: z.string().min(1),
+  partyId: z.string().optional().nullable(),
+  debitPaise: z.number().int().min(0),
+  creditPaise: z.number().int().min(0),
+  narration: z.string().optional().nullable(),
+});
+
+const createVoucherSchema = z.object({
+  voucherType: z.enum(VOUCHER_TYPES),
+  voucherDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  voucherNumber: z.string().optional(),
+  dueDate: z.string().optional().nullable(),
+  partyId: z.string().optional().nullable(),
+  placeOfSupplyStateCode: z.string().optional(),
+  isReverseCharge: z.boolean().optional(),
+  supplyType: z.enum(["taxable", "exempt", "nil_rated", "non_gst"]).optional(),
+  partyBillNo: z.string().optional().nullable(),
+  partyBillDate: z.string().optional().nullable(),
+  referenceVoucherId: z.string().optional().nullable(),
+  narration: z.string().max(500).optional().nullable(),
+  idempotencyKey: z.string().optional().nullable(),
+  applyRoundOff: z.boolean().optional(),
+  // Item vouchers
+  lines: z.array(itemLineSchema).optional(),
+  // Receipt / Payment
+  cashBankAccountId: z.string().optional(),
+  counterAccountId: z.string().optional().nullable(),
+  amountPaise: z.number().int().positive().optional(),
+  allocations: z.array(billAllocSchema).optional(),
+  // Journal / Contra
+  journalLines: z.array(journalLineSchema).optional(),
+});
+
+export async function GET(req: NextRequest) {
+  try {
+    const db = getDb();
+    const { businessId } = ensureDefaultWorkspace(db);
+    const typesParam = req.nextUrl.searchParams.get("types");
+    const statusParam = req.nextUrl.searchParams.get("status");
+    const types = typesParam
+      ? (typesParam.split(",").filter((t) => (VOUCHER_TYPES as readonly string[]).includes(t)) as VoucherType[])
+      : undefined;
+
+    const status =
+      statusParam === "draft" || statusParam === "posted" || statusParam === "cancelled"
+        ? statusParam
+        : undefined;
+
+    const list = listVouchers(db, businessId, {
+      types,
+      status,
+      fromDate: req.nextUrl.searchParams.get("fromDate") ?? undefined,
+      toDate: req.nextUrl.searchParams.get("toDate") ?? undefined,
+      search: req.nextUrl.searchParams.get("search") ?? undefined,
+    });
+    return NextResponse.json({ vouchers: list });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const db = getDb();
+    const { businessId } = ensureDefaultWorkspace(db);
+    const raw = await req.json();
+    const body = createVoucherSchema.parse(raw);
+
+    if (
+      body.voucherType === "sales" ||
+      body.voucherType === "bill_of_supply" ||
+      body.voucherType === "purchase" ||
+      body.voucherType === "credit_note" ||
+      body.voucherType === "debit_note"
+    ) {
+      if (!body.partyId) {
+        return NextResponse.json({ error: "Party is required." }, { status: 400 });
+      }
+      const result = createItemVoucher(db, {
+        businessId,
+        voucherType: body.voucherType,
+        voucherDate: body.voucherDate,
+        voucherNumber: body.voucherNumber,
+        dueDate: body.dueDate,
+        partyId: body.partyId,
+        placeOfSupplyStateCode: body.placeOfSupplyStateCode,
+        isReverseCharge: body.isReverseCharge,
+        supplyType: body.supplyType,
+        partyBillNo: body.partyBillNo,
+        partyBillDate: body.partyBillDate,
+        referenceVoucherId: body.referenceVoucherId,
+        narration: body.narration,
+        applyRoundOff: body.applyRoundOff,
+        idempotencyKey: body.idempotencyKey,
+        lines: body.lines ?? [],
+      });
+      return NextResponse.json(result, { status: 201 });
+    }
+
+    if (body.voucherType === "receipt" || body.voucherType === "payment") {
+      if (!body.cashBankAccountId || !body.amountPaise) {
+        return NextResponse.json(
+          { error: "Cash/Bank account and amount are required." },
+          { status: 400 }
+        );
+      }
+      const voucher = createReceiptOrPayment(db, {
+        businessId,
+        voucherType: body.voucherType,
+        voucherDate: body.voucherDate,
+        voucherNumber: body.voucherNumber,
+        cashBankAccountId: body.cashBankAccountId,
+        counterAccountId: body.counterAccountId,
+        partyId: body.partyId,
+        amountPaise: body.amountPaise,
+        narration: body.narration,
+        allocations: body.allocations,
+        idempotencyKey: body.idempotencyKey,
+      });
+      return NextResponse.json({ voucher, warnings: [] }, { status: 201 });
+    }
+
+    // Journal / Contra
+    const voucher = postJournalVoucher(db, {
+      businessId,
+      voucherType: body.voucherType,
+      voucherDate: body.voucherDate,
+      voucherNumber: body.voucherNumber,
+      narration: body.narration,
+      idempotencyKey: body.idempotencyKey,
+      lines: body.journalLines ?? [],
+    });
+    return NextResponse.json({ voucher, warnings: [] }, { status: 201 });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
