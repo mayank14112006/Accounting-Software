@@ -39,3 +39,4 @@ Architectural and domain assumptions made during development. One line per decis
 - 2026-12-20: Daily AI document limit defaults to `50` docs/day in `settings` (`ai_daily_doc_limit`); estimated cost is tracked in integer micro-USD inside `ai_usage_logs`.
 - 2026-12-20: Balance Sheet dynamically folds current-period net profit/loss (`income - expense`) into Liabilities & Equity so `Total Assets === Total Liabilities + Equity` always reconciles for any `asOfDate`.
 - 2026-12-20: Tally XML export uses standard `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>` with `ISDEEMEDPOSITIVE=Yes` negative amounts for debits and positive amounts for credits, XML-escaped for safe import into Tally Prime / ERP 9.
+- 2026-12-20: One-click Backup/Restore `.zip` uses a pure TypeScript PKZIP writer/reader built on Node's built-in `zlib` + CRC32 (zero extra packages) with `PRAGMA wal_checkpoint(TRUNCATE)` before archiving and path-traversal rejection on restore.

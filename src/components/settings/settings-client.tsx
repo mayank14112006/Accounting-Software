@@ -1,0 +1,449 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import { Download, Lock, Unlock, Upload } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { INDIAN_STATES } from "@/lib/constants/gst";
+import { formatDateDDMMYYYY } from "@/lib/accounting/money";
+
+interface BusinessData {
+  name: string;
+  legalName: string | null;
+  gstin: string | null;
+  stateCode: string;
+  gstRegistrationType: string;
+  address: string | null;
+  city: string | null;
+  pincode: string | null;
+  phone: string | null;
+  email: string | null;
+  bankName: string | null;
+  bankAccountNo: string | null;
+  bankIfsc: string | null;
+  bankBranch: string | null;
+  upiId: string | null;
+  defaultTemplate: string;
+  invoiceHeaderText: string | null;
+  invoiceFooterText: string | null;
+  invoiceWatermark: string | null;
+  negativeStockPolicy: string;
+}
+
+interface LockRow {
+  id: string;
+  fromDate: string;
+  toDate: string;
+  isLocked: number;
+  reason: string | null;
+  lockedAt: string;
+}
+
+interface AuditRow {
+  id: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  actorName: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+interface UserRow {
+  id: string;
+  name: string;
+  email: string | null;
+  role: string;
+}
+
+type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "roadmap";
+
+export function SettingsClient({
+  initialBusiness,
+  initialLocks,
+  initialLogs,
+  initialUsers,
+}: {
+  initialBusiness: BusinessData;
+  initialLocks: LockRow[];
+  initialLogs: AuditRow[];
+  initialUsers: UserRow[];
+}) {
+  const router = useRouter();
+  const [tab, setTab] = React.useState<TabKey>("profile");
+  const [biz, setBiz] = React.useState<BusinessData>(initialBusiness);
+  const [locks, setLocks] = React.useState(initialLocks);
+  const [msg, setMsg] = React.useState<string | null>(null);
+  const [err, setErr] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const [lockFrom, setLockFrom] = React.useState("2026-04-01");
+  const [lockTo, setLockTo] = React.useState("2026-04-30");
+  const [lockReason, setLockReason] = React.useState("");
+
+  const [csvFile, setCsvFile] = React.useState<File | null>(null);
+  const [backupFile, setBackupFile] = React.useState<File | null>(null);
+
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: biz.name,
+          legalName: biz.legalName || null,
+          gstin: biz.gstin || null,
+          stateCode: biz.stateCode,
+          gstRegistrationType: biz.gstRegistrationType,
+          address: biz.address || null,
+          city: biz.city || null,
+          pincode: biz.pincode || null,
+          phone: biz.phone || null,
+          email: biz.email || null,
+          bankName: biz.bankName || null,
+          bankAccountNo: biz.bankAccountNo || null,
+          bankIfsc: biz.bankIfsc || null,
+          bankBranch: biz.bankBranch || null,
+          upiId: biz.upiId || null,
+          defaultTemplate: biz.defaultTemplate,
+          invoiceHeaderText: biz.invoiceHeaderText || null,
+          invoiceFooterText: biz.invoiceFooterText || null,
+          invoiceWatermark: biz.invoiceWatermark || null,
+          negativeStockPolicy: biz.negativeStockPolicy,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "Failed to save settings");
+        return;
+      }
+      setBiz(data.business);
+      setMsg("Business profile saved.");
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setMsg(null);
+    const res = await fetch("/api/settings/period-locks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fromDate: lockFrom, toDate: lockTo, reason: lockReason }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error ?? "Could not lock period");
+      return;
+    }
+    setLocks((p) => [data.lock, ...p]);
+    setLockReason("");
+    setMsg("Period locked.");
+  };
+
+  const unlock = async (lockId: string) => {
+    const res = await fetch("/api/settings/period-locks", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lockId, reason: "Unlocked from Settings" }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setLocks((p) => p.map((l) => (l.id === lockId ? data.lock : l)));
+      setMsg("Period unlocked.");
+    }
+  };
+
+  const uploadOpeningCsv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvFile) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", csvFile);
+      const res = await fetch("/api/settings/opening-balances", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "CSV import failed");
+        return;
+      }
+      setMsg(
+        `Updated ${data.updated} ledger(s).${
+          data.unmatched?.length ? ` Unmatched: ${data.unmatched.join(", ")}` : ""
+        }`
+      );
+      setCsvFile(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!backupFile) return;
+    if (!window.confirm("Replace your current database & uploads with this backup ZIP?")) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", backupFile);
+      const res = await fetch("/api/backup", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "Restore failed");
+        return;
+      }
+      setMsg(data.message);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tabs: Array<[TabKey, string]> = [
+    ["profile", "Business Profile"],
+    ["locks", "Period Locks"],
+    ["audit", "Audit Log"],
+    ["opening", "Opening Balances CSV"],
+    ["backup", "Backup & Restore"],
+    ["roadmap", "Roles & Coming Soon"],
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+        <p className="text-sm text-[var(--color-muted-foreground)]">
+          Business profile, GST defaults, period locking, audit log, CSV opening balances, and one-click backup/restore.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {tabs.map(([k, label]) => (
+          <Button key={k} size="sm" variant={tab === k ? "default" : "outline"} onClick={() => setTab(k)}>
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {msg && (
+        <div className="rounded-[6px] border border-[#bbf7d0] bg-[var(--color-success-soft)] px-3 py-2 text-xs text-[var(--color-success)]">
+          {msg}
+        </div>
+      )}
+      {err && (
+        <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+          {err}
+        </div>
+      )}
+
+      {tab === "profile" && (
+        <Card>
+          <CardContent className="p-5">
+            <form onSubmit={saveProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="space-y-1"><Label>Business name</Label><Input required value={biz.name} onChange={(e) => setBiz({ ...biz, name: e.target.value })} /></div>
+                <div className="space-y-1"><Label>GSTIN</Label><Input maxLength={15} value={biz.gstin ?? ""} onChange={(e) => setBiz({ ...biz, gstin: e.target.value.toUpperCase() })} /></div>
+                <div className="space-y-1">
+                  <Label>State</Label>
+                  <Select value={biz.stateCode} onChange={(e) => setBiz({ ...biz, stateCode: e.target.value })}>
+                    {INDIAN_STATES.map((s) => <option key={s.code} value={s.code}>{s.code} - {s.name}</option>)}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>GST Registration</Label>
+                  <Select value={biz.gstRegistrationType} onChange={(e) => setBiz({ ...biz, gstRegistrationType: e.target.value })}>
+                    <option value="regular">Regular</option>
+                    <option value="composition">Composition</option>
+                    <option value="unregistered">Unregistered</option>
+                  </Select>
+                </div>
+                <div className="space-y-1"><Label>Phone</Label><Input value={biz.phone ?? ""} onChange={(e) => setBiz({ ...biz, phone: e.target.value })} /></div>
+                <div className="space-y-1"><Label>UPI ID (for invoice QR)</Label><Input value={biz.upiId ?? ""} onChange={(e) => setBiz({ ...biz, upiId: e.target.value })} /></div>
+                <div className="space-y-1"><Label>Bank Name</Label><Input value={biz.bankName ?? ""} onChange={(e) => setBiz({ ...biz, bankName: e.target.value })} /></div>
+                <div className="space-y-1"><Label>Bank Account No</Label><Input value={biz.bankAccountNo ?? ""} onChange={(e) => setBiz({ ...biz, bankAccountNo: e.target.value })} /></div>
+                <div className="space-y-1"><Label>IFSC</Label><Input value={biz.bankIfsc ?? ""} onChange={(e) => setBiz({ ...biz, bankIfsc: e.target.value.toUpperCase() })} /></div>
+                <div className="space-y-1">
+                  <Label>Default Invoice Template</Label>
+                  <Select value={biz.defaultTemplate} onChange={(e) => setBiz({ ...biz, defaultTemplate: e.target.value })}>
+                    <option value="a4_classic">A4 GST Classic</option>
+                    <option value="a4_modern">A4 Modern</option>
+                    <option value="thermal_80mm">Thermal 80mm</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Negative Stock Policy</Label>
+                  <Select value={biz.negativeStockPolicy} onChange={(e) => setBiz({ ...biz, negativeStockPolicy: e.target.value })}>
+                    <option value="warn">Warn (non-blocking)</option>
+                    <option value="allow">Allow silently</option>
+                    <option value="block">Block</option>
+                  </Select>
+                </div>
+                <div className="space-y-1"><Label>City</Label><Input value={biz.city ?? ""} onChange={(e) => setBiz({ ...biz, city: e.target.value })} /></div>
+                <div className="space-y-1 sm:col-span-2"><Label>Address</Label><Input value={biz.address ?? ""} onChange={(e) => setBiz({ ...biz, address: e.target.value })} /></div>
+                <div className="space-y-1"><Label>Pincode</Label><Input value={biz.pincode ?? ""} onChange={(e) => setBiz({ ...biz, pincode: e.target.value })} /></div>
+              </div>
+              <div className="flex justify-end">
+                <Button type="submit" disabled={busy}>{busy ? "Saving..." : "Save Profile"}</Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "locks" && (
+        <Card className="overflow-hidden">
+          <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Period Locking</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <form onSubmit={addLock} className="flex flex-wrap items-end gap-2">
+              <div className="space-y-1"><Label>From</Label><Input type="date" value={lockFrom} onChange={(e) => setLockFrom(e.target.value)} /></div>
+              <div className="space-y-1"><Label>To</Label><Input type="date" value={lockTo} onChange={(e) => setLockTo(e.target.value)} /></div>
+              <div className="space-y-1 flex-1 min-w-[180px]"><Label>Reason</Label><Input value={lockReason} onChange={(e) => setLockReason(e.target.value)} placeholder="e.g. Q1 GST filed" /></div>
+              <Button type="submit" size="sm"><Lock className="h-3.5 w-3.5" /><span>Lock Period</span></Button>
+            </form>
+          </CardContent>
+          <Table>
+            <TableHeader><TableRow><TableHead>Range</TableHead><TableHead>Reason</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {locks.map((l) => (
+                <TableRow key={l.id}>
+                  <TableCell>{formatDateDDMMYYYY(l.fromDate)} – {formatDateDDMMYYYY(l.toDate)}</TableCell>
+                  <TableCell className="text-xs">{l.reason ?? "—"}</TableCell>
+                  <TableCell><Badge variant={l.isLocked === 1 ? "danger" : "neutral"}>{l.isLocked === 1 ? "Locked" : "Unlocked"}</Badge></TableCell>
+                  <TableCell className="text-right">
+                    {l.isLocked === 1 && (
+                      <Button variant="outline" size="sm" onClick={() => void unlock(l.id)}>
+                        <Unlock className="h-3.5 w-3.5" /><span>Unlock</span>
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+
+      {tab === "audit" && (
+        <Card className="overflow-hidden">
+          <Table>
+            <TableHeader><TableRow><TableHead>When</TableHead><TableHead>Actor</TableHead><TableHead>Action</TableHead><TableHead>Entity</TableHead><TableHead>Reason</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {initialLogs.map((log) => (
+                <TableRow key={log.id}>
+                  <TableCell className="text-xs">{log.createdAt.slice(0, 19).replace("T", " ")}</TableCell>
+                  <TableCell className="text-xs">{log.actorName}</TableCell>
+                  <TableCell><Badge variant="neutral">{log.action}</Badge></TableCell>
+                  <TableCell className="text-xs font-mono">{log.entityType} · {log.entityId.slice(0, 10)}</TableCell>
+                  <TableCell className="text-xs text-[var(--color-muted-foreground)]">{log.reason ?? "—"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+
+      {tab === "opening" && (
+        <Card>
+          <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Import Opening Balances (CSV)</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-[var(--color-muted-foreground)]">
+              Expected CSV columns: <code className="font-mono">name,amount,side</code> (where side is <code className="font-mono">dr</code> or <code className="font-mono">cr</code>).
+            </p>
+            <form onSubmit={uploadOpeningCsv} className="flex flex-wrap items-center gap-3">
+              <input type="file" accept=".csv" onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)} className="text-xs" />
+              <Button type="submit" size="sm" disabled={busy || !csvFile}>
+                <Upload className="h-3.5 w-3.5" /><span>Import CSV</span>
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "backup" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">One-Click Backup (.zip)</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-xs text-[var(--color-muted-foreground)]">
+                Downloads a standard ZIP containing your SQLite database (<code className="font-mono">app.db</code>) and uploaded bills/statements.
+              </p>
+              <a href="/api/backup">
+                <Button size="sm"><Download className="h-3.5 w-3.5" /><span>Download Backup ZIP</span></Button>
+              </a>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Restore from Backup (.zip)</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <form onSubmit={restoreBackup} className="space-y-3">
+                <input type="file" accept=".zip" onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)} className="text-xs block" />
+                <Button type="submit" size="sm" variant="danger" disabled={busy || !backupFile}>
+                  Restore Backup
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === "roadmap" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Users & Roles (Groundwork)</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <p className="text-[var(--color-muted-foreground)]">
+                Role fields (<code className="font-mono">owner</code>, <code className="font-mono">staff</code>, <code className="font-mono">accountant</code>) exist in the database. Multi-user login & enforcement ship in V2.
+              </p>
+              {initialUsers.map((u) => (
+                <div key={u.id} className="flex justify-between border-b border-[var(--color-border)] pb-1.5">
+                  <span className="font-medium">{u.name}</span>
+                  <Badge variant="neutral">{u.role}</Badge>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">V2 / V3 — Coming Soon (Not Built Yet)</CardTitle></CardHeader>
+            <CardContent>
+              <ul className="space-y-1.5 text-xs text-[var(--color-muted-foreground)]">
+                <li>• Real e-Invoice (IRN) &amp; e-Way Bill portal integration (fields exist)</li>
+                <li>• Direct GST portal filing</li>
+                <li>• Live bank account feeds</li>
+                <li>• WhatsApp Business API &amp; email sending</li>
+                <li>• Payment gateway integration</li>
+                <li>• Visual print-template designer &amp; Hindi translation</li>
+                <li>• Multi-branch cloud sync</li>
+              </ul>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

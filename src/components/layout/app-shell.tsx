@@ -40,7 +40,7 @@ const SIDEBAR_ITEMS: NavItem[] = [
   { href: "/parties", label: en.nav.parties, icon: Users, enabled: true },
   { href: "/items", label: en.nav.items, icon: Package, enabled: true },
   { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: true },
-  { href: "/settings", label: en.nav.settings, icon: Settings, enabled: false },
+  { href: "/settings", label: en.nav.settings, icon: Settings, enabled: true },
 ];
 
 const MOBILE_NAV_ITEMS: NavItem[] = [
@@ -78,6 +78,28 @@ export function AppShell({
   const router = useRouter();
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [newMenuOpen, setNewMenuOpen] = React.useState(false);
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [searchResults, setSearchResults] = React.useState<{
+    parties: Array<{ id: string; name: string; subtitle: string; href: string }>;
+    items: Array<{ id: string; name: string; subtitle: string; href: string }>;
+    vouchers: Array<{ id: string; name: string; subtitle: string; href: string }>;
+    accounts: Array<{ id: string; name: string; subtitle: string; href: string }>;
+  }>({ parties: [], items: [], vouchers: [], accounts: [] });
+
+  React.useEffect(() => {
+    if (!searchOpen || !searchQuery.trim()) {
+      setSearchResults({ parties: [], items: [], vouchers: [], accounts: [] });
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`)
+        .then((r) => r.json())
+        .then((d) => setSearchResults(d))
+        .catch(() => {});
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [searchOpen, searchQuery]);
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -88,6 +110,12 @@ export function AppShell({
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable);
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen((prev) => !prev);
+        return;
+      }
 
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
         const key = event.key.toLowerCase();
@@ -112,13 +140,14 @@ export function AppShell({
         event.preventDefault();
         setShortcutsOpen((prev) => !prev);
       } else if (event.key === "Escape") {
+        if (searchOpen) setSearchOpen(false);
         if (shortcutsOpen) setShortcutsOpen(false);
         if (newMenuOpen) setNewMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcutsOpen, newMenuOpen, router]);
+  }, [searchOpen, shortcutsOpen, newMenuOpen, router]);
 
   return (
     <div className="min-h-screen flex bg-[var(--color-background)] text-[var(--color-foreground)]">
@@ -194,9 +223,8 @@ export function AppShell({
           <div className="flex items-center gap-2 relative">
             <button
               type="button"
-              disabled
-              className="hidden sm:flex items-center gap-2 h-8 w-56 lg:w-72 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 text-xs text-[var(--color-subtle-foreground)] cursor-not-allowed"
-              title={en.quickActions.comingInPhase}
+              onClick={() => setSearchOpen(true)}
+              className="hidden sm:flex items-center gap-2 h-8 w-56 lg:w-72 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 text-xs text-[var(--color-subtle-foreground)] hover:border-[var(--color-border-strong)] cursor-pointer"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate flex-1 text-left">
@@ -302,6 +330,78 @@ export function AppShell({
           );
         })}
       </nav>
+
+      {/* Global Search Modal (Ctrl+K) */}
+      {searchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4 pt-20"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSearchOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 px-3 border-b border-[var(--color-border)]">
+              <Search className="h-4 w-4 text-[var(--color-subtle-foreground)]" />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={en.nav.searchPlaceholder}
+                className="flex-1 h-11 text-sm bg-transparent outline-none"
+              />
+              <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} aria-label={en.shortcuts.close}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2 space-y-2 text-sm">
+              {[
+                ["Parties", searchResults.parties],
+                ["Items", searchResults.items],
+                ["Vouchers", searchResults.vouchers],
+                ["Ledgers", searchResults.accounts],
+              ].map(([label, list]) => {
+                const itemsArr = list as Array<{ id: string; name: string; subtitle: string; href: string }>;
+                if (itemsArr.length === 0) return null;
+                return (
+                  <div key={String(label)}>
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-subtle-foreground)]">
+                      {String(label)}
+                    </div>
+                    {itemsArr.map((hit) => (
+                      <Link
+                        key={hit.id}
+                        href={hit.href}
+                        onClick={() => {
+                          setSearchOpen(false);
+                          setSearchQuery("");
+                        }}
+                        className="flex items-center justify-between px-2 py-1.5 rounded-[6px] hover:bg-[var(--color-surface-muted)]"
+                      >
+                        <span className="font-medium truncate">{hit.name}</span>
+                        <span className="text-xs text-[var(--color-subtle-foreground)] shrink-0 ml-2">
+                          {hit.subtitle}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                );
+              })}
+              {searchQuery.trim() &&
+                searchResults.parties.length === 0 &&
+                searchResults.items.length === 0 &&
+                searchResults.vouchers.length === 0 &&
+                searchResults.accounts.length === 0 && (
+                  <div className="py-6 text-center text-xs text-[var(--color-muted-foreground)]">
+                    No matching records found.
+                  </div>
+                )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Keyboard Shortcuts Modal */}
       {shortcutsOpen && (
