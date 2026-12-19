@@ -1,0 +1,102 @@
+import Link from "next/link";
+import {
+  BarChart3,
+  BookOpen,
+  Clock,
+  FileCode2,
+  FileSpreadsheet,
+  Package,
+  ReceiptText,
+  Scale,
+  ShoppingCart,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+
+const SECTIONS = [
+  {
+    title: "Books of Accounts",
+    items: [
+      { key: "day-book", title: "Day Book", desc: "Chronological list of all vouchers", icon: BookOpen },
+      { key: "cash-bank", title: "Cash / Bank Book", desc: "Combined inflows, outflows & balances", icon: Wallet },
+      { key: "trial-balance", title: "Trial Balance", desc: "Dr/Cr balance check with ledger drill-down", icon: Scale },
+    ],
+  },
+  {
+    title: "Financial Statements",
+    items: [
+      { key: "profit-loss", title: "Profit & Loss", desc: "Direct/indirect income, expenses & net profit", icon: TrendingUp },
+      { key: "balance-sheet", title: "Balance Sheet", desc: "Assets vs liabilities, equity & current profit", icon: BarChart3 },
+    ],
+  },
+  {
+    title: "Outstanding, Registers & Stock",
+    items: [
+      { key: "outstanding-receivable", title: "Receivables Aging", desc: "0–30 / 31–60 / 61–90 / 90+ overdue buckets", icon: Clock },
+      { key: "outstanding-payable", title: "Payables Aging", desc: "Supplier bills pending & due dates", icon: Clock },
+      { key: "sales-register", title: "Sales Register", desc: "Posted sales, BOS & credit notes with GST", icon: ReceiptText },
+      { key: "purchase-register", title: "Purchase Register", desc: "Posted purchases & debit notes with ITC", icon: ShoppingCart },
+      { key: "stock-summary", title: "Stock Summary", desc: "Weighted-average valuation & low stock", icon: Package },
+    ],
+  },
+  {
+    title: "GST & Accountant Exports",
+    items: [
+      { key: "gst-summary", title: "GST Summary (GSTR-1 / 3B / HSN)", desc: "B2B, B2C, ITC, net payable & HSN table", icon: FileSpreadsheet },
+    ],
+  },
+];
+
+export default function ReportsHubPage() {
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Reports & Exports</h1>
+          <p className="text-sm text-[var(--color-muted-foreground)]">
+            Every report supports date filtering, Tally-style drill-down, Excel download, and print-to-PDF.
+          </p>
+        </div>
+
+        <a href="/api/reports/tally-xml/export?format=xml&fromDate=2026-04-01&toDate=2027-03-31">
+          <Button variant="outline" size="sm">
+            <FileCode2 className="h-3.5 w-3.5" />
+            <span>Export Tally XML</span>
+          </Button>
+        </a>
+      </div>
+
+      {SECTIONS.map((section) => (
+        <div key={section.title} className="space-y-3">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-subtle-foreground)]">
+            {section.title}
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Link key={item.key} href={`/reports/${item.key}`} className="block">
+                  <Card className="h-full hover:border-[var(--color-primary)] transition-colors">
+                    <CardHeader className="pb-1">
+                      <div className="flex items-center gap-2">
+                        <Icon className="h-4 w-4 text-[var(--color-primary)] shrink-0" />
+                        <CardTitle className="text-sm font-semibold text-[var(--color-foreground)]">
+                          {item.title}
+                        </CardTitle>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      <p className="text-xs text-[var(--color-muted-foreground)]">{item.desc}</p>
+                    </CardContent>
+                  </Card>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

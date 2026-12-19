@@ -16,7 +16,8 @@ import { parties } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getDashboardSummary } from "@/lib/services/dashboard.ts";
 import { getMonthSalesAndPurchases } from "@/lib/services/vouchers.ts";
-import { formatINR, splitDrCr } from "@/lib/accounting/money.ts";
+import { getOutstandingAging, getRecentUploadsForDashboard } from "@/lib/services/reports.ts";
+import { formatDateDDMMYYYY, formatINR, splitDrCr } from "@/lib/accounting/money.ts";
 import { DemoControls } from "@/components/dashboard/demo-controls";
 import { en } from "@/lib/i18n/en";
 
@@ -28,6 +29,12 @@ export default function HomePage() {
   const summary = getDashboardSummary(db, businessId);
   const currentYm = new Date().toISOString().slice(0, 7);
   const monthStats = getMonthSalesAndPurchases(db, businessId, currentYm);
+  const receivables = getOutstandingAging(db, businessId, "receivable");
+  const topOverdue = receivables.rows
+    .filter((r) => r.overdueDays > 0)
+    .sort((a, b) => b.overdueDays - a.overdueDays)
+    .slice(0, 5);
+  const recentUploads = getRecentUploadsForDashboard(db, businessId, 5);
   const hasDemo = Boolean(
     db
       .select({ id: parties.id })
@@ -146,6 +153,79 @@ export default function HomePage() {
             </Card>
           </Link>
         ))}
+      </div>
+
+      {/* Top Overdue Customers & Recent Uploads */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              Top Overdue Customers
+            </CardTitle>
+            <Link href="/reports/outstanding-receivable" className="text-xs text-[var(--color-primary)] hover:underline">
+              View aging
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {topOverdue.length === 0 ? (
+              <p className="text-xs text-[var(--color-muted-foreground)]">No overdue customer bills.</p>
+            ) : (
+              <ul className="space-y-2 text-xs">
+                {topOverdue.map((b) => (
+                  <li key={b.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5 last:border-0">
+                    <div className="min-w-0">
+                      <Link href={`/parties/${b.partyId}`} className="font-medium hover:text-[var(--color-primary)] truncate block">
+                        {b.partyName}
+                      </Link>
+                      <span className="text-[var(--color-subtle-foreground)] font-mono">{b.refNumber}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge variant="danger">{b.overdueDays}d</Badge>
+                      <span className="tabular-nums font-medium">{formatINR(b.pendingAmountPaise)}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              Recent Uploads
+            </CardTitle>
+            <Link href="/uploads" className="text-xs text-[var(--color-primary)] hover:underline">
+              Upload more
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {recentUploads.length === 0 ? (
+              <p className="text-xs text-[var(--color-muted-foreground)]">No files uploaded yet.</p>
+            ) : (
+              <ul className="space-y-2 text-xs">
+                {recentUploads.map((u) => (
+                  <li key={u.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5 last:border-0">
+                    <div className="min-w-0">
+                      <Link
+                        href={u.confirmedType === "bill" ? `/uploads/bills/${u.id}` : `/uploads/${u.id}`}
+                        className="font-medium hover:text-[var(--color-primary)] truncate block"
+                      >
+                        {u.fileName}
+                      </Link>
+                      <span className="text-[var(--color-subtle-foreground)]">
+                        {formatDateDDMMYYYY(u.createdAt.slice(0, 10))}
+                      </span>
+                    </div>
+                    <Badge variant={u.status === "posted" ? "success" : u.status === "failed_retry" ? "danger" : "warning"}>
+                      {u.status.replace(/_/g, " ")}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       {/* Module Status & Demo Controls */}

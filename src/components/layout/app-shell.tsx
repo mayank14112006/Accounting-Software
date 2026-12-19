@@ -39,7 +39,7 @@ const SIDEBAR_ITEMS: NavItem[] = [
   { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: true },
   { href: "/parties", label: en.nav.parties, icon: Users, enabled: true },
   { href: "/items", label: en.nav.items, icon: Package, enabled: true },
-  { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: false },
+  { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: true },
   { href: "/settings", label: en.nav.settings, icon: Settings, enabled: false },
 ];
 
