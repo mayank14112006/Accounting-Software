@@ -237,7 +237,8 @@ export function SettingsClient({
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-[var(--color-muted-foreground)]">
-          Business profile, GST defaults, period locking, audit log, CSV opening balances, and one-click backup/restore.
+          Business profile, GST defaults, period locking, audit log, CSV opening balances, and one-click backup/restore.{" "}
+          <a href="/onboarding" className="text-[var(--color-primary)] hover:underline">Open setup wizard</a>
         </p>
       </div>
 

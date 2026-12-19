@@ -11,6 +11,7 @@ const patchRowSchema = z.object({
   suggestedVoucherType: z.enum(["receipt", "payment", "contra", "journal"]).optional(),
   reviewStatus: z.enum(["pending", "confirmed", "skipped"]).optional(),
   saveRulePattern: z.string().max(160).optional().nullable(),
+  reconcileBillId: z.string().optional().nullable(),
 });
 
 export async function PATCH(

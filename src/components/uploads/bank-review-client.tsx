@@ -70,6 +70,7 @@ interface BankReviewClientProps {
     headerRowIndex: number;
     sampleRows: string[][];
   } | null;
+  openBillsByParty?: Record<string, Array<{ id: string; refNumber: string; pendingAmountPaise: number }>>;
 }
 
 export function BankReviewClient({
@@ -78,6 +79,7 @@ export function BankReviewClient({
   initialRows,
   accounts,
   mappingPreview,
+  openBillsByParty = {},
 }: BankReviewClientProps) {
   const router = useRouter();
   const [batch, setBatch] = React.useState(initialBatch);
@@ -659,26 +661,44 @@ export function BankReviewClient({
                     </Select>
                   </TableCell>
                   <TableCell>
-                    <Select
-                      className={`h-7 text-xs w-52 ${
-                        isLowConf && !isPosted ? "border-[#f59e0b] bg-[var(--color-warning-soft)]/50" : ""
-                      }`}
-                      disabled={isPosted}
-                      value={row.suggestedAccountId ?? ""}
-                      onChange={(e) =>
-                        void patchRow(
-                          row.id,
-                          { suggestedAccountId: e.target.value },
-                          row.narration
-                        )
-                      }
-                    >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </Select>
+                    <div className="space-y-1">
+                      <Select
+                        className={`h-7 text-xs w-52 ${
+                          isLowConf && !isPosted ? "border-[#f59e0b] bg-[var(--color-warning-soft)]/50" : ""
+                        }`}
+                        disabled={isPosted}
+                        value={row.suggestedAccountId ?? ""}
+                        onChange={(e) =>
+                          void patchRow(
+                            row.id,
+                            { suggestedAccountId: e.target.value },
+                            row.narration
+                          )
+                        }
+                      >
+                        {accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </Select>
+                      {!isPosted && row.suggestedPartyId && (openBillsByParty[row.suggestedPartyId]?.length ?? 0) > 0 && (
+                        <Select
+                          className="h-6 text-[11px] w-52"
+                          defaultValue=""
+                          onChange={(e) =>
+                            void patchRow(row.id, { reconcileBillId: e.target.value || null })
+                          }
+                        >
+                          <option value="">On account (no bill link)</option>
+                          {openBillsByParty[row.suggestedPartyId]!.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              Settle {b.refNumber} ({formatINR(b.pendingAmountPaise)})
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell>
                     <Badge variant={isLowConf ? "warning" : "success"}>

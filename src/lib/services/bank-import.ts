@@ -18,7 +18,7 @@ import {
   writeAuditLog,
 } from "../accounting/engine.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
-import { cancelVoucherWithSettlements } from "./vouchers.ts";
+import { cancelVoucherWithSettlements, createReceiptOrPayment } from "./vouchers.ts";
 import {
   autoDetectBankMapping,
   parseBankStatementGrid,
@@ -704,6 +704,7 @@ export function updateBankRow(
     suggestedVoucherType?: "receipt" | "payment" | "contra" | "journal";
     reviewStatus?: "pending" | "confirmed" | "skipped";
     saveRulePattern?: string | null;
+    reconcileBillId?: string | null;
   }
 ) {
   const row = db
@@ -731,6 +732,25 @@ export function updateBankRow(
 
   const isManualEdit = patch.suggestedAccountId !== undefined || patch.suggestedPartyId !== undefined;
 
+  let nextRawJson = row.rawJson;
+  if (patch.reconcileBillId !== undefined) {
+    let meta: Record<string, unknown> = {};
+    if (row.rawJson) {
+      try {
+        const parsed = JSON.parse(row.rawJson);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          meta = parsed as Record<string, unknown>;
+        } else {
+          meta = { raw: parsed };
+        }
+      } catch {
+        meta = {};
+      }
+    }
+    meta.reconcileBillId = patch.reconcileBillId;
+    nextRawJson = JSON.stringify(meta);
+  }
+
   db.update(bankRows)
     .set({
       suggestedAccountId: nextAccountId,
@@ -739,6 +759,7 @@ export function updateBankRow(
       reviewStatus: patch.reviewStatus ?? row.reviewStatus,
       matchSource: isManualEdit ? "manual" : row.matchSource,
       confidenceBps: isManualEdit ? 10000 : row.confidenceBps,
+      rawJson: nextRawJson,
       updatedAt: new Date().toISOString(),
     })
     .where(eq(bankRows.id, rowId))
@@ -847,38 +868,76 @@ export function postConfirmedBankRows(
         | "journal";
 
       const isInflow = row.creditPaise > 0;
-      const lines = isInflow
-        ? [
-            { accountId: bank.accountId, debitPaise: amountPaise, creditPaise: 0 },
-            {
-              accountId: targetAccId,
-              partyId: row.suggestedPartyId ?? null,
-              debitPaise: 0,
-              creditPaise: amountPaise,
-            },
-          ]
-        : [
-            {
-              accountId: targetAccId,
-              partyId: row.suggestedPartyId ?? null,
-              debitPaise: amountPaise,
-              creditPaise: 0,
-            },
-            { accountId: bank.accountId, debitPaise: 0, creditPaise: amountPaise },
-          ];
+      let reconcileBillId: string | null = null;
+      if (row.rawJson) {
+        try {
+          const parsed = JSON.parse(row.rawJson) as { reconcileBillId?: string | null };
+          if (parsed && !Array.isArray(parsed) && typeof parsed.reconcileBillId === "string") {
+            reconcileBillId = parsed.reconcileBillId;
+          }
+        } catch {
+          // ignore
+        }
+      }
 
-      const voucher = postJournalVoucher(tdb, {
-        businessId,
-        voucherType,
-        voucherDate: row.txnDate,
-        partyId: row.suggestedPartyId ?? null,
-        narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
-        sourceType: "bank_import",
-        sourceBatchId: batchId,
-        idempotencyKey: `bankrow_${row.id}`,
-        actorName: options?.actorName ?? "Owner",
-        lines,
-      });
+      let voucher;
+      if (
+        reconcileBillId &&
+        row.suggestedPartyId &&
+        (voucherType === "receipt" || voucherType === "payment")
+      ) {
+        voucher = createReceiptOrPayment(tdb, {
+          businessId,
+          voucherType,
+          voucherDate: row.txnDate,
+          cashBankAccountId: bank.accountId,
+          partyId: row.suggestedPartyId,
+          amountPaise,
+          narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
+          idempotencyKey: `bankrow_${row.id}`,
+          actorName: options?.actorName ?? "Owner",
+          allocations: [
+            {
+              allocationType: "against_ref",
+              billReferenceId: reconcileBillId,
+              amountPaise,
+            },
+          ],
+        });
+      } else {
+        const lines = isInflow
+          ? [
+              { accountId: bank.accountId, debitPaise: amountPaise, creditPaise: 0 },
+              {
+                accountId: targetAccId,
+                partyId: row.suggestedPartyId ?? null,
+                debitPaise: 0,
+                creditPaise: amountPaise,
+              },
+            ]
+          : [
+              {
+                accountId: targetAccId,
+                partyId: row.suggestedPartyId ?? null,
+                debitPaise: amountPaise,
+                creditPaise: 0,
+              },
+              { accountId: bank.accountId, debitPaise: 0, creditPaise: amountPaise },
+            ];
+
+        voucher = postJournalVoucher(tdb, {
+          businessId,
+          voucherType,
+          voucherDate: row.txnDate,
+          partyId: row.suggestedPartyId ?? null,
+          narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
+          sourceType: "bank_import",
+          sourceBatchId: batchId,
+          idempotencyKey: `bankrow_${row.id}`,
+          actorName: options?.actorName ?? "Owner",
+          lines,
+        });
+      }
 
       if (row.matchedRuleId) {
         const rule = tdb

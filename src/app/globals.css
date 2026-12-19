@@ -43,6 +43,37 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Calm dark mode palette (Phase 7) */
+[data-theme="dark"] {
+  --color-background: #0b1220;
+  --color-surface: #111a2e;
+  --color-surface-muted: #1a263f;
+  --color-border: #25334f;
+  --color-border-strong: #36496e;
+
+  --color-foreground: #e5edf5;
+  --color-muted-foreground: #a3b3c9;
+  --color-subtle-foreground: #7e92ad;
+
+  --color-primary: #2da6bf;
+  --color-primary-hover: #258fa5;
+  --color-primary-foreground: #071318;
+  --color-primary-soft: #10323c;
+
+  --color-success: #4ade80;
+  --color-success-soft: #0f2f1e;
+  --color-danger: #f87171;
+  --color-danger-soft: #3b1414;
+  --color-warning: #fbbf24;
+  --color-warning-soft: #3a2a0b;
+}
+
+[data-theme="dark"] select,
+[data-theme="dark"] input,
+[data-theme="dark"] textarea {
+  color-scheme: dark;
+}
+
 .tabular-nums-money {
   font-variant-numeric: tabular-nums;
   text-align: right;

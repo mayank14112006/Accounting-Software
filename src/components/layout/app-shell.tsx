@@ -9,38 +9,41 @@ import {
   FileSpreadsheet,
   HelpCircle,
   Home,
+  Moon,
   Package,
   Plus,
   ReceiptText,
   Search,
   Settings,
   ShoppingCart,
+  Sun,
   Upload,
   Users,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { en } from "@/lib/i18n/en";
+import { getAppString, getNavLabel, type AppLocale } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
 interface NavItem {
   href: string;
-  label: string;
+  key: keyof typeof en.nav;
   icon: React.ComponentType<{ className?: string }>;
   enabled?: boolean;
 }
 
 const SIDEBAR_ITEMS: NavItem[] = [
-  { href: "/", label: en.nav.dashboard, icon: Home, enabled: true },
-  { href: "/uploads", label: en.nav.uploads, icon: Upload, enabled: true },
-  { href: "/sales", label: en.nav.sales, icon: ReceiptText, enabled: true },
-  { href: "/purchases", label: en.nav.purchases, icon: ShoppingCart, enabled: true },
-  { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: true },
-  { href: "/parties", label: en.nav.parties, icon: Users, enabled: true },
-  { href: "/items", label: en.nav.items, icon: Package, enabled: true },
-  { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: true },
-  { href: "/settings", label: en.nav.settings, icon: Settings, enabled: true },
+  { href: "/", key: "dashboard", icon: Home, enabled: true },
+  { href: "/uploads", key: "uploads", icon: Upload, enabled: true },
+  { href: "/sales", key: "sales", icon: ReceiptText, enabled: true },
+  { href: "/purchases", key: "purchases", icon: ShoppingCart, enabled: true },
+  { href: "/vouchers", key: "vouchers", icon: FileSpreadsheet, enabled: true },
+  { href: "/parties", key: "parties", icon: Users, enabled: true },
+  { href: "/items", key: "items", icon: Package, enabled: true },
+  { href: "/reports", key: "reports", icon: BarChart3, enabled: true },
+  { href: "/settings", key: "settings", icon: Settings, enabled: true },
 ];
 
 const MOBILE_NAV_ITEMS: NavItem[] = [
@@ -67,15 +70,38 @@ export interface AppShellProps {
   children: React.ReactNode;
   businessName?: string;
   fyLabel?: string;
+  initialLocale?: AppLocale;
+  initialTheme?: "light" | "dark";
+  initialUiMode?: "simple" | "pro";
 }
 
 export function AppShell({
   children,
   businessName = en.app.defaultBusinessName,
   fyLabel = en.app.defaultFyLabel,
+  initialLocale = "en",
+  initialTheme = "light",
+  initialUiMode = "simple",
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [locale, setLocale] = React.useState<AppLocale>(initialLocale);
+  const [theme, setTheme] = React.useState<"light" | "dark">(initialTheme);
+  const [uiMode, setUiMode] = React.useState<"simple" | "pro">(initialUiMode);
+
+  const togglePref = async (patch: { locale?: AppLocale; theme?: "light" | "dark"; uiMode?: "simple" | "pro" }) => {
+    if (patch.locale) setLocale(patch.locale);
+    if (patch.theme) {
+      setTheme(patch.theme);
+      document.documentElement.setAttribute("data-theme", patch.theme);
+    }
+    if (patch.uiMode) setUiMode(patch.uiMode);
+    await fetch("/api/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  };
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [newMenuOpen, setNewMenuOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -156,13 +182,13 @@ export function AppShell({
         <div className="h-14 flex items-center justify-between px-4 border-b border-[var(--color-border)]">
           <div className="flex flex-col leading-tight">
             <span className="text-sm font-semibold tracking-tight text-[var(--color-foreground)]">
-              {en.app.name}
+              {getAppString(locale, "name")}
             </span>
             <span className="text-[11px] text-[var(--color-subtle-foreground)]">
-              {en.app.subtitle}
+              {getAppString(locale, "subtitle")}
             </span>
           </div>
-          <Badge variant="primary">{en.app.localFirstBadge}</Badge>
+          <Badge variant="primary">{getAppString(locale, "localFirstBadge")}</Badge>
         </div>
 
         <nav className="flex-1 overflow-y-auto p-2 space-y-0.5" aria-label={en.nav.dashboard}>
@@ -191,7 +217,7 @@ export function AppShell({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{getNavLabel(locale, item.key)}</span>
                 </span>
                 {!item.enabled && (
                   <span className="text-[10px] uppercase tracking-wider text-[var(--color-subtle-foreground)]">
@@ -269,6 +295,36 @@ export function AppShell({
 
             <Button
               variant="ghost"
+              size="sm"
+              className="h-8 px-2 text-[11px] hidden sm:inline-flex"
+              onClick={() => void togglePref({ uiMode: uiMode === "simple" ? "pro" : "simple" })}
+              title="Toggle Simple / Pro mode"
+            >
+              {uiMode === "pro" ? "Pro" : "Simple"}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 px-2 text-[11px]"
+              onClick={() => void togglePref({ locale: locale === "en" ? "hi" : "en" })}
+              title="Switch English / Hindi"
+            >
+              {locale === "en" ? "हिं" : "EN"}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Toggle dark mode"
+              title="Toggle dark mode"
+              onClick={() => void togglePref({ theme: theme === "light" ? "dark" : "light" })}
+            >
+              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </Button>
+
+            <Button
+              variant="ghost"
               size="icon"
               aria-label={en.nav.shortcutsButton}
               title={en.nav.shortcutsButton}
@@ -325,7 +381,7 @@ export function AppShell({
               )}
             >
               <Icon className="h-4 w-4" />
-              <span className="truncate max-w-full px-1">{item.label}</span>
+              <span className="truncate max-w-full px-1">{getNavLabel(locale, item.key)}</span>
             </Link>
           );
         })}

@@ -5,6 +5,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { en } from "@/lib/i18n/en";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { getUiPreferences } from "@/lib/services/preferences.ts";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -26,19 +27,28 @@ export default function RootLayout({
 }>) {
   let businessName: string = en.app.defaultBusinessName;
   let fyLabel: string = en.app.defaultFyLabel;
+  let prefs = { locale: "en" as "en" | "hi", theme: "light" as "light" | "dark", uiMode: "simple" as "simple" | "pro" };
 
   try {
-    const workspace = ensureDefaultWorkspace(getDb());
+    const db = getDb();
+    const workspace = ensureDefaultWorkspace(db);
     businessName = workspace.businessName;
     fyLabel = workspace.fyLabel;
+    prefs = getUiPreferences(db, workspace.businessId);
   } catch {
     // Keep defaults if database is not yet initialized
   }
 
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang={prefs.locale} data-theme={prefs.theme} className={inter.variable}>
       <body>
-        <AppShell businessName={businessName} fyLabel={fyLabel}>
+        <AppShell
+          businessName={businessName}
+          fyLabel={fyLabel}
+          initialLocale={prefs.locale}
+          initialTheme={prefs.theme}
+          initialUiMode={prefs.uiMode}
+        >
           {children}
         </AppShell>
       </body>
