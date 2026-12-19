@@ -1,0 +1,671 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, Check, RotateCcw, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { en } from "@/lib/i18n/en";
+import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
+
+interface AccountOption {
+  id: string;
+  name: string;
+  groupName: string;
+  isPartyLedger: number;
+}
+
+interface BankRowItem {
+  id: string;
+  txnDate: string;
+  narration: string;
+  referenceNo: string | null;
+  debitPaise: number;
+  creditPaise: number;
+  balancePaise: number | null;
+  isDuplicate: boolean;
+  matchSource: string;
+  suggestedAccountId: string | null;
+  suggestedPartyId: string | null;
+  suggestedVoucherType: string | null;
+  confidenceBps: number;
+  reviewStatus: string;
+  postedVoucherId: string | null;
+}
+
+interface BatchInfo {
+  id: string;
+  fileName: string;
+  status: string;
+  openingBalancePaise: number | null;
+  closingBalancePaise: number | null;
+  computedClosingPaise: number | null;
+  balanceCheckPassed: number | null;
+  totalDebitPaise: number;
+  totalCreditPaise: number;
+  totalRows: number;
+  postedRows: number;
+}
+
+interface BankReviewClientProps {
+  initialBatch: BatchInfo;
+  bankAccount: { bankName: string; accountNumberMasked: string | null } | null;
+  initialRows: BankRowItem[];
+  accounts: AccountOption[];
+  mappingPreview: {
+    headers: string[];
+    headerRowIndex: number;
+    sampleRows: string[][];
+  } | null;
+}
+
+export function BankReviewClient({
+  initialBatch,
+  bankAccount,
+  initialRows,
+  accounts,
+  mappingPreview,
+}: BankReviewClientProps) {
+  const router = useRouter();
+  const [batch, setBatch] = React.useState(initialBatch);
+  const [rows, setRows] = React.useState(initialRows);
+  const [filter, setFilter] = React.useState<"all" | "pending" | "matched" | "duplicates" | "suspense">("all");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
+
+  // Manual column mapping state
+  const headers = mappingPreview?.headers ?? [];
+  const [mapBankName, setMapBankName] = React.useState(bankAccount?.bankName ?? "Custom Bank");
+  const [dateCol, setDateCol] = React.useState(headers[0] ?? "");
+  const [narrationCol, setNarrationCol] = React.useState(headers[1] ?? "");
+  const [refCol, setRefCol] = React.useState("");
+  const [debitCol, setDebitCol] = React.useState("");
+  const [creditCol, setCreditCol] = React.useState("");
+  const [amountCol, setAmountCol] = React.useState("");
+  const [typeCol, setTypeCol] = React.useState("");
+  const [balanceCol, setBalanceCol] = React.useState("");
+  const [saveMapping, setSaveMapping] = React.useState(true);
+
+  const reloadDetail = async () => {
+    const res = await fetch(`/api/uploads/${batch.id}`, { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      setBatch(data.batch);
+      setRows(data.rows);
+    }
+    router.refresh();
+  };
+
+  const handleApplyMapping = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/uploads/${batch.id}/map`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bankName: mapBankName,
+          dateCol,
+          narrationCol,
+          refCol: refCol || null,
+          debitCol: debitCol || null,
+          creditCol: creditCol || null,
+          amountCol: amountCol || null,
+          typeCol: typeCol || null,
+          balanceCol: balanceCol || null,
+          headerRowIndex: mappingPreview?.headerRowIndex ?? 0,
+          saveMapping,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to apply column mapping");
+        return;
+      }
+      setBatch(data.batch);
+      setRows(data.rows);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const patchRow = async (
+    rowId: string,
+    patch: Record<string, unknown>,
+    promptPattern?: string
+  ) => {
+    setError(null);
+    const res = await fetch(`/api/uploads/${batch.id}/rows/${rowId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error ?? "Failed to update row");
+      return;
+    }
+    setRows((prev) =>
+      prev.map((r) => (r.id === rowId ? { ...r, ...data.row, isDuplicate: r.isDuplicate } : r))
+    );
+    if (promptPattern) {
+      setRulePromptRow({ rowId, pattern: promptPattern.slice(0, 32) });
+    }
+  };
+
+  const handleApproveHigh = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/uploads/${batch.id}/approve-high`, { method: "POST" });
+      if (!res.ok) {
+        const d = await res.json();
+        setError(d.error ?? "Failed");
+        return;
+      }
+      await reloadDetail();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePost = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/uploads/${batch.id}/post`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to post entries");
+        return;
+      }
+      await reloadDetail();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!window.confirm(en.uploads.confirmUndo)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/uploads/${batch.id}/undo`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Undo failed");
+        return;
+      }
+      await reloadDetail();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const counts = React.useMemo(() => {
+    return {
+      all: rows.length,
+      pending: rows.filter((r) => r.reviewStatus === "pending").length,
+      matched: rows.filter((r) => r.matchSource !== "suspense").length,
+      duplicates: rows.filter((r) => r.isDuplicate).length,
+      suspense: rows.filter((r) => r.matchSource === "suspense").length,
+      confirmed: rows.filter((r) => r.reviewStatus === "confirmed").length,
+      highPending: rows.filter(
+        (r) =>
+          r.reviewStatus === "pending" &&
+          !r.isDuplicate &&
+          r.matchSource !== "suspense" &&
+          r.confidenceBps >= 8000
+      ).length,
+    };
+  }, [rows]);
+
+  const filtered = React.useMemo(() => {
+    return rows.filter((r) => {
+      if (filter === "pending") return r.reviewStatus === "pending";
+      if (filter === "matched") return r.matchSource !== "suspense";
+      if (filter === "duplicates") return r.isDuplicate;
+      if (filter === "suspense") return r.matchSource === "suspense";
+      return true;
+    });
+  }, [rows, filter]);
+
+  // If mapping step is needed
+  if (batch.status === "uploaded" && mappingPreview) {
+    return (
+      <div className="space-y-4">
+        <Link
+          href="/uploads"
+          className="inline-flex items-center gap-1 text-xs text-[var(--color-muted-foreground)]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>{en.uploads.title}</span>
+        </Link>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              {en.uploads.mapping.title}
+            </CardTitle>
+            <p className="text-xs text-[var(--color-muted-foreground)]">
+              {en.uploads.mapping.description}
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {error && (
+              <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+                {error}
+              </div>
+            )}
+            <form onSubmit={handleApplyMapping} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.bankLabel}</Label>
+                <Input value={mapBankName} onChange={(e) => setMapBankName(e.target.value)} required />
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.dateCol}</Label>
+                <Select value={dateCol} onChange={(e) => setDateCol(e.target.value)} required>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.narrationCol}</Label>
+                <Select value={narrationCol} onChange={(e) => setNarrationCol(e.target.value)} required>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.debitCol}</Label>
+                <Select value={debitCol} onChange={(e) => setDebitCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.creditCol}</Label>
+                <Select value={creditCol} onChange={(e) => setCreditCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.balanceCol}</Label>
+                <Select value={balanceCol} onChange={(e) => setBalanceCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.amountCol}</Label>
+                <Select value={amountCol} onChange={(e) => setAmountCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.typeCol}</Label>
+                <Select value={typeCol} onChange={(e) => setTypeCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{en.uploads.mapping.refCol}</Label>
+                <Select value={refCol} onChange={(e) => setRefCol(e.target.value)}>
+                  <option value="">—</option>
+                  {headers.map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="sm:col-span-3 flex items-center justify-between pt-2">
+                <label className="inline-flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={saveMapping}
+                    onChange={(e) => setSaveMapping(e.target.checked)}
+                  />
+                  <span>{en.uploads.mapping.saveForBank}</span>
+                </label>
+                <Button type="submit" disabled={busy}>
+                  {en.uploads.mapping.applyMapping}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <Link
+            href="/uploads"
+            className="inline-flex items-center gap-1 text-xs text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{en.uploads.title}</span>
+          </Link>
+          <div className="flex items-center gap-2 flex-wrap mt-1">
+            <h1 className="text-lg font-semibold tracking-tight">
+              {bankAccount?.bankName ?? "Bank"} · {batch.fileName}
+            </h1>
+            <Badge
+              variant={
+                batch.status === "posted"
+                  ? "success"
+                  : batch.status === "undone"
+                    ? "neutral"
+                    : "warning"
+              }
+            >
+              {en.uploads.statuses[batch.status as keyof typeof en.uploads.statuses] ?? batch.status}
+            </Badge>
+          </div>
+          <p className="text-xs text-[var(--color-subtle-foreground)]">
+            {en.uploads.review.keyboardHint}
+          </p>
+        </div>
+
+        {batch.postedRows > 0 && (
+          <Button variant="outline" size="sm" onClick={() => void handleUndo()} disabled={busy}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{en.uploads.undoImport}</span>
+          </Button>
+        )}
+      </div>
+
+      {/* Balance Verification Strip */}
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <span>
+              {en.uploads.review.opening}:{" "}
+              <strong className="tabular-nums">
+                {batch.openingBalancePaise !== null ? formatINR(batch.openingBalancePaise) : "—"}
+              </strong>
+            </span>
+            <span className="text-[var(--color-success)]">
+              {en.uploads.review.credits}:{" "}
+              <strong className="tabular-nums">{formatINR(batch.totalCreditPaise)}</strong>
+            </span>
+            <span className="text-[var(--color-danger)]">
+              {en.uploads.review.debits}:{" "}
+              <strong className="tabular-nums">{formatINR(batch.totalDebitPaise)}</strong>
+            </span>
+            <span>
+              {en.uploads.review.computed}:{" "}
+              <strong className="tabular-nums">
+                {batch.computedClosingPaise !== null ? formatINR(batch.computedClosingPaise) : "—"}
+              </strong>
+            </span>
+            <span>
+              {en.uploads.review.closing}:{" "}
+              <strong className="tabular-nums">
+                {batch.closingBalancePaise !== null ? formatINR(batch.closingBalancePaise) : "—"}
+              </strong>
+            </span>
+          </div>
+          {batch.balanceCheckPassed === 1 ? (
+            <Badge variant="success">{en.uploads.review.balanced}</Badge>
+          ) : batch.balanceCheckPassed === 0 ? (
+            <Badge variant="danger">{en.uploads.review.mismatch}</Badge>
+          ) : null}
+        </div>
+      </Card>
+
+      {error && (
+        <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+          {error}
+        </div>
+      )}
+
+      {/* Optional Save Rule Prompt */}
+      {rulePromptRow && (
+        <div className="rounded-[6px] border border-[#bfd9df] bg-[var(--color-primary-soft)] px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          <span>{en.uploads.review.saveRuleLabel}</span>
+          <Input
+            className="h-7 w-56 text-xs"
+            value={rulePromptRow.pattern}
+            onChange={(e) =>
+              setRulePromptRow((p) => (p ? { ...p, pattern: e.target.value } : null))
+            }
+          />
+          <Button
+            size="sm"
+            onClick={async () => {
+              await patchRow(rulePromptRow.rowId, {
+                saveRulePattern: rulePromptRow.pattern,
+              });
+              setRulePromptRow(null);
+            }}
+          >
+            {en.uploads.review.saveRuleBtn}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setRulePromptRow(null)}>
+            {en.common.close}
+          </Button>
+        </div>
+      )}
+
+      {/* Filter Bar & Batch Actions */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              ["all", en.uploads.review.filterAll, counts.all],
+              ["pending", en.uploads.review.filterPending, counts.pending],
+              ["matched", en.uploads.review.filterMatched, counts.matched],
+              ["duplicates", en.uploads.review.filterDuplicates, counts.duplicates],
+              ["suspense", en.uploads.review.filterSuspense, counts.suspense],
+            ] as const
+          ).map(([id, label, count]) => (
+            <Button
+              key={id}
+              size="sm"
+              variant={filter === id ? "default" : "outline"}
+              onClick={() => setFilter(id)}
+            >
+              {label} ({count})
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleApproveHigh()}
+            disabled={busy || counts.highPending === 0}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>
+              {en.uploads.review.approveHigh} ({counts.highPending})
+            </span>
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handlePost()}
+            disabled={busy || counts.confirmed === 0}
+          >
+            {en.uploads.review.postConfirmed} ({counts.confirmed})
+          </Button>
+        </div>
+      </div>
+
+      {/* Review Grid */}
+      <Card className="overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{en.uploads.review.columns.status}</TableHead>
+              <TableHead>{en.uploads.review.columns.date}</TableHead>
+              <TableHead>{en.uploads.review.columns.narration}</TableHead>
+              <TableHead className="text-right">{en.uploads.review.columns.amount}</TableHead>
+              <TableHead>{en.uploads.review.columns.type}</TableHead>
+              <TableHead>{en.uploads.review.columns.account}</TableHead>
+              <TableHead>{en.uploads.review.columns.confidence}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {filtered.map((row) => {
+              const isCredit = row.creditPaise > 0;
+              const amt = isCredit ? row.creditPaise : row.debitPaise;
+              const isPosted = row.reviewStatus === "posted";
+              const isLowConf = row.matchSource === "suspense" || row.confidenceBps < 7500;
+              return (
+                <TableRow
+                  key={row.id}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isPosted && (e.target as HTMLElement).tagName === "TR") {
+                      e.preventDefault();
+                      void patchRow(row.id, {
+                        reviewStatus: row.reviewStatus === "confirmed" ? "pending" : "confirmed",
+                      });
+                    }
+                  }}
+                  className={row.reviewStatus === "skipped" ? "opacity-50" : undefined}
+                >
+                  <TableCell>
+                    {isPosted ? (
+                      <Badge variant="success">Posted</Badge>
+                    ) : (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant={row.reviewStatus === "confirmed" ? "default" : "outline"}
+                          className="h-7 px-2 text-xs"
+                          onClick={() =>
+                            void patchRow(row.id, {
+                              reviewStatus:
+                                row.reviewStatus === "confirmed" ? "pending" : "confirmed",
+                            })
+                          }
+                        >
+                          <Check className="h-3 w-3" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[11px]"
+                          onClick={() =>
+                            void patchRow(row.id, {
+                              reviewStatus: row.reviewStatus === "skipped" ? "pending" : "skipped",
+                            })
+                          }
+                        >
+                          {en.uploads.review.skipBtn}
+                        </Button>
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs">{formatDateDDMMYYYY(row.txnDate)}</TableCell>
+                  <TableCell className="max-w-xs">
+                    <div className="text-xs font-medium truncate" title={row.narration}>
+                      {row.narration}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--color-subtle-foreground)]">
+                      {row.referenceNo ?? "—"}
+                      {row.isDuplicate && (
+                        <Badge variant="danger" className="ml-2">
+                          {en.uploads.review.duplicateBadge}
+                        </Badge>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell
+                    className={`tabular-nums-money font-medium text-xs ${
+                      isCredit ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"
+                    }`}
+                  >
+                    {isCredit ? "+" : "-"}
+                    {formatINR(amt)}
+                  </TableCell>
+                  <TableCell>
+                    <Select
+                      className="h-7 text-xs w-28"
+                      disabled={isPosted}
+                      value={row.suggestedVoucherType ?? (isCredit ? "receipt" : "payment")}
+                      onChange={(e) =>
+                        void patchRow(row.id, { suggestedVoucherType: e.target.value })
+                      }
+                    >
+                      <option value="receipt">Receipt</option>
+                      <option value="payment">Payment</option>
+                      <option value="contra">Contra</option>
+                      <option value="journal">Journal</option>
+                    </Select>
+                  </TableCell>
+                  <TableCell>
+                    <Select
+                      className={`h-7 text-xs w-52 ${
+                        isLowConf && !isPosted ? "border-[#f59e0b] bg-[var(--color-warning-soft)]/50" : ""
+                      }`}
+                      disabled={isPosted}
+                      value={row.suggestedAccountId ?? ""}
+                      onChange={(e) =>
+                        void patchRow(
+                          row.id,
+                          { suggestedAccountId: e.target.value },
+                          row.narration
+                        )
+                      }
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={isLowConf ? "warning" : "success"}>
+                      {en.uploads.review.sources[row.matchSource as keyof typeof en.uploads.review.sources] ??
+                        row.matchSource}{" "}
+                      {Math.round(row.confidenceBps / 100)}%
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}

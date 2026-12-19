@@ -3,27 +3,27 @@
 Project build status across phases.
 
 ## Current Phase
-- **Phase 2: Full Voucher Engine, Bill-wise Settlement, Print Templates & Demo Data** — Complete (awaiting Phase 3 wireframe approval + "continue")
+- **Phase 3: Bank Statement Import (CSV/Excel, no AI)** — Complete (awaiting approval to begin Phase 4)
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
-- **Phase 0 (`2ae7b97`):** Project setup, Drizzle SQLite schema (29 tables, WAL mode, FK enforcement), migration `0000_awesome_hairball.sql`, idempotent Tally-style Chart of Accounts seed (21 groups, 44 ledgers, 12 units, 9 voucher series), design system, `en.ts`, and responsive `AppShell`.
-- **Phase 1 (`a136d6f`):** Exact integer math/rounding/GST/stock helpers, accounting engine (double-entry, audit log, period lock, ledgers, Trial Balance), Parties & Items CRUD + ledgers + stock adjustments, live dashboard shell, 22/22 unit tests.
-- **Phase 2:**
-  - Shared voucher engine (`src/lib/services/vouchers.ts`) covering all 9 types: `sales`, `bill_of_supply`, `purchase`, `credit_note`, `debit_note`, `receipt`, `payment`, `journal`, `contra`.
-  - Live GST (CGST+SGST/IGST/Cess/RCM/inclusive/round-off), automatic stock movements & COGS posting, back-dated COGS journal line synchronization, duplicate voucher number blocking, idempotency keys, non-blocking warnings (negative stock, credit limit, rate below cost, overdue party).
-  - Tally-style bill-wise settlement (`against_ref`, `new_ref`, `advance`, `on_account`), partial/full payments, due dates, overdue flags, aging buckets (`0–30`, `31–60`, `61–90`, `90+`), and atomic cancellation restoring settled bill references.
-  - Offline pure-TypeScript UPI QR SVG generator (`src/lib/print/upi-qr.ts`, zero extra dependencies) and 3 fixed invoice print templates (`A4 GST Classic`, `A4 Modern`, `Thermal 80mm`) with column/bank/QR/header/footer/watermark toggles (`/vouchers/[id]/print`).
-  - Demo data loader/clearer (`src/lib/services/demo-data.ts`, `/api/demo`, dashboard buttons): 15 customers, 10 suppliers, 50 items, demo HDFC bank account, 3 months of purchases, sales, receipts, payments, rent, contra, and credit note (`is_demo = 1` isolated). Sample bank CSV written to `fixtures/sample-bank-statement.csv`.
-  - UI & keyboard-first navigation: Sales/Purchase/All Vouchers registers, shared `/vouchers/new` entry (`Tab`/`Enter`, `Ctrl+S`, `Ctrl+N`, `Ctrl+D`, `Esc`, global `Alt+S`/`Alt+P`/`Alt+R`), `+ New` top-bar menu, voucher detail view with journal impact, WhatsApp `wa.me` share, and `Cancel voucher` modal.
-  - Checks: `26/26` Vitest tests passed, `tsc --noEmit` 0 errors, `next build` clean across 26 routes.
+- **Phase 0 (`2ae7b97`):** Project setup, Drizzle SQLite schema (29 tables, WAL mode, FK enforcement), migration, Tally-style Chart of Accounts seed, design system, `en.ts`, and `AppShell`.
+- **Phase 1 (`a136d6f`):** Exact integer math/rounding/GST/stock helpers, accounting engine (double-entry, audit log, period lock, ledgers, Trial Balance), Parties & Items CRUD + ledgers + stock adjustments, live dashboard shell, 22/22 tests.
+- **Phase 2 (`f7a7a8d`):** Shared voucher engine (all 9 types), GST + stock/COGS + back-dated COGS sync, bill-wise settlement, offline UPI QR + 3 print templates, demo data loader/clearer, keyboard-first entry & registers, 26/26 tests.
+- **Phase 3:**
+  - Installed approved Section 2 packages: `papaparse`, `@types/papaparse`, `exceljs`.
+  - Added anonymised Indian bank CSV fixtures (`fixtures/bank-{sbi,hdfc,icici,axis,kotak}.csv` + `sample-bank-statement.csv`).
+  - Built code-based CSV/Excel parser (`src/lib/bank/parser.ts`): header auto-detection, saved column mapping signature, flexible Indian date parsing, strict integer paise amounts, SHA-256 `rowFingerprint` duplicate hash, and `opening + credits - debits = closing` balance check.
+  - Built priority rules matcher (`src/lib/bank/matcher.ts`): (1) saved user rules by priority → (2) exact/fuzzy party name match → (3) `Suspense A/c` fallback.
+  - Built bank import service (`src/lib/services/bank-import.ts`) + 10 API routes (`/api/bank-accounts`, `/api/bank-rules`, `/api/uploads/*`): local file storage in `./data/uploads/`, duplicate detection across prior batches, learn-rule-on-correction, `approve-high`, atomic batch posting (`receipt`/`payment`/`contra`/`journal`), and `undo` import (cancels posted vouchers cleanly).
+  - Built UI screens: `/uploads` (drag-and-drop CSV/Excel + quick bank account creator + batch history), `/uploads/[batchId]` (manual mapping step + hero review screen with balance check strip, filters, confidence badges, inline ledger editing, save-rule prompt, `Approve all high-confidence`, `Post confirmed`, `Undo import`), `/uploads/rules` (bank accounts & priority rules manager). Enabled sidebar & floating `+ Upload` button.
+  - Checks: `35/35` Vitest tests passed (all 6 CSV fixtures + Excel `.xlsx` + rules priority + dedup + post + undo TB balance check), `tsc --noEmit` 0 errors, `next build` clean across 39 routes.
 
 ## Next Up
-- **Phase 3:** Bank statement import (CSV/Excel, no AI) — column auto-detect & saved mapping, priority rules engine, duplicate detection, review screen, batch posting, opening+credits-debits=closing balance check. (*Requires screen list + wireframe approval before coding.*)
+- **Phase 4:** Google Gemini API (server-side only via native `fetch` + Zod structured JSON): bill photos & PDF/scanned bank statements, DB-backed background worker queue (`jobs` table), confidence flags, code arithmetic verification, stock updates, fuzzy matching, password-protected PDF support, daily cost guard.
 
 ## Not Built Yet (Scheduled in Later Phases)
-- Bank statement import & rules engine (Phase 3)
-- Gemini bill photos & PDF/scanned statements extraction, background queue, cost guard (Phase 4)
+- Gemini extraction, background worker queue, PDF/bill photo reading & cost guard (Phase 4)
 - Full V1 reports with drill-down, Excel/PDF exports, GST summary, Tally XML export (Phase 5)
 - Global search (`Ctrl+K`), undo, backup/restore, settings, wizard, roles enforcement (Phase 6)
 

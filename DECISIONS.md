@@ -31,3 +31,6 @@ Architectural and domain assumptions made during development. One line per decis
 - 2026-12-20: Back-dated purchases or returns deterministically recalculate stock movements and automatically synchronize existing COGS/Stock journal lines for affected sales vouchers inside the same transaction.
 - 2026-12-20: UPI QR codes on invoice print templates are generated offline in pure TypeScript (`src/lib/print/upi-qr.ts`, ISO 18004 Byte mode ECC-L Versions 1–6) to avoid adding external QR packages.
 - 2026-12-20: Demo data creates a dedicated `HDFC Bank - Current A/c` (`is_demo = 1`) and initial capital introduction so cash/bank balances are realistic and the Trial Balance stays balanced at all times; clearing demo data removes only `is_demo = 1` rows.
+- 2026-12-20: Bank statement column mappings are keyed by normalized SHA-256 header signature so re-uploads of the same bank format auto-map silently without manual re-entry.
+- 2026-12-20: Bank account numbers are masked (`XXXXXXXX5678`) immediately on storage; raw full account numbers are never stored in `bank_accounts` or sent to AI.
+- 2026-12-20: Duplicate bank rows are flagged via SHA-256 of `(txnDate | debitPaise | creditPaise | normalizedNarration | balancePaise)` across all previous batches for the same bank account.

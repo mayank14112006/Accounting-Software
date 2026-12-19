@@ -33,7 +33,7 @@ interface NavItem {
 
 const SIDEBAR_ITEMS: NavItem[] = [
   { href: "/", label: en.nav.dashboard, icon: Home, enabled: true },
-  { href: "/uploads", label: en.nav.uploads, icon: Upload, enabled: false },
+  { href: "/uploads", label: en.nav.uploads, icon: Upload, enabled: true },
   { href: "/sales", label: en.nav.sales, icon: ReceiptText, enabled: true },
   { href: "/purchases", label: en.nav.purchases, icon: ShoppingCart, enabled: true },
   { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: true },
@@ -259,15 +259,15 @@ export function AppShell({
 
       {/* Floating + Upload action (desktop & mobile) */}
       <div className="no-print fixed right-4 bottom-20 md:right-6 md:bottom-6 z-30">
-        <Button
-          size="lg"
-          disabled
-          title={en.quickActions.comingInPhase}
-          className="rounded-[8px] border border-[#0b4a59]"
-        >
-          <Upload className="h-4 w-4" />
-          <span>{en.nav.uploadFab}</span>
-        </Button>
+        <Link href="/uploads">
+          <Button
+            size="lg"
+            className="rounded-[8px] border border-[#0b4a59]"
+          >
+            <Upload className="h-4 w-4" />
+            <span>{en.nav.uploadFab}</span>
+          </Button>
+        </Link>
       </div>
 
       {/* Mobile Bottom Navigation */}

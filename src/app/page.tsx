@@ -101,10 +101,12 @@ export default function HomePage() {
               <span>{en.quickActions.newInvoice}</span>
             </Button>
           </Link>
-          <Button variant="outline" size="sm" disabled title={en.quickActions.comingInPhase}>
-            <FileUp className="h-3.5 w-3.5" />
-            <span>{en.quickActions.upload}</span>
-          </Button>
+          <Link href="/uploads">
+            <Button variant="outline" size="sm">
+              <FileUp className="h-3.5 w-3.5" />
+              <span>{en.quickActions.upload}</span>
+            </Button>
+          </Link>
           <Link href="/vouchers/new?type=receipt">
             <Button variant="outline" size="sm">
               <Receipt className="h-3.5 w-3.5" />
