@@ -1,0 +1,1009 @@
+import crypto from "node:crypto";
+import { and, asc, eq, gte, lte, or } from "drizzle-orm";
+import type { AppDb } from "@/db/index.ts";
+import {
+  auditLogs,
+  businesses,
+  financialYears,
+  periodLocks,
+} from "@/db/schema/core.ts";
+import {
+  accountGroups,
+  accounts,
+  journalLines,
+  vouchers,
+  voucherSeries,
+} from "@/db/schema/accounting.ts";
+import { items, stockMovements } from "@/db/schema/inventory.ts";
+import {
+  DEFAULT_BUSINESS_ID,
+  getIndianFinancialYearDates,
+  seedChartOfAccounts,
+} from "@/db/seed/chart-of-accounts.ts";
+import { assertSafeInt, splitDrCr, toSignedDrMinusCr } from "./money.ts";
+import {
+  recalculateStockTimeline,
+  type StockMovementType,
+} from "./stock.ts";
+import {
+  ConflictError,
+  DuplicateError,
+  NotFoundError,
+  PeriodLockedError,
+  UnbalancedJournalError,
+  ValidationError,
+} from "./errors.ts";
+
+export type AuditAction =
+  | "create"
+  | "alter"
+  | "cancel"
+  | "delete"
+  | "lock"
+  | "unlock"
+  | "import"
+  | "undo";
+
+export type VoucherType =
+  | "sales"
+  | "purchase"
+  | "credit_note"
+  | "debit_note"
+  | "receipt"
+  | "payment"
+  | "journal"
+  | "contra"
+  | "bill_of_supply";
+
+export function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+}
+
+/**
+ * Ensures the default workspace (business, owner user, current FY,
+ * Tally-style CoA, units, voucher series) is seeded. Safe and idempotent.
+ */
+export function ensureDefaultWorkspace(db: AppDb, businessId = DEFAULT_BUSINESS_ID): {
+  businessId: string;
+  businessName: string;
+  stateCode: string;
+  fyId: string;
+  fyLabel: string;
+} {
+  let biz = db
+    .select()
+    .from(businesses)
+    .where(eq(businesses.id, businessId))
+    .get();
+
+  if (!biz) {
+    seedChartOfAccounts(db, { businessId });
+    biz = db
+      .select()
+      .from(businesses)
+      .where(eq(businesses.id, businessId))
+      .get();
+  }
+  if (!biz) {
+    throw new Error(`Failed to initialize default business: ${businessId}`);
+  }
+
+  let fy = db
+    .select()
+    .from(financialYears)
+    .where(and(eq(financialYears.businessId, businessId), eq(financialYears.isCurrent, 1)))
+    .get();
+
+  if (!fy) {
+    const info = getIndianFinancialYearDates(new Date());
+    const fyId = `fy_${businessId}_${info.label}`;
+    db.insert(financialYears)
+      .values({
+        id: fyId,
+        businessId,
+        label: info.label,
+        startDate: info.startDate,
+        endDate: info.endDate,
+        isCurrent: 1,
+        isClosed: 0,
+        createdAt: new Date().toISOString(),
+      })
+      .onConflictDoNothing()
+      .run();
+    fy = db
+      .select()
+      .from(financialYears)
+      .where(eq(financialYears.id, fyId))
+      .get();
+  }
+
+  return {
+    businessId: biz.id,
+    businessName: biz.name,
+    stateCode: biz.stateCode,
+    fyId: fy!.id,
+    fyLabel: `FY ${fy!.label}`,
+  };
+}
+
+/**
+ * Resolve or lazily create the Indian financial year (Apr–Mar) matching `isoDate`.
+ */
+export function resolveFinancialYearForDate(
+  db: AppDb,
+  businessId: string,
+  isoDate: string
+): { id: string; label: string; startDate: string; endDate: string } {
+  const existing = db
+    .select()
+    .from(financialYears)
+    .where(
+      and(
+        eq(financialYears.businessId, businessId),
+        lte(financialYears.startDate, isoDate),
+        gte(financialYears.endDate, isoDate)
+      )
+    )
+    .get();
+
+  if (existing) return existing;
+
+  const parsed = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new ValidationError(`Invalid date: ${isoDate}`);
+  }
+  const info = getIndianFinancialYearDates(parsed);
+  const id = `fy_${businessId}_${info.label}`;
+  db.insert(financialYears)
+    .values({
+      id,
+      businessId,
+      label: info.label,
+      startDate: info.startDate,
+      endDate: info.endDate,
+      isCurrent: 0,
+      isClosed: 0,
+      createdAt: new Date().toISOString(),
+    })
+    .onConflictDoNothing()
+    .run();
+
+  return { id, ...info };
+}
+
+/**
+ * Fetch a system account by its Tally seed code (e.g. "CASH", "STOCK", "ROUND_OFF").
+ */
+export function getAccountByCode(
+  db: AppDb,
+  businessId: string,
+  code: string
+) {
+  const acc = db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.businessId, businessId), eq(accounts.code, code)))
+    .get();
+  if (!acc) {
+    throw new NotFoundError(`System account not found for code: ${code}`);
+  }
+  return acc;
+}
+
+/**
+ * Write an immutable audit record. Always pass `tx` when inside a DB transaction
+ * so audit and data commit atomically.
+ */
+export function writeAuditLog(
+  db: AppDb,
+  entry: {
+    businessId: string;
+    entityType: string;
+    entityId: string;
+    action: AuditAction;
+    actorUserId?: string | null;
+    actorName?: string;
+    oldValue?: unknown;
+    newValue?: unknown;
+    reason?: string | null;
+  }
+): string {
+  const id = newId("aud");
+  db.insert(auditLogs)
+    .values({
+      id,
+      businessId: entry.businessId,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      action: entry.action,
+      actorUserId: entry.actorUserId ?? null,
+      actorName: entry.actorName ?? "Owner",
+      oldValueJson: entry.oldValue !== undefined ? JSON.stringify(entry.oldValue) : null,
+      newValueJson: entry.newValue !== undefined ? JSON.stringify(entry.newValue) : null,
+      reason: entry.reason ?? null,
+      createdAt: new Date().toISOString(),
+    })
+    .run();
+  return id;
+}
+
+/**
+ * Throws PeriodLockedError if `isoDate` falls within any active period lock.
+ */
+export function assertPeriodOpen(db: AppDb, businessId: string, isoDate: string): void {
+  const lock = db
+    .select()
+    .from(periodLocks)
+    .where(
+      and(
+        eq(periodLocks.businessId, businessId),
+        eq(periodLocks.isLocked, 1),
+        lte(periodLocks.fromDate, isoDate),
+        gte(periodLocks.toDate, isoDate)
+      )
+    )
+    .get();
+
+  if (lock) {
+    throw new PeriodLockedError(isoDate, lock.fromDate, lock.toDate);
+  }
+}
+
+export function lockPeriod(
+  db: AppDb,
+  input: {
+    businessId: string;
+    fromDate: string;
+    toDate: string;
+    reason?: string;
+    actorName?: string;
+  }
+) {
+  if (input.fromDate > input.toDate) {
+    throw new ValidationError("Lock fromDate cannot be after toDate");
+  }
+  return db.transaction((tx) => {
+    const id = newId("lock");
+    const now = new Date().toISOString();
+    tx.insert(periodLocks)
+      .values({
+        id,
+        businessId: input.businessId,
+        fromDate: input.fromDate,
+        toDate: input.toDate,
+        isLocked: 1,
+        reason: input.reason ?? null,
+        lockedBy: input.actorName ?? "Owner",
+        lockedAt: now,
+      })
+      .run();
+
+    writeAuditLog(tx as unknown as AppDb, {
+      businessId: input.businessId,
+      entityType: "period_lock",
+      entityId: id,
+      action: "lock",
+      actorName: input.actorName ?? "Owner",
+      newValue: { fromDate: input.fromDate, toDate: input.toDate, reason: input.reason ?? null },
+      reason: input.reason ?? null,
+    });
+    return tx.select().from(periodLocks).where(eq(periodLocks.id, id)).get()!;
+  });
+}
+
+export function unlockPeriod(
+  db: AppDb,
+  input: { businessId: string; lockId: string; reason?: string; actorName?: string }
+) {
+  return db.transaction((tx) => {
+    const existing = tx
+      .select()
+      .from(periodLocks)
+      .where(and(eq(periodLocks.id, input.lockId), eq(periodLocks.businessId, input.businessId)))
+      .get();
+    if (!existing) {
+      throw new NotFoundError("Period lock not found");
+    }
+    tx.update(periodLocks)
+      .set({ isLocked: 0 })
+      .where(eq(periodLocks.id, existing.id))
+      .run();
+
+    writeAuditLog(tx as unknown as AppDb, {
+      businessId: input.businessId,
+      entityType: "period_lock",
+      entityId: existing.id,
+      action: "unlock",
+      actorName: input.actorName ?? "Owner",
+      oldValue: { isLocked: existing.isLocked, fromDate: existing.fromDate, toDate: existing.toDate },
+      newValue: { isLocked: 0 },
+      reason: input.reason ?? null,
+    });
+    return tx.select().from(periodLocks).where(eq(periodLocks.id, existing.id)).get()!;
+  });
+}
+
+/**
+ * Validate double-entry journal lines and return total debit/credit in paise.
+ * Throws ValidationError or UnbalancedJournalError if any invariant fails.
+ */
+export interface JournalLineInput {
+  accountId: string;
+  partyId?: string | null;
+  debitPaise: number;
+  creditPaise: number;
+  narration?: string | null;
+}
+
+export function validateBalancedJournal(lines: readonly JournalLineInput[]): {
+  totalDebitPaise: number;
+  totalCreditPaise: number;
+} {
+  if (lines.length < 2) {
+    throw new ValidationError("A posting voucher must have at least two journal lines.");
+  }
+
+  let totalDebitPaise = 0;
+  let totalCreditPaise = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    assertSafeInt(line.debitPaise, `journal line ${i + 1} debitPaise`);
+    assertSafeInt(line.creditPaise, `journal line ${i + 1} creditPaise`);
+
+    if (line.debitPaise < 0 || line.creditPaise < 0) {
+      throw new ValidationError("Journal debit and credit amounts must be non-negative.");
+    }
+    if (line.debitPaise > 0 && line.creditPaise > 0) {
+      throw new ValidationError("A single journal line cannot have both debit and credit > 0.");
+    }
+    if (line.debitPaise === 0 && line.creditPaise === 0) {
+      throw new ValidationError("Journal line must have a non-zero debit or credit amount.");
+    }
+    totalDebitPaise += line.debitPaise;
+    totalCreditPaise += line.creditPaise;
+  }
+
+  if (totalDebitPaise !== totalCreditPaise) {
+    throw new UnbalancedJournalError(totalDebitPaise, totalCreditPaise);
+  }
+  if (totalDebitPaise === 0) {
+    throw new ValidationError("Total voucher amount must be greater than zero.");
+  }
+
+  return { totalDebitPaise, totalCreditPaise };
+}
+
+/**
+ * Reserve the next voucher number from a series (inside an active transaction).
+ */
+export function allocateNextVoucherNumber(
+  db: AppDb,
+  businessId: string,
+  voucherType: VoucherType,
+  financialYearId: string
+): { seriesId: string; voucherNumber: string } {
+  const series = db
+    .select()
+    .from(voucherSeries)
+    .where(
+      and(
+        eq(voucherSeries.businessId, businessId),
+        eq(voucherSeries.voucherType, voucherType),
+        eq(voucherSeries.isDefault, 1),
+        eq(voucherSeries.isActive, 1)
+      )
+    )
+    .get();
+
+  if (!series) {
+    throw new NotFoundError(`Default voucher series missing for type: ${voucherType}`);
+  }
+
+  let candidateNum = series.nextNumber;
+  let formatted = "";
+  // Loop defensively to avoid collision with manually entered numbers
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    formatted = `${series.prefix}${String(candidateNum).padStart(series.padding, "0")}${series.suffix}`;
+    const clash = db
+      .select({ id: vouchers.id })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.businessId, businessId),
+          eq(vouchers.voucherType, voucherType),
+          eq(vouchers.financialYearId, financialYearId),
+          eq(vouchers.voucherNumber, formatted)
+        )
+      )
+      .get();
+    if (!clash) break;
+    candidateNum += 1;
+  }
+
+  db.update(voucherSeries)
+    .set({ nextNumber: candidateNum + 1 })
+    .where(eq(voucherSeries.id, series.id))
+    .run();
+
+  return { seriesId: series.id, voucherNumber: formatted };
+}
+
+export interface PostJournalVoucherInput {
+  businessId: string;
+  voucherType: VoucherType;
+  voucherDate: string; // YYYY-MM-DD
+  voucherNumber?: string;
+  partyId?: string | null;
+  narration?: string | null;
+  sourceType?: "manual" | "bank_import" | "bill_import" | "opening";
+  sourceBatchId?: string | null;
+  idempotencyKey?: string | null;
+  actorName?: string;
+  isDemo?: boolean;
+  lines: readonly JournalLineInput[];
+}
+
+/**
+ * Atomically posts a balanced journal voucher with period-lock enforcement,
+ * idempotency protection, unique voucher numbering, and audit log entry.
+ */
+export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
+  const { totalDebitPaise } = validateBalancedJournal(input.lines);
+
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+
+    // Idempotency return if already posted
+    if (input.idempotencyKey) {
+      const existingByKey = tdb
+        .select()
+        .from(vouchers)
+        .where(eq(vouchers.idempotencyKey, input.idempotencyKey))
+        .get();
+      if (existingByKey) return existingByKey;
+    }
+
+    assertPeriodOpen(tdb, input.businessId, input.voucherDate);
+    const fy = resolveFinancialYearForDate(tdb, input.businessId, input.voucherDate);
+
+    let seriesId: string | null = null;
+    let voucherNumber = input.voucherNumber?.trim();
+    if (!voucherNumber) {
+      const allocated = allocateNextVoucherNumber(
+        tdb,
+        input.businessId,
+        input.voucherType,
+        fy.id
+      );
+      seriesId = allocated.seriesId;
+      voucherNumber = allocated.voucherNumber;
+    } else {
+      const dup = tdb
+        .select({ id: vouchers.id })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.businessId, input.businessId),
+            eq(vouchers.voucherType, input.voucherType),
+            eq(vouchers.financialYearId, fy.id),
+            eq(vouchers.voucherNumber, voucherNumber)
+          )
+        )
+        .get();
+      if (dup) {
+        throw new DuplicateError(`Voucher number "${voucherNumber}" already exists in FY ${fy.label}.`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const voucherId = newId("vch");
+
+    tdb
+      .insert(vouchers)
+      .values({
+        id: voucherId,
+        businessId: input.businessId,
+        financialYearId: fy.id,
+        seriesId,
+        voucherType: input.voucherType,
+        voucherNumber,
+        voucherDate: input.voucherDate,
+        partyId: input.partyId ?? null,
+        subtotalPaise: totalDebitPaise,
+        taxableTotalPaise: totalDebitPaise,
+        grandTotalPaise: totalDebitPaise,
+        status: "posted",
+        narration: input.narration ?? null,
+        sourceType: input.sourceType ?? "manual",
+        sourceBatchId: input.sourceBatchId ?? null,
+        idempotencyKey: input.idempotencyKey ?? null,
+        isDemo: input.isDemo ? 1 : 0,
+        createdBy: input.actorName ?? "Owner",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    for (const line of input.lines) {
+      tdb
+        .insert(journalLines)
+        .values({
+          id: newId("jnl"),
+          businessId: input.businessId,
+          voucherId,
+          accountId: line.accountId,
+          partyId: line.partyId ?? null,
+          lineDate: input.voucherDate,
+          debitPaise: line.debitPaise,
+          creditPaise: line.creditPaise,
+          narration: line.narration ?? input.narration ?? null,
+          isReversal: 0,
+          createdAt: now,
+        })
+        .run();
+    }
+
+    const created = tdb
+      .select()
+      .from(vouchers)
+      .where(eq(vouchers.id, voucherId))
+      .get()!;
+
+    writeAuditLog(tdb, {
+      businessId: input.businessId,
+      entityType: "voucher",
+      entityId: voucherId,
+      action: "create",
+      actorName: input.actorName ?? "Owner",
+      newValue: {
+        voucherNumber,
+        voucherType: input.voucherType,
+        voucherDate: input.voucherDate,
+        grandTotalPaise: totalDebitPaise,
+        lines: input.lines,
+      },
+    });
+
+    return created;
+  });
+}
+
+/**
+ * Cancels a posted voucher WITHOUT deleting it:
+ * - Retains its voucher number (cannot be silently reused)
+ * - Posts reversing journal lines (Dr/Cr swapped, `isReversal = 1`)
+ * - Reverses any linked stock movements and recalculates affected items
+ * - Writes an audit log record
+ */
+export function cancelVoucher(
+  db: AppDb,
+  input: {
+    businessId: string;
+    voucherId: string;
+    reason?: string;
+    actorName?: string;
+  }
+) {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const voucher = tdb
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, input.voucherId), eq(vouchers.businessId, input.businessId)))
+      .get();
+
+    if (!voucher) {
+      throw new NotFoundError("Voucher not found");
+    }
+    if (voucher.status === "cancelled") {
+      throw new ConflictError(`Voucher ${voucher.voucherNumber} is already cancelled.`);
+    }
+
+    assertPeriodOpen(tdb, input.businessId, voucher.voucherDate);
+
+    const now = new Date().toISOString();
+    const existingJournal = tdb
+      .select()
+      .from(journalLines)
+      .where(and(eq(journalLines.voucherId, voucher.id), eq(journalLines.isReversal, 0)))
+      .all();
+
+    // Reverse every non-reversal journal line inside the same voucher
+    for (const jl of existingJournal) {
+      tdb
+        .insert(journalLines)
+        .values({
+          id: newId("jnl"),
+          businessId: input.businessId,
+          voucherId: voucher.id,
+          accountId: jl.accountId,
+          partyId: jl.partyId,
+          lineDate: jl.lineDate,
+          debitPaise: jl.creditPaise,
+          creditPaise: jl.debitPaise,
+          narration: `Reversal of cancelled ${voucher.voucherNumber}${input.reason ? `: ${input.reason}` : ""}`,
+          isReversal: 1,
+          createdAt: now,
+        })
+        .run();
+    }
+
+    // Mark any stock movements from this voucher as reversed and recalc affected items
+    const affectedMovements = tdb
+      .select()
+      .from(stockMovements)
+      .where(eq(stockMovements.voucherId, voucher.id))
+      .all();
+
+    if (affectedMovements.length > 0) {
+      tdb
+        .update(stockMovements)
+        .set({ isReversed: 1 })
+        .where(eq(stockMovements.voucherId, voucher.id))
+        .run();
+
+      const itemIds = new Set(affectedMovements.map((m) => m.itemId));
+      for (const itemId of itemIds) {
+        recalculateAndPersistItemStock(tdb, input.businessId, itemId);
+      }
+    }
+
+    tdb
+      .update(vouchers)
+      .set({
+        status: "cancelled",
+        cancelledBy: input.actorName ?? "Owner",
+        cancelledAt: now,
+        cancelReason: input.reason ?? null,
+        updatedAt: now,
+      })
+      .where(eq(vouchers.id, voucher.id))
+      .run();
+
+    writeAuditLog(tdb, {
+      businessId: input.businessId,
+      entityType: "voucher",
+      entityId: voucher.id,
+      action: "cancel",
+      actorName: input.actorName ?? "Owner",
+      oldValue: { status: voucher.status, voucherNumber: voucher.voucherNumber },
+      newValue: { status: "cancelled", voucherNumber: voucher.voucherNumber },
+      reason: input.reason ?? null,
+    });
+
+    return tdb.select().from(vouchers).where(eq(vouchers.id, voucher.id)).get()!;
+  });
+}
+
+/**
+ * Replays an item's entire stock movement history in deterministic order,
+ * persists updated running snapshots and item current qty / avg cost.
+ */
+export function recalculateAndPersistItemStock(
+  db: AppDb,
+  businessId: string,
+  itemId: string
+): {
+  finalQtyMilli: number;
+  finalValuePaise: number;
+  finalAvgCostTenK: number;
+  hasNegativeStock: boolean;
+} {
+  const rows = db
+    .select()
+    .from(stockMovements)
+    .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId)))
+    .orderBy(
+      asc(stockMovements.movementDate),
+      asc(stockMovements.movementSeq),
+      asc(stockMovements.id)
+    )
+    .all();
+
+  const recalc = recalculateStockTimeline(
+    rows.map((r) => ({
+      id: r.id,
+      movementType: r.movementType as StockMovementType,
+      movementDate: r.movementDate,
+      movementSeq: r.movementSeq,
+      qtyMilli: r.qtyMilli,
+      unitRateTenK: r.unitRateTenK,
+      valuePaise: r.valuePaise,
+      isReversed: r.isReversed === 1,
+    }))
+  );
+
+  for (const snap of recalc.timeline) {
+    db.update(stockMovements)
+      .set({
+        unitRateTenK: snap.unitRateTenK,
+        valuePaise: snap.valuePaise,
+        runningQtyMilli: snap.runningQtyMilli,
+        runningValuePaise: snap.runningValuePaise,
+        runningAvgCostTenK: snap.runningAvgCostTenK,
+        cogsPaise: snap.cogsPaise,
+      })
+      .where(eq(stockMovements.id, snap.id))
+      .run();
+  }
+
+  db.update(items)
+    .set({
+      currentQtyMilli: recalc.finalQtyMilli,
+      avgCostTenK: recalc.finalAvgCostTenK,
+      updatedAt: new Date().toISOString(),
+    })
+    .where(eq(items.id, itemId))
+    .run();
+
+  return {
+    finalQtyMilli: recalc.finalQtyMilli,
+    finalValuePaise: recalc.finalValuePaise,
+    finalAvgCostTenK: recalc.finalAvgCostTenK,
+    hasNegativeStock: recalc.hasNegativeStock,
+  };
+}
+
+export interface LedgerEntryRow {
+  id: string;
+  date: string;
+  voucherId: string;
+  voucherType: string;
+  voucherNumber: string;
+  voucherStatus: string;
+  narration: string;
+  debitPaise: number;
+  creditPaise: number;
+  runningBalancePaise: number;
+  runningBalanceSide: "dr" | "cr";
+  isReversal: boolean;
+}
+
+export interface AccountLedgerResult {
+  accountId: string;
+  accountName: string;
+  accountCode: string;
+  openingBalancePaise: number;
+  openingBalanceSide: "dr" | "cr";
+  totalDebitPaise: number;
+  totalCreditPaise: number;
+  closingBalancePaise: number;
+  closingBalanceSide: "dr" | "cr";
+  entries: LedgerEntryRow[];
+}
+
+/**
+ * Computes a complete Tally-style ledger for any account (including party and bank ledgers)
+ * with opening balance brought forward, running balance, and explicit Dr/Cr indicators.
+ */
+export function getAccountLedger(
+  db: AppDb,
+  input: {
+    businessId: string;
+    accountId: string;
+    fromDate?: string;
+    toDate?: string;
+  }
+): AccountLedgerResult {
+  const account = db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.id, input.accountId), eq(accounts.businessId, input.businessId)))
+    .get();
+  if (!account) {
+    throw new NotFoundError("Account ledger not found");
+  }
+
+  // Base opening balance signed (Dr - Cr)
+  let openingSigned = toSignedDrMinusCr(
+    account.openingBalancePaise,
+    account.openingBalanceSide as "dr" | "cr"
+  );
+
+  // Pull all journal lines joined with voucher header
+  const allRows = db
+    .select({
+      id: journalLines.id,
+      lineDate: journalLines.lineDate,
+      debitPaise: journalLines.debitPaise,
+      creditPaise: journalLines.creditPaise,
+      narration: journalLines.narration,
+      isReversal: journalLines.isReversal,
+      voucherId: vouchers.id,
+      voucherType: vouchers.voucherType,
+      voucherNumber: vouchers.voucherNumber,
+      voucherStatus: vouchers.status,
+      voucherNarration: vouchers.narration,
+      createdAt: journalLines.createdAt,
+    })
+    .from(journalLines)
+    .innerJoin(vouchers, eq(journalLines.voucherId, vouchers.id))
+    .where(
+      and(
+        eq(journalLines.businessId, input.businessId),
+        eq(journalLines.accountId, input.accountId)
+      )
+    )
+    .orderBy(asc(journalLines.lineDate), asc(vouchers.createdAt), asc(journalLines.id))
+    .all();
+
+  const entries: LedgerEntryRow[] = [];
+  let periodDebit = 0;
+  let periodCredit = 0;
+  let runningSigned = openingSigned;
+
+  for (const row of allRows) {
+    if (input.fromDate && row.lineDate < input.fromDate) {
+      openingSigned += row.debitPaise - row.creditPaise;
+      runningSigned = openingSigned;
+      continue;
+    }
+    if (input.toDate && row.lineDate > input.toDate) {
+      continue;
+    }
+
+    runningSigned += row.debitPaise - row.creditPaise;
+    periodDebit += row.debitPaise;
+    periodCredit += row.creditPaise;
+    const split = splitDrCr(runningSigned);
+
+    entries.push({
+      id: row.id,
+      date: row.lineDate,
+      voucherId: row.voucherId,
+      voucherType: row.voucherType,
+      voucherNumber: row.voucherNumber,
+      voucherStatus: row.voucherStatus,
+      narration: row.narration ?? row.voucherNarration ?? "",
+      debitPaise: row.debitPaise,
+      creditPaise: row.creditPaise,
+      runningBalancePaise: split.amountPaise,
+      runningBalanceSide: split.side,
+      isReversal: row.isReversal === 1,
+    });
+  }
+
+  const openingSplit = splitDrCr(openingSigned);
+  const closingSplit = splitDrCr(runningSigned);
+
+  return {
+    accountId: account.id,
+    accountName: account.name,
+    accountCode: account.code,
+    openingBalancePaise: openingSplit.amountPaise,
+    openingBalanceSide: openingSplit.side,
+    totalDebitPaise: periodDebit,
+    totalCreditPaise: periodCredit,
+    closingBalancePaise: closingSplit.amountPaise,
+    closingBalanceSide: closingSplit.side,
+    entries,
+  };
+}
+
+export interface TrialBalanceRow {
+  accountId: string;
+  accountCode: string;
+  accountName: string;
+  groupName: string;
+  nature: string;
+  debitPaise: number;
+  creditPaise: number;
+}
+
+/**
+ * Computes Trial Balance across all accounts.
+ * Note: transaction journal lines are guaranteed balanced. If opening balances were
+ * entered unequally by a user, `differencePaise` surfaces the exact imbalance.
+ */
+export function getTrialBalance(
+  db: AppDb,
+  input: { businessId: string; asOfDate?: string }
+): {
+  rows: TrialBalanceRow[];
+  totalDebitPaise: number;
+  totalCreditPaise: number;
+  differencePaise: number;
+  isBalanced: boolean;
+} {
+  const allAccounts = db
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      openingBalancePaise: accounts.openingBalancePaise,
+      openingBalanceSide: accounts.openingBalanceSide,
+      groupName: accountGroups.name,
+      nature: accountGroups.nature,
+    })
+    .from(accounts)
+    .innerJoin(accountGroups, eq(accounts.groupId, accountGroups.id))
+    .where(eq(accounts.businessId, input.businessId))
+    .orderBy(asc(accountGroups.sortOrder), asc(accounts.name))
+    .all();
+
+  const lines = db
+    .select({
+      accountId: journalLines.accountId,
+      debitPaise: journalLines.debitPaise,
+      creditPaise: journalLines.creditPaise,
+      lineDate: journalLines.lineDate,
+    })
+    .from(journalLines)
+    .where(
+      input.asOfDate
+        ? and(
+            eq(journalLines.businessId, input.businessId),
+            lte(journalLines.lineDate, input.asOfDate)
+          )
+        : eq(journalLines.businessId, input.businessId)
+    )
+    .all();
+
+  const netByAccount = new Map<string, number>();
+  for (const acc of allAccounts) {
+    netByAccount.set(
+      acc.id,
+      toSignedDrMinusCr(acc.openingBalancePaise, acc.openingBalanceSide as "dr" | "cr")
+    );
+  }
+  for (const l of lines) {
+    netByAccount.set(l.accountId, (netByAccount.get(l.accountId) ?? 0) + l.debitPaise - l.creditPaise);
+  }
+
+  const rows: TrialBalanceRow[] = [];
+  let totalDebitPaise = 0;
+  let totalCreditPaise = 0;
+
+  for (const acc of allAccounts) {
+    const net = netByAccount.get(acc.id) ?? 0;
+    if (net === 0) continue;
+    const debitPaise = net > 0 ? net : 0;
+    const creditPaise = net < 0 ? -net : 0;
+    totalDebitPaise += debitPaise;
+    totalCreditPaise += creditPaise;
+    rows.push({
+      accountId: acc.id,
+      accountCode: acc.code,
+      accountName: acc.name,
+      groupName: acc.groupName,
+      nature: acc.nature,
+      debitPaise,
+      creditPaise,
+    });
+  }
+
+  const differencePaise = totalDebitPaise - totalCreditPaise;
+  return {
+    rows,
+    totalDebitPaise,
+    totalCreditPaise,
+    differencePaise,
+    isBalanced: differencePaise === 0,
+  };
+}
+
+/**
+ * Helper to fetch account IDs for group codes (e.g. CASH_IN_HAND + BANK_ACCOUNTS).
+ */
+export function getAccountsByGroupCodes(
+  db: AppDb,
+  businessId: string,
+  groupCodes: readonly string[]
+) {
+  if (groupCodes.length === 0) return [];
+  const clauses = groupCodes.map((c) => eq(accountGroups.code, c));
+  return db
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      groupCode: accountGroups.code,
+      openingBalancePaise: accounts.openingBalancePaise,
+      openingBalanceSide: accounts.openingBalanceSide,
+    })
+    .from(accounts)
+    .innerJoin(accountGroups, eq(accounts.groupId, accountGroups.id))
+    .where(and(eq(accounts.businessId, businessId), or(...clauses)))
+    .all();
+}

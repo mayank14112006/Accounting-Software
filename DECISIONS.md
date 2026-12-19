@@ -25,3 +25,6 @@ Architectural and domain assumptions made during development. One line per decis
 - 2026-12-19: For running TypeScript CLI scripts (seed/migrate), use Node v22 native TypeScript support or `drizzle-kit` without adding `tsx` or extra dependencies beyond Section 2.
 - 2026-12-19: PDF output will use print-optimized HTML/CSS (`@media print`) by default (and `@react-pdf/renderer` only if needed later); no Puppeteer/Playwright.
 - 2026-12-19: `package.json` scripts invoke CLI entrypoints via `node node_modules/...` directly because `cmd.exe` splits on `&` in the Windows folder path `d:\accounting & billing` when running `.bin\*.cmd` shims.
+- 2026-12-20: Single rounding helper `roundHalfUpDiv` uses BigInt exact rational division (`2 * remainder >= denominator`) to eliminate all IEEE-754 floating-point drift across money, GST, and stock calculations.
+- 2026-12-20: On tax-inclusive lines, `taxableValue = round(netInclusive * 10000 / (10000 + gstBps + cessBps))` and `totalTax = netInclusive - taxableValue`; intra-state CGST = `round(gst / 2)` and SGST = `gst - cgst` so `taxable + taxes === netInclusive` holds to the exact paisa.
+- 2026-12-20: Stock adjustments with monetary value automatically post a balanced journal voucher (`Dr/Cr Stock-in-Hand` ↔ `Inventory Adjustment`) inside the same transaction as the movement and recalculation.

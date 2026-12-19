@@ -1,0 +1,552 @@
+import { and, asc, eq } from "drizzle-orm";
+import type { AppDb } from "@/db/index.ts";
+import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inventory.ts";
+import {
+  assertPeriodOpen,
+  getAccountByCode,
+  newId,
+  postJournalVoucher,
+  recalculateAndPersistItemStock,
+  writeAuditLog,
+} from "../accounting/engine.ts";
+import { qtyTimesRateToPaise } from "../accounting/money.ts";
+import { computeOutwardValuePaise } from "../accounting/stock.ts";
+import { NotFoundError, ValidationError } from "../accounting/errors.ts";
+import type { ItemInput, StockAdjustmentInput } from "../accounting/validators.ts";
+
+export interface ItemWithUnit {
+  id: string;
+  businessId: string;
+  sku: string | null;
+  name: string;
+  description: string | null;
+  hsnSac: string | null;
+  itemType: "goods" | "service";
+  taxability: "taxable" | "exempt" | "nil_rated" | "non_gst";
+  gstRateBps: number;
+  cessRateBps: number;
+  baseUnitId: string;
+  unitCode: string;
+  unitName: string;
+  saleRateTenK: number;
+  purchaseRateTenK: number;
+  isTaxInclusiveSale: boolean;
+  isTaxInclusivePurchase: boolean;
+  openingQtyMilli: number;
+  openingRateTenK: number;
+  openingValuePaise: number;
+  currentQtyMilli: number;
+  avgCostTenK: number;
+  stockValuePaise: number;
+  lowStockMilli: number;
+  isLowStock: boolean;
+  isActive: boolean;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function listUnits(db: AppDb, businessId: string) {
+  return db
+    .select()
+    .from(units)
+    .where(eq(units.businessId, businessId))
+    .orderBy(asc(units.code))
+    .all();
+}
+
+export function listItems(
+  db: AppDb,
+  businessId: string,
+  filters?: { search?: string; lowStockOnly?: boolean; itemType?: "goods" | "service"; includeInactive?: boolean }
+): ItemWithUnit[] {
+  const rows = db
+    .select({
+      item: items,
+      unitCode: units.code,
+      unitName: units.name,
+    })
+    .from(items)
+    .innerJoin(units, eq(items.baseUnitId, units.id))
+    .where(eq(items.businessId, businessId))
+    .orderBy(asc(items.name))
+    .all();
+
+  const query = filters?.search?.trim().toLowerCase() ?? "";
+
+  return rows
+    .filter(({ item }) => {
+      if (!filters?.includeInactive && item.isActive === 0) return false;
+      if (filters?.itemType && item.itemType !== filters.itemType) return false;
+      const isLow =
+        item.itemType === "goods" &&
+        item.lowStockMilli > 0 &&
+        item.currentQtyMilli <= item.lowStockMilli;
+      if (filters?.lowStockOnly && !isLow) return false;
+      if (query) {
+        const hay = `${item.name} ${item.sku ?? ""} ${item.hsnSac ?? ""}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    })
+    .map(({ item, unitCode, unitName }) => {
+      const stockValuePaise =
+        item.itemType === "goods" && item.currentQtyMilli > 0
+          ? qtyTimesRateToPaise(item.currentQtyMilli, item.avgCostTenK)
+          : 0;
+      const isLowStock =
+        item.itemType === "goods" &&
+        item.lowStockMilli > 0 &&
+        item.currentQtyMilli <= item.lowStockMilli;
+
+      return {
+        id: item.id,
+        businessId: item.businessId,
+        sku: item.sku,
+        name: item.name,
+        description: item.description,
+        hsnSac: item.hsnSac,
+        itemType: item.itemType as "goods" | "service",
+        taxability: item.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst",
+        gstRateBps: item.gstRateBps,
+        cessRateBps: item.cessRateBps,
+        baseUnitId: item.baseUnitId,
+        unitCode,
+        unitName,
+        saleRateTenK: item.saleRateTenK,
+        purchaseRateTenK: item.purchaseRateTenK,
+        isTaxInclusiveSale: item.isTaxInclusiveSale === 1,
+        isTaxInclusivePurchase: item.isTaxInclusivePurchase === 1,
+        openingQtyMilli: item.openingQtyMilli,
+        openingRateTenK: item.openingRateTenK,
+        openingValuePaise: item.openingValuePaise,
+        currentQtyMilli: item.currentQtyMilli,
+        avgCostTenK: item.avgCostTenK,
+        stockValuePaise,
+        lowStockMilli: item.lowStockMilli,
+        isLowStock,
+        isActive: item.isActive === 1,
+        isDemo: item.isDemo === 1,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      };
+    });
+}
+
+export function getItemById(db: AppDb, businessId: string, itemId: string): ItemWithUnit {
+  const row = db
+    .select({
+      item: items,
+      unitCode: units.code,
+      unitName: units.name,
+    })
+    .from(items)
+    .innerJoin(units, eq(items.baseUnitId, units.id))
+    .where(and(eq(items.id, itemId), eq(items.businessId, businessId)))
+    .get();
+
+  if (!row) {
+    throw new NotFoundError("Item not found");
+  }
+  const { item, unitCode, unitName } = row;
+  const stockValuePaise =
+    item.itemType === "goods" && item.currentQtyMilli > 0
+      ? qtyTimesRateToPaise(item.currentQtyMilli, item.avgCostTenK)
+      : 0;
+
+  return {
+    id: item.id,
+    businessId: item.businessId,
+    sku: item.sku,
+    name: item.name,
+    description: item.description,
+    hsnSac: item.hsnSac,
+    itemType: item.itemType as "goods" | "service",
+    taxability: item.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst",
+    gstRateBps: item.gstRateBps,
+    cessRateBps: item.cessRateBps,
+    baseUnitId: item.baseUnitId,
+    unitCode,
+    unitName,
+    saleRateTenK: item.saleRateTenK,
+    purchaseRateTenK: item.purchaseRateTenK,
+    isTaxInclusiveSale: item.isTaxInclusiveSale === 1,
+    isTaxInclusivePurchase: item.isTaxInclusivePurchase === 1,
+    openingQtyMilli: item.openingQtyMilli,
+    openingRateTenK: item.openingRateTenK,
+    openingValuePaise: item.openingValuePaise,
+    currentQtyMilli: item.currentQtyMilli,
+    avgCostTenK: item.avgCostTenK,
+    stockValuePaise,
+    lowStockMilli: item.lowStockMilli,
+    isLowStock:
+      item.itemType === "goods" &&
+      item.lowStockMilli > 0 &&
+      item.currentQtyMilli <= item.lowStockMilli,
+    isActive: item.isActive === 1,
+    isDemo: item.isDemo === 1,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+export function createItem(
+  db: AppDb,
+  businessId: string,
+  input: ItemInput,
+  options?: { actorName?: string; isDemo?: boolean }
+): ItemWithUnit {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const unit = tdb
+      .select()
+      .from(units)
+      .where(and(eq(units.id, input.baseUnitId), eq(units.businessId, businessId)))
+      .get();
+    if (!unit) {
+      throw new ValidationError("Selected unit does not exist.");
+    }
+
+    const now = new Date().toISOString();
+    const itemId = newId("itm");
+    const isGoods = input.itemType === "goods";
+    const openingQtyMilli = isGoods ? input.openingQtyMilli : 0;
+    const openingRateTenK = isGoods ? input.openingRateTenK : 0;
+    const openingValuePaise =
+      isGoods && openingQtyMilli > 0
+        ? qtyTimesRateToPaise(openingQtyMilli, openingRateTenK)
+        : 0;
+
+    tdb
+      .insert(items)
+      .values({
+        id: itemId,
+        businessId,
+        sku: input.sku ?? null,
+        name: input.name,
+        description: input.description ?? null,
+        hsnSac: input.hsnSac ?? null,
+        itemType: input.itemType,
+        taxability: input.taxability,
+        gstRateBps: input.taxability === "taxable" ? input.gstRateBps : 0,
+        cessRateBps: input.taxability === "taxable" ? input.cessRateBps : 0,
+        baseUnitId: input.baseUnitId,
+        saleRateTenK: input.saleRateTenK,
+        purchaseRateTenK: input.purchaseRateTenK,
+        isTaxInclusiveSale: input.isTaxInclusiveSale ? 1 : 0,
+        isTaxInclusivePurchase: input.isTaxInclusivePurchase ? 1 : 0,
+        openingQtyMilli,
+        openingRateTenK,
+        openingValuePaise,
+        currentQtyMilli: openingQtyMilli,
+        avgCostTenK: openingRateTenK,
+        lowStockMilli: isGoods ? input.lowStockMilli : 0,
+        isActive: input.isActive ? 1 : 0,
+        isDemo: options?.isDemo ? 1 : 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    // Seed opening stock movement when opening qty > 0
+    if (isGoods && openingQtyMilli > 0) {
+      const openingDate = input.openingDate ?? "2026-04-01";
+      tdb
+        .insert(stockMovements)
+        .values({
+          id: newId("smv"),
+          businessId,
+          itemId,
+          movementType: "opening",
+          movementDate: openingDate,
+          movementSeq: 0,
+          qtyMilli: openingQtyMilli,
+          unitRateTenK: openingRateTenK,
+          valuePaise: openingValuePaise,
+          runningQtyMilli: openingQtyMilli,
+          runningValuePaise: openingValuePaise,
+          runningAvgCostTenK: openingRateTenK,
+          cogsPaise: 0,
+          isReversed: 0,
+          isDemo: options?.isDemo ? 1 : 0,
+          createdAt: now,
+        })
+        .run();
+    }
+
+    writeAuditLog(tdb, {
+      businessId,
+      entityType: "item",
+      entityId: itemId,
+      action: "create",
+      actorName: options?.actorName ?? "Owner",
+      newValue: { ...input, openingValuePaise },
+    });
+
+    return getItemById(tdb, businessId, itemId);
+  });
+}
+
+export function updateItem(
+  db: AppDb,
+  businessId: string,
+  itemId: string,
+  input: Partial<ItemInput>,
+  options?: { actorName?: string }
+): ItemWithUnit {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const existing = tdb
+      .select()
+      .from(items)
+      .where(and(eq(items.id, itemId), eq(items.businessId, businessId)))
+      .get();
+    if (!existing) {
+      throw new NotFoundError("Item not found");
+    }
+
+    const nextTaxability = input.taxability ?? (existing.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst");
+    const nextValues = {
+      sku: input.sku !== undefined ? input.sku : existing.sku,
+      name: input.name ?? existing.name,
+      description: input.description !== undefined ? input.description : existing.description,
+      hsnSac: input.hsnSac !== undefined ? input.hsnSac : existing.hsnSac,
+      itemType: input.itemType ?? existing.itemType,
+      taxability: nextTaxability,
+      gstRateBps:
+        nextTaxability === "taxable" ? (input.gstRateBps ?? existing.gstRateBps) : 0,
+      cessRateBps:
+        nextTaxability === "taxable" ? (input.cessRateBps ?? existing.cessRateBps) : 0,
+      baseUnitId: input.baseUnitId ?? existing.baseUnitId,
+      saleRateTenK: input.saleRateTenK ?? existing.saleRateTenK,
+      purchaseRateTenK: input.purchaseRateTenK ?? existing.purchaseRateTenK,
+      isTaxInclusiveSale:
+        input.isTaxInclusiveSale !== undefined
+          ? input.isTaxInclusiveSale
+            ? 1
+            : 0
+          : existing.isTaxInclusiveSale,
+      isTaxInclusivePurchase:
+        input.isTaxInclusivePurchase !== undefined
+          ? input.isTaxInclusivePurchase
+            ? 1
+            : 0
+          : existing.isTaxInclusivePurchase,
+      lowStockMilli: input.lowStockMilli ?? existing.lowStockMilli,
+      isActive: input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive,
+      updatedAt: new Date().toISOString(),
+    };
+
+    tdb.update(items).set(nextValues).where(eq(items.id, itemId)).run();
+
+    writeAuditLog(tdb, {
+      businessId,
+      entityType: "item",
+      entityId: itemId,
+      action: "alter",
+      actorName: options?.actorName ?? "Owner",
+      oldValue: existing,
+      newValue: nextValues,
+    });
+
+    return getItemById(tdb, businessId, itemId);
+  });
+}
+
+/**
+ * Manual stock adjustment with reason.
+ * Creates an adjustment record, a stock movement (triggering deterministic WAC recalculation
+ * for any later movements), and posts a balanced journal entry:
+ * - Increase: Dr Stock-in-Hand / Cr Inventory Adjustment
+ * - Decrease: Dr Inventory Adjustment / Cr Stock-in-Hand
+ */
+export function recordStockAdjustment(
+  db: AppDb,
+  businessId: string,
+  itemId: string,
+  input: StockAdjustmentInput,
+  options?: { actorName?: string }
+) {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const item = tdb
+      .select()
+      .from(items)
+      .where(and(eq(items.id, itemId), eq(items.businessId, businessId)))
+      .get();
+    if (!item) {
+      throw new NotFoundError("Item not found");
+    }
+    if (item.itemType !== "goods") {
+      throw new ValidationError("Stock adjustments apply only to goods, not services.");
+    }
+
+    assertPeriodOpen(tdb, businessId, input.adjustmentDate);
+
+    const rateTenK =
+      input.adjustmentType === "increase"
+        ? input.rateTenK > 0
+          ? input.rateTenK
+          : item.avgCostTenK > 0
+            ? item.avgCostTenK
+            : item.purchaseRateTenK
+        : item.avgCostTenK > 0
+          ? item.avgCostTenK
+          : input.rateTenK;
+
+    const signedQtyMilli = input.adjustmentType === "increase" ? input.qtyMilli : -input.qtyMilli;
+    const valuePaise =
+      input.adjustmentType === "increase"
+        ? qtyTimesRateToPaise(input.qtyMilli, rateTenK)
+        : computeOutwardValuePaise(input.qtyMilli, rateTenK);
+
+    // Optional balanced journal entry when adjustment has monetary value
+    let voucherId: string | null = null;
+    if (valuePaise > 0) {
+      const stockAcc = getAccountByCode(tdb, businessId, "STOCK");
+      const adjAcc = getAccountByCode(tdb, businessId, "STOCK_ADJ");
+
+      const voucher = postJournalVoucher(tdb, {
+        businessId,
+        voucherType: "journal",
+        voucherDate: input.adjustmentDate,
+        narration: `Stock ${input.adjustmentType} (${item.name}): ${input.reason}`,
+        actorName: options?.actorName ?? "Owner",
+        lines:
+          input.adjustmentType === "increase"
+            ? [
+                { accountId: stockAcc.id, debitPaise: valuePaise, creditPaise: 0 },
+                { accountId: adjAcc.id, debitPaise: 0, creditPaise: valuePaise },
+              ]
+            : [
+                { accountId: adjAcc.id, debitPaise: valuePaise, creditPaise: 0 },
+                { accountId: stockAcc.id, debitPaise: 0, creditPaise: valuePaise },
+              ],
+      });
+      voucherId = voucher.id;
+    }
+
+    const now = new Date().toISOString();
+    const adjustmentId = newId("sadj");
+
+    tdb
+      .insert(stockAdjustments)
+      .values({
+        id: adjustmentId,
+        businessId,
+        itemId,
+        adjustmentDate: input.adjustmentDate,
+        adjustmentType: input.adjustmentType,
+        qtyMilli: input.qtyMilli,
+        rateTenK,
+        valuePaise,
+        reason: input.reason,
+        voucherId,
+        createdBy: options?.actorName ?? "Owner",
+        isDemo: 0,
+        createdAt: now,
+      })
+      .run();
+
+    // Determine next sequence for same date
+    const existingSameDate = tdb
+      .select({ seq: stockMovements.movementSeq })
+      .from(stockMovements)
+      .where(
+        and(
+          eq(stockMovements.businessId, businessId),
+          eq(stockMovements.itemId, itemId),
+          eq(stockMovements.movementDate, input.adjustmentDate)
+        )
+      )
+      .all();
+    const nextSeq = existingSameDate.reduce((max, r) => Math.max(max, r.seq), 0) + 1;
+
+    tdb
+      .insert(stockMovements)
+      .values({
+        id: newId("smv"),
+        businessId,
+        itemId,
+        voucherId,
+        adjustmentId,
+        movementType: input.adjustmentType === "increase" ? "adjustment_in" : "adjustment_out",
+        movementDate: input.adjustmentDate,
+        movementSeq: nextSeq,
+        qtyMilli: signedQtyMilli,
+        unitRateTenK: rateTenK,
+        valuePaise,
+        runningQtyMilli: 0,
+        runningValuePaise: 0,
+        runningAvgCostTenK: 0,
+        cogsPaise: 0,
+        isReversed: 0,
+        isDemo: 0,
+        createdAt: now,
+      })
+      .run();
+
+    const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId);
+
+    writeAuditLog(tdb, {
+      businessId,
+      entityType: "stock_adjustment",
+      entityId: adjustmentId,
+      action: "create",
+      actorName: options?.actorName ?? "Owner",
+      newValue: { itemId, ...input, rateTenK, valuePaise, voucherId },
+      reason: input.reason,
+    });
+
+    return {
+      item: getItemById(tdb, businessId, itemId),
+      adjustmentId,
+      voucherId,
+      hasNegativeStock: recalc.hasNegativeStock,
+    };
+  });
+}
+
+export function getItemStockLedger(
+  db: AppDb,
+  businessId: string,
+  itemId: string
+) {
+  const item = getItemById(db, businessId, itemId);
+  const movements = db
+    .select()
+    .from(stockMovements)
+    .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId)))
+    .orderBy(
+      asc(stockMovements.movementDate),
+      asc(stockMovements.movementSeq),
+      asc(stockMovements.id)
+    )
+    .all();
+
+  const adjustments = db
+    .select()
+    .from(stockAdjustments)
+    .where(and(eq(stockAdjustments.businessId, businessId), eq(stockAdjustments.itemId, itemId)))
+    .all();
+  const reasonByAdjId = new Map(adjustments.map((a) => [a.id, a.reason]));
+
+  return {
+    item,
+    movements: movements.map((m) => ({
+      id: m.id,
+      date: m.movementDate,
+      movementType: m.movementType,
+      qtyMilli: m.qtyMilli,
+      unitRateTenK: m.unitRateTenK,
+      valuePaise: m.valuePaise,
+      runningQtyMilli: m.runningQtyMilli,
+      runningValuePaise: m.runningValuePaise,
+      runningAvgCostTenK: m.runningAvgCostTenK,
+      cogsPaise: m.cogsPaise,
+      isReversed: m.isReversed === 1,
+      voucherId: m.voucherId,
+      reason: m.adjustmentId ? (reasonByAdjId.get(m.adjustmentId) ?? null) : null,
+    })),
+  };
+}

@@ -36,13 +36,19 @@ const SIDEBAR_ITEMS: NavItem[] = [
   { href: "/sales", label: en.nav.sales, icon: ReceiptText, enabled: false },
   { href: "/purchases", label: en.nav.purchases, icon: ShoppingCart, enabled: false },
   { href: "/vouchers", label: en.nav.vouchers, icon: FileSpreadsheet, enabled: false },
-  { href: "/parties", label: en.nav.parties, icon: Users, enabled: false },
-  { href: "/items", label: en.nav.items, icon: Package, enabled: false },
+  { href: "/parties", label: en.nav.parties, icon: Users, enabled: true },
+  { href: "/items", label: en.nav.items, icon: Package, enabled: true },
   { href: "/reports", label: en.nav.reports, icon: BarChart3, enabled: false },
   { href: "/settings", label: en.nav.settings, icon: Settings, enabled: false },
 ];
 
-const MOBILE_NAV_ITEMS: NavItem[] = SIDEBAR_ITEMS.slice(0, 5);
+const MOBILE_NAV_ITEMS: NavItem[] = [
+  SIDEBAR_ITEMS[0]!,
+  SIDEBAR_ITEMS[5]!,
+  SIDEBAR_ITEMS[6]!,
+  SIDEBAR_ITEMS[1]!,
+  SIDEBAR_ITEMS[7]!,
+];
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -98,7 +104,10 @@ export function AppShell({
         <nav className="flex-1 overflow-y-auto p-2 space-y-0.5" aria-label={en.nav.dashboard}>
           {SIDEBAR_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = pathname === item.href;
+            const isActive =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
               <Link
                 key={item.href}

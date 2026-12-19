@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { stockAdjustmentInputSchema } from "@/lib/accounting/validators.ts";
+import { recordStockAdjustment } from "@/lib/services/items.ts";
+import { apiErrorResponse } from "@/lib/api-utils.ts";
+
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const db = getDb();
+    const { businessId } = ensureDefaultWorkspace(db);
+    const body = await req.json();
+    const parsed = stockAdjustmentInputSchema.parse(body);
+    const result = recordStockAdjustment(db, businessId, id, parsed);
+    return NextResponse.json(result, { status: 201 });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
