@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Ban, MessageCircle, Printer, X } from "lucide-react";
+import { ArrowLeft, Ban, MessageCircle, Pencil, Printer, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -187,10 +187,18 @@ export function VoucherDetailClient({
             </a>
           )}
           {voucher.status === "posted" && (
-            <Button variant="danger" size="sm" onClick={() => setCancelOpen(true)}>
-              <Ban className="h-3.5 w-3.5" />
-              <span>{en.vouchers.detail.cancelVoucher}</span>
-            </Button>
+            <>
+              <Link href={`/vouchers/${voucher.id}/edit`}>
+                <Button variant="outline" size="sm">
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </Button>
+              </Link>
+              <Button variant="danger" size="sm" onClick={() => setCancelOpen(true)}>
+                <Ban className="h-3.5 w-3.5" />
+                <span>{en.vouchers.detail.cancelVoucher}</span>
+              </Button>
+            </>
           )}
         </div>
       </div>

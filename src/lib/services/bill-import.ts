@@ -738,11 +738,13 @@ export function confirmAndPostExtractedBill(
     isReverseCharge?: boolean;
     lines: Array<{
       itemId?: string | null;
+      accountId?: string | null;
       description?: string | null;
       hsnSac?: string | null;
       qtyMilli: number;
       rateTenK: number;
       discountPaise?: number;
+      taxability?: "taxable" | "exempt" | "nil_rated" | "non_gst";
       gstRateBps: number;
       cessRateBps?: number;
     }>;

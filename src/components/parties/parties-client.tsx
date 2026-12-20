@@ -110,6 +110,18 @@ export function PartiesClient({
     return validateGstin(form.gstin);
   }, [form.gstin]);
 
+  const duplicateNameMatch = React.useMemo(() => {
+    const clean = form.name.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!clean) return null;
+    return (
+      parties.find(
+        (p) =>
+          p.id !== editingId &&
+          p.name.trim().toLowerCase().replace(/\s+/g, " ") === clean
+      ) ?? null
+    );
+  }, [form.name, parties, editingId]);
+
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return parties.filter((p) => {
@@ -478,6 +490,11 @@ export function PartiesClient({
                     value={form.name}
                     onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                   />
+                  {duplicateNameMatch && (
+                    <div className="text-[11px] text-[var(--color-warning)] mt-1">
+                      A party named &ldquo;{duplicateNameMatch.name}&rdquo; already exists. Check before creating a duplicate.
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">

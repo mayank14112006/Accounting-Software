@@ -15,6 +15,9 @@ import {
   formatRate,
 } from "@/lib/accounting/money";
 import { buildUpiPaymentUri, generateQrMatrix, qrMatrixToSvgPath } from "@/lib/print/upi-qr";
+import { INDIAN_STATES } from "@/lib/constants/gst";
+
+const STATE_NAME_MAP = new Map(INDIAN_STATES.map((s) => [s.code, s.name]));
 
 type TemplateId = "a4_classic" | "a4_modern" | "thermal_80mm";
 
@@ -262,6 +265,16 @@ export function InvoicePrintClient({
             <div className="font-mono font-semibold mt-1">{voucher.voucherNumber}</div>
             <div>Date: {formatDateDDMMYYYY(voucher.voucherDate)}</div>
             {voucher.dueDate && <div>Due: {formatDateDDMMYYYY(voucher.dueDate)}</div>}
+            {(voucher.placeOfSupplyStateCode ?? party?.stateCode) && (
+              <div className="text-[11px]">
+                Place of Supply:{" "}
+                {(() => {
+                  const code = voucher.placeOfSupplyStateCode ?? party?.stateCode ?? "";
+                  const name = STATE_NAME_MAP.get(code);
+                  return name ? `${code} - ${name}` : code;
+                })()}
+              </div>
+            )}
           </div>
         </div>
 
@@ -297,32 +310,47 @@ export function InvoicePrintClient({
                 <th className="p-1.5 text-right border-b border-slate-300">{en.vouchers.form.discount}</th>
               )}
               {!isThermal && (
-                <th className="p-1.5 text-right border-b border-slate-300">{en.vouchers.form.gst}</th>
+                <>
+                  <th className="p-1.5 text-right border-b border-slate-300">{en.vouchers.form.taxable}</th>
+                  <th className="p-1.5 text-right border-b border-slate-300">{en.vouchers.form.gst}</th>
+                  <th className="p-1.5 text-right border-b border-slate-300">Tax Amt</th>
+                </>
               )}
               <th className="p-1.5 text-right border-b border-slate-300">{en.vouchers.form.lineTotal}</th>
             </tr>
           </thead>
           <tbody>
-            {lines.map((l) => (
-              <tr key={l.id} className="border-b border-slate-200">
-                <td className="p-1.5">{l.lineNo}</td>
-                <td className="p-1.5">{l.description ?? "—"}</td>
-                {!isThermal && showHsn && <td className="p-1.5 font-mono">{l.hsnSac ?? "—"}</td>}
-                <td className="p-1.5 text-right tabular-nums">{formatQty(l.qtyMilli)}</td>
-                <td className="p-1.5 text-right tabular-nums">{formatRate(l.rateTenK)}</td>
-                {!isThermal && showDiscount && (
-                  <td className="p-1.5 text-right tabular-nums">
-                    {l.discountPaise > 0 ? formatINR(l.discountPaise, { showSymbol: false }) : "—"}
+            {lines.map((l) => {
+              const lineTaxPaise = l.cgstPaise + l.sgstPaise + l.igstPaise;
+              return (
+                <tr key={l.id} className="border-b border-slate-200">
+                  <td className="p-1.5">{l.lineNo}</td>
+                  <td className="p-1.5">{l.description ?? "—"}</td>
+                  {!isThermal && showHsn && <td className="p-1.5 font-mono">{l.hsnSac ?? "—"}</td>}
+                  <td className="p-1.5 text-right tabular-nums">{formatQty(l.qtyMilli)}</td>
+                  <td className="p-1.5 text-right tabular-nums">{formatRate(l.rateTenK)}</td>
+                  {!isThermal && showDiscount && (
+                    <td className="p-1.5 text-right tabular-nums">
+                      {l.discountPaise > 0 ? formatINR(l.discountPaise, { showSymbol: false }) : "—"}
+                    </td>
+                  )}
+                  {!isThermal && (
+                    <>
+                      <td className="p-1.5 text-right tabular-nums">
+                        {formatINR(l.taxableValuePaise, { showSymbol: false })}
+                      </td>
+                      <td className="p-1.5 text-right tabular-nums">{formatBps(l.gstRateBps)}</td>
+                      <td className="p-1.5 text-right tabular-nums">
+                        {lineTaxPaise > 0 ? formatINR(lineTaxPaise, { showSymbol: false }) : "0.00"}
+                      </td>
+                    </>
+                  )}
+                  <td className="p-1.5 text-right tabular-nums font-medium">
+                    {formatINR(l.lineTotalPaise, { showSymbol: false })}
                   </td>
-                )}
-                {!isThermal && (
-                  <td className="p-1.5 text-right tabular-nums">{formatBps(l.gstRateBps)}</td>
-                )}
-                <td className="p-1.5 text-right tabular-nums font-medium">
-                  {formatINR(l.lineTotalPaise, { showSymbol: false })}
-                </td>
-              </tr>
-            ))}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
 

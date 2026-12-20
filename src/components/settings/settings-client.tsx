@@ -18,7 +18,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { INDIAN_STATES } from "@/lib/constants/gst";
-import { formatDateDDMMYYYY } from "@/lib/accounting/money";
+import { formatDateDDMMYYYY, formatBps } from "@/lib/accounting/money";
+import { GST_RATE_BPS_OPTIONS } from "@/lib/constants/gst";
 
 interface BusinessData {
   name: string;
@@ -69,7 +70,7 @@ interface UserRow {
   role: string;
 }
 
-type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "ai" | "roadmap";
+type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "gst" | "ai" | "roadmap";
 
 export function SettingsClient({
   initialBusiness,
@@ -107,6 +108,50 @@ export function SettingsClient({
   const [aiKeyInput, setAiKeyInput] = React.useState("");
   const [aiModelInput, setAiModelInput] = React.useState("gemini-2.5-flash");
   const [aiLimitInput, setAiLimitInput] = React.useState("50");
+
+  const [activeGstRates, setActiveGstRates] = React.useState<number[]>([0, 25, 300, 500, 1800, 4000]);
+  const [legacyGstRates, setLegacyGstRates] = React.useState<number[]>([1200, 2800]);
+
+  React.useEffect(() => {
+    if (tab !== "gst") return;
+    fetch("/api/settings/gst-rates")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.activeRatesBps)) setActiveGstRates(d.activeRatesBps);
+        if (Array.isArray(d.legacyRatesBps)) setLegacyGstRates(d.legacyRatesBps);
+      })
+      .catch(() => {});
+  }, [tab]);
+
+  const toggleGstSlab = (bps: number) => {
+    setActiveGstRates((prev) =>
+      prev.includes(bps) ? (prev.length > 1 ? prev.filter((x) => x !== bps) : prev) : [...prev, bps].sort((a, b) => a - b)
+    );
+  };
+
+  const saveGstRates = async () => {
+    setBusy(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const legacy = GST_RATE_BPS_OPTIONS.filter((b) => !activeGstRates.includes(b));
+      const res = await fetch("/api/settings/gst-rates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activeRatesBps: activeGstRates, legacyRatesBps: legacy }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "Failed to save GST rates.");
+        return;
+      }
+      setActiveGstRates(data.activeRatesBps);
+      setLegacyGstRates(data.legacyRatesBps);
+      setMsg("GST rates saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   React.useEffect(() => {
     if (tab !== "ai") return;
@@ -283,6 +328,7 @@ export function SettingsClient({
 
   const tabs: Array<[TabKey, string]> = [
     ["profile", "Business Profile"],
+    ["gst", "GST Rates"],
     ["locks", "Period Locks"],
     ["audit", "Audit Log"],
     ["opening", "Opening Balances CSV"],
@@ -293,12 +339,20 @@ export function SettingsClient({
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-[var(--color-muted-foreground)]">
-          Business profile, GST defaults, period locking, audit log, CSV opening balances, and one-click backup/restore.{" "}
-          <a href="/onboarding" className="text-[var(--color-primary)] hover:underline">Open setup wizard</a>
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+          <p className="text-sm text-[var(--color-muted-foreground)]">
+            Business profile, GST rates, period locking, audit log, CSV opening balances, and backup/restore.{" "}
+            <a href="/onboarding" className="text-[var(--color-primary)] hover:underline">Open setup wizard</a>
+          </p>
+        </div>
+        <a
+          href="/settings/masters"
+          className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+        >
+          Manage Ledgers, Groups &amp; Units
+        </a>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -370,6 +424,46 @@ export function SettingsClient({
                 <Button type="submit" disabled={busy}>{busy ? "Saving..." : "Save Profile"}</Button>
               </div>
             </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "gst" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="font-semibold text-[var(--color-foreground)]">
+              Active GST Rates
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-[var(--color-muted-foreground)]">
+              Checked rates appear as active choices on new invoices. Unchecked rates (like 12% and 28%) stay selectable under legacy for older documents.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              {GST_RATE_BPS_OPTIONS.map((bps) => {
+                const isActive = activeGstRates.includes(bps);
+                const isLegacy = legacyGstRates.includes(bps) && !isActive;
+                return (
+                  <label
+                    key={bps}
+                    className="inline-flex items-center gap-2 rounded-[6px] border border-[var(--color-border)] px-3 py-2 text-xs cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isActive}
+                      onChange={() => toggleGstSlab(bps)}
+                    />
+                    <span className="font-medium tabular-nums">{formatBps(bps)}</span>
+                    {isLegacy && <Badge variant="neutral">Legacy</Badge>}
+                  </label>
+                );
+              })}
+            </div>
+            <div>
+              <Button size="sm" onClick={() => void saveGstRates()} disabled={busy}>
+                {busy ? "Saving..." : "Save GST Rates"}
+              </Button>
+            </div>
           </CardContent>
         </Card>
       )}

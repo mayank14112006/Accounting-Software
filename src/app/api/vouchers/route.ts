@@ -12,6 +12,7 @@ import {
   createItemVoucher,
   createReceiptOrPayment,
   listVouchers,
+  previewItemVoucherWarnings,
 } from "@/lib/services/vouchers.ts";
 import { apiErrorResponse } from "@/lib/api-utils.ts";
 
@@ -72,6 +73,7 @@ const createVoucherSchema = z.object({
   narration: z.string().max(500).optional().nullable(),
   idempotencyKey: z.string().optional().nullable(),
   applyRoundOff: z.boolean().optional(),
+  previewWarnings: z.boolean().optional(),
   // Item vouchers
   lines: z.array(itemLineSchema).optional(),
   // Receipt / Payment
@@ -127,6 +129,20 @@ export async function POST(req: NextRequest) {
     ) {
       if (!body.partyId) {
         return NextResponse.json({ error: "Party is required." }, { status: 400 });
+      }
+      if (body.previewWarnings) {
+        const warnings = previewItemVoucherWarnings(db, {
+          businessId,
+          voucherType: body.voucherType,
+          voucherDate: body.voucherDate,
+          partyId: body.partyId,
+          placeOfSupplyStateCode: body.placeOfSupplyStateCode,
+          isReverseCharge: body.isReverseCharge,
+          supplyType: body.supplyType,
+          applyRoundOff: body.applyRoundOff,
+          lines: body.lines ?? [],
+        });
+        return NextResponse.json({ warnings });
       }
       const result = createItemVoucher(db, {
         businessId,

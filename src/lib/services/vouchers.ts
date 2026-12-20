@@ -586,7 +586,18 @@ export function createItemVoucher(
         debitPaise: totals.grandTotalPaise,
         creditPaise: 0,
       });
-      jl.push({ accountId: salesAcc.id, debitPaise: 0, creditPaise: totals.taxableTotalPaise });
+      const creditsByAccount = new Map<string, number>();
+      for (const c of computedLines) {
+        if (c.gst.taxableValuePaise <= 0) continue;
+        const targetAccId = c.line.accountId ?? salesAcc.id;
+        creditsByAccount.set(
+          targetAccId,
+          (creditsByAccount.get(targetAccId) ?? 0) + c.gst.taxableValuePaise
+        );
+      }
+      for (const [accountId, amountPaise] of creditsByAccount) {
+        jl.push({ accountId, debitPaise: 0, creditPaise: amountPaise });
+      }
       if (totals.cgstTotalPaise > 0) {
         jl.push({
           accountId: getAccountByCode(tdb, input.businessId, "GST_OUT_CGST").id,
@@ -1243,9 +1254,11 @@ export function cancelVoucherWithSettlements(
 
       if (liveAgainstAllocs.length > 0) {
         if (!input.detachAllocations) {
-          const names = [...new Set(liveAgainstAllocs.map((a) => a.voucherNumber))].join(", ");
+          const uniqueNames = [...new Set(liveAgainstAllocs.map((a) => a.voucherNumber))];
+          const names = uniqueNames.join(", ");
+          const verb = uniqueNames.length === 1 ? "is" : "are";
           throw new ConflictError(
-            `Cannot cancel this voucher because ${names} are allocated to it. Move them to on-account to cancel, or cancel them first.`
+            `Cannot cancel this voucher because ${names} ${verb} allocated to it. Move ${uniqueNames.length === 1 ? "it" : "them"} to on-account to cancel, or cancel ${uniqueNames.length === 1 ? "it" : "them"} first.`
           );
         }
 
@@ -1475,6 +1488,697 @@ export function listAccountsForPicker(db: AppDb, businessId: string) {
     .where(and(eq(accounts.businessId, businessId), eq(accounts.isActive, 1)))
     .orderBy(asc(accountGroups.sortOrder), asc(accounts.name))
     .all();
+}
+
+/**
+ * Evaluates non-blocking warnings (negative stock, credit limit, rate below cost, overdue party)
+ * WITHOUT writing anything to the database, so the UI can show a confirmation dialog before posting.
+ */
+export function previewItemVoucherWarnings(
+  db: AppDb,
+  input: CreateItemVoucherInput
+): VoucherWarning[] {
+  if (input.lines.length === 0) return [];
+  if (input.voucherType !== "sales" && input.voucherType !== "bill_of_supply") return [];
+
+  const biz = db.select().from(businesses).where(eq(businesses.id, input.businessId)).get();
+  const party = db
+    .select()
+    .from(parties)
+    .where(and(eq(parties.id, input.partyId), eq(parties.businessId, input.businessId)))
+    .get();
+  if (!biz || !party) return [];
+
+  const placeOfSupply = input.placeOfSupplyStateCode ?? party.stateCode ?? biz.stateCode;
+  const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
+  const isTaxExemptDoc =
+    input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition";
+
+  const lineChecks: Array<{
+    itemName: string;
+    currentQtyMilli: number;
+    qtyMilli: number;
+    avgCostTenK: number;
+    rateTenK: number;
+  }> = [];
+
+  const gstResults = input.lines.map((line) => {
+    const itemRow = line.itemId
+      ? db
+          .select()
+          .from(items)
+          .where(and(eq(items.id, line.itemId), eq(items.businessId, input.businessId)))
+          .get()
+      : undefined;
+    if (itemRow && itemRow.itemType === "goods") {
+      lineChecks.push({
+        itemName: itemRow.name,
+        currentQtyMilli: itemRow.currentQtyMilli,
+        qtyMilli: line.qtyMilli,
+        avgCostTenK: itemRow.avgCostTenK,
+        rateTenK: line.rateTenK,
+      });
+    }
+    const taxability: Taxability = isTaxExemptDoc
+      ? "exempt"
+      : (line.taxability ?? (itemRow?.taxability as Taxability | undefined) ?? "taxable");
+    return computeLineGst({
+      qtyMilli: Math.max(0, line.qtyMilli),
+      rateTenK: Math.max(0, line.rateTenK),
+      discountPaise: Math.max(0, line.discountPaise ?? 0),
+      gstRateBps: line.gstRateBps,
+      cessRateBps: line.cessRateBps ?? 0,
+      taxability,
+      isTaxInclusive: Boolean(line.isTaxInclusive),
+      isInterstate,
+      isTaxExemptDocument: isTaxExemptDoc,
+    });
+  });
+
+  const totals = computeInvoiceTotals(gstResults, input.applyRoundOff ?? true);
+  return collectPartyAndLineWarnings(db, input.businessId, {
+    voucherType: input.voucherType,
+    voucherDate: input.voucherDate,
+    party,
+    grandTotalPaise: totals.grandTotalPaise,
+    lineItemChecks: lineChecks,
+  });
+}
+
+/**
+ * Edits a posted voucher atomically in place (preserving its voucher number) while writing
+ * a FULL before/after snapshot to `audit_logs` (`action: "alter"`).
+ * Re-syncs stock timelines, COGS/Stock journals, and bill references cleanly.
+ */
+export function editPostedVoucher(
+  db: AppDb,
+  businessId: string,
+  voucherId: string,
+  input: {
+    voucherDate: string;
+    dueDate?: string | null;
+    partyId?: string | null;
+    placeOfSupplyStateCode?: string;
+    isReverseCharge?: boolean;
+    partyBillNo?: string | null;
+    partyBillDate?: string | null;
+    referenceVoucherId?: string | null;
+    narration?: string | null;
+    applyRoundOff?: boolean;
+    reason?: string | null;
+    actorName?: string;
+    lines?: readonly VoucherLineInput[];
+    cashBankAccountId?: string;
+    counterAccountId?: string | null;
+    amountPaise?: number;
+    allocations?: readonly BillAllocationInput[];
+    journalLines?: readonly JournalLineInput[];
+  }
+) {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const existing = tdb
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.businessId, businessId)))
+      .get();
+    if (!existing) throw new NotFoundError("Voucher not found.");
+    if (existing.status === "cancelled") {
+      throw new ConflictError(`Cannot edit cancelled voucher ${existing.voucherNumber}.`);
+    }
+
+    assertValidIsoDate(input.voucherDate, "Voucher date");
+    if (input.dueDate) assertValidIsoDate(input.dueDate, "Due date");
+    assertPeriodOpen(tdb, businessId, existing.voucherDate);
+    assertPeriodOpen(tdb, businessId, input.voucherDate);
+
+    // Block editing if live receipts/notes are allocated against a bill created by this voucher
+    const oldAllocs = tdb
+      .select()
+      .from(billAllocations)
+      .where(eq(billAllocations.voucherId, voucherId))
+      .all();
+    const newRefIds = oldAllocs
+      .filter((a) => a.allocationType === "new_ref" && a.billReferenceId)
+      .map((a) => a.billReferenceId!);
+    if (newRefIds.length > 0) {
+      const liveAgainst = tdb
+        .select({ voucherNumber: vouchers.voucherNumber, voucherId: billAllocations.voucherId })
+        .from(billAllocations)
+        .innerJoin(vouchers, eq(billAllocations.voucherId, vouchers.id))
+        .where(
+          and(
+            inArray(billAllocations.billReferenceId, newRefIds),
+            eq(billAllocations.allocationType, "against_ref"),
+            eq(vouchers.status, "posted")
+          )
+        )
+        .all()
+        .filter((r) => r.voucherId !== voucherId);
+      if (liveAgainst.length > 0) {
+        const names = [...new Set(liveAgainst.map((r) => r.voucherNumber))].join(", ");
+        throw new ConflictError(
+          `Cannot edit ${existing.voucherNumber} because ${names} ${liveAgainst.length === 1 ? "is" : "are"} allocated to it.`
+        );
+      }
+    }
+
+    const oldLines = tdb
+      .select()
+      .from(voucherLines)
+      .where(eq(voucherLines.voucherId, voucherId))
+      .all();
+    const oldJournal = tdb
+      .select()
+      .from(journalLines)
+      .where(and(eq(journalLines.voucherId, voucherId), eq(journalLines.isReversal, 0)))
+      .all();
+    const oldMovs = tdb
+      .select()
+      .from(stockMovements)
+      .where(eq(stockMovements.voucherId, voucherId))
+      .all();
+
+    const beforeSnapshot = {
+      voucherNumber: existing.voucherNumber,
+      voucherType: existing.voucherType,
+      voucherDate: existing.voucherDate,
+      partyId: existing.partyId,
+      grandTotalPaise: existing.grandTotalPaise,
+      narration: existing.narration,
+      lines: oldLines,
+      journalLines: oldJournal.map((j) => ({
+        accountId: j.accountId,
+        partyId: j.partyId,
+        debitPaise: j.debitPaise,
+        creditPaise: j.creditPaise,
+      })),
+    };
+
+    const affectedItemIds = new Set<string>(oldMovs.map((m) => m.itemId));
+    const now = new Date().toISOString();
+
+    // Restore any against_ref bills settled by the old version of this voucher
+    for (const a of oldAllocs) {
+      if (a.allocationType === "against_ref" && a.billReferenceId) {
+        const ref = tdb
+          .select()
+          .from(billReferences)
+          .where(eq(billReferences.id, a.billReferenceId))
+          .get();
+        if (ref && ref.status !== "cancelled") {
+          const nextSettled = Math.max(0, ref.settledAmountPaise - a.amountPaise);
+          const nextStatus =
+            nextSettled === 0 ? "open" : nextSettled >= ref.originalAmountPaise ? "settled" : "partial";
+          tdb
+            .update(billReferences)
+            .set({ settledAmountPaise: nextSettled, status: nextStatus, updatedAt: now })
+            .where(eq(billReferences.id, ref.id))
+            .run();
+        }
+      }
+    }
+
+    // Clear old derived rows before replacing atomically inside this same transaction
+    tdb.delete(billAllocations).where(eq(billAllocations.voucherId, voucherId)).run();
+    tdb.delete(billReferences).where(eq(billReferences.voucherId, voucherId)).run();
+    tdb.delete(stockMovements).where(eq(stockMovements.voucherId, voucherId)).run();
+    tdb.delete(journalLines).where(eq(journalLines.voucherId, voucherId)).run();
+    tdb.delete(voucherLines).where(eq(voucherLines.voucherId, voucherId)).run();
+
+    // Build replacement using the existing type-specific logic via temp voucher creation?
+    // Even cleaner & strictly atomic: recreate voucher contents directly reusing the exact same voucherId & voucherNumber.
+    const vType = existing.voucherType as VoucherType;
+
+    if (
+      vType === "sales" ||
+      vType === "bill_of_supply" ||
+      vType === "purchase" ||
+      vType === "credit_note" ||
+      vType === "debit_note"
+    ) {
+      const linesInput = input.lines ?? [];
+      if (linesInput.length === 0) throw new ValidationError("Add at least one line item.");
+      const partyId = input.partyId ?? existing.partyId;
+      if (!partyId) throw new ValidationError("Party is required.");
+      const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
+      const party = tdb
+        .select()
+        .from(parties)
+        .where(and(eq(parties.id, partyId), eq(parties.businessId, businessId)))
+        .get();
+      if (!party) throw new NotFoundError("Party not found.");
+
+      const placeOfSupply = input.placeOfSupplyStateCode ?? existing.placeOfSupplyStateCode ?? party.stateCode ?? biz.stateCode;
+      const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
+      const isTaxExemptDoc = vType === "bill_of_supply" || biz.gstRegistrationType === "composition";
+      const isReverseCharge = (vType === "purchase" || vType === "debit_note") && Boolean(input.isReverseCharge ?? existing.isReverseCharge === 1);
+
+      const computedLines = linesInput.map((line, idx) => {
+        if (line.qtyMilli <= 0) throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
+        if (line.rateTenK < 0) throw new ValidationError(`Line ${idx + 1}: rate cannot be negative.`);
+        const itemRow = line.itemId
+          ? tdb.select().from(items).where(and(eq(items.id, line.itemId), eq(items.businessId, businessId))).get()
+          : undefined;
+        const taxability: Taxability = isTaxExemptDoc
+          ? "exempt"
+          : (line.taxability ?? (itemRow?.taxability as Taxability | undefined) ?? "taxable");
+        const gst = computeLineGst({
+          qtyMilli: line.qtyMilli,
+          rateTenK: line.rateTenK,
+          discountPaise: line.discountPaise ?? 0,
+          gstRateBps: line.gstRateBps,
+          cessRateBps: line.cessRateBps ?? 0,
+          taxability,
+          isTaxInclusive: Boolean(line.isTaxInclusive),
+          isInterstate,
+          isTaxExemptDocument: isTaxExemptDoc,
+        });
+        return { line, itemRow, taxability, gst };
+      });
+
+      const totals = computeInvoiceTotals(computedLines.map((c) => c.gst), input.applyRoundOff ?? true);
+      const partyBillTotalPaise = isReverseCharge
+        ? totals.grandTotalPaise - (totals.cgstTotalPaise + totals.sgstTotalPaise + totals.igstTotalPaise + totals.cessTotalPaise)
+        : totals.grandTotalPaise;
+      const dueDate = input.dueDate ?? (party.creditDays > 0 ? addDaysIso(input.voucherDate, party.creditDays) : input.voucherDate);
+
+      tdb
+        .update(vouchers)
+        .set({
+          voucherDate: input.voucherDate,
+          dueDate,
+          partyId: party.id,
+          placeOfSupplyStateCode: placeOfSupply,
+          isInterstate: isInterstate ? 1 : 0,
+          isReverseCharge: isReverseCharge ? 1 : 0,
+          partyBillNo: input.partyBillNo !== undefined ? input.partyBillNo : existing.partyBillNo,
+          partyBillDate: input.partyBillDate !== undefined ? input.partyBillDate : existing.partyBillDate,
+          referenceVoucherId: input.referenceVoucherId !== undefined ? input.referenceVoucherId : existing.referenceVoucherId,
+          subtotalPaise: totals.subtotalPaise,
+          discountTotalPaise: totals.discountTotalPaise,
+          taxableTotalPaise: totals.taxableTotalPaise,
+          cgstTotalPaise: totals.cgstTotalPaise,
+          sgstTotalPaise: totals.sgstTotalPaise,
+          igstTotalPaise: totals.igstTotalPaise,
+          cessTotalPaise: totals.cessTotalPaise,
+          roundOffPaise: totals.roundOffPaise,
+          grandTotalPaise: isReverseCharge ? partyBillTotalPaise : totals.grandTotalPaise,
+          narration: input.narration !== undefined ? input.narration : existing.narration,
+          updatedBy: input.actorName ?? "Owner",
+          updatedAt: now,
+        })
+        .where(eq(vouchers.id, voucherId))
+        .run();
+
+      const refVoucherId = input.referenceVoucherId !== undefined ? input.referenceVoucherId : existing.referenceVoucherId;
+
+      for (let i = 0; i < computedLines.length; i++) {
+        const { line, itemRow, taxability, gst } = computedLines[i]!;
+        const lineId = newId("vln");
+        const isGoods = itemRow?.itemType === "goods";
+        tdb.insert(voucherLines).values({
+          id: lineId,
+          voucherId,
+          lineNo: i + 1,
+          itemId: line.itemId ?? null,
+          accountId: line.accountId ?? null,
+          description: line.description ?? itemRow?.name ?? null,
+          hsnSac: line.hsnSac ?? itemRow?.hsnSac ?? null,
+          qtyMilli: line.qtyMilli,
+          unitId: line.unitId ?? itemRow?.baseUnitId ?? null,
+          rateTenK: line.rateTenK,
+          isTaxInclusive: line.isTaxInclusive ? 1 : 0,
+          grossAmountPaise: gst.grossAmountPaise,
+          discountPaise: gst.discountPaise,
+          taxableValuePaise: gst.taxableValuePaise,
+          taxability,
+          gstRateBps: isTaxExemptDoc ? 0 : line.gstRateBps,
+          cessRateBps: isTaxExemptDoc ? 0 : (line.cessRateBps ?? 0),
+          cgstPaise: gst.cgstPaise,
+          sgstPaise: gst.sgstPaise,
+          igstPaise: gst.igstPaise,
+          cessPaise: gst.cessPaise,
+          lineTotalPaise: gst.lineTotalPaise,
+          cogsPaise: 0,
+        }).run();
+
+        if (isGoods && itemRow) {
+          const isOutward = vType === "sales" || vType === "bill_of_supply" || vType === "debit_note";
+          const movType = vType === "purchase" ? "purchase" : vType === "credit_note" ? "sales_return" : vType === "debit_note" ? "purchase_return" : "sale";
+          const existingSameDate = tdb
+            .select({ seq: stockMovements.movementSeq })
+            .from(stockMovements)
+            .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemRow.id), eq(stockMovements.movementDate, input.voucherDate)))
+            .all();
+          const nextSeq = existingSameDate.reduce((m, r) => Math.max(m, r.seq), 0) + 1;
+
+          let movUnitRate = 0;
+          let movValue = gst.taxableValuePaise;
+          if (movType === "purchase" || movType === "purchase_return") {
+            movUnitRate = line.rateTenK;
+          } else if (movType === "sales_return") {
+            movValue = 0;
+            if (refVoucherId) {
+              const origSale = tdb.select().from(stockMovements).where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.voucherId, refVoucherId), eq(stockMovements.itemId, itemRow.id), eq(stockMovements.movementType, "sale"), eq(stockMovements.isReversed, 0))).get();
+              if (origSale) {
+                movUnitRate = origSale.unitRateTenK > 0 ? origSale.unitRateTenK : (Math.abs(origSale.qtyMilli) > 0 ? roundHalfUpDiv(BigInt(origSale.cogsPaise) * 100000n, BigInt(Math.abs(origSale.qtyMilli))) : 0);
+              }
+            }
+          }
+
+          tdb.insert(stockMovements).values({
+            id: newId("smv"),
+            businessId,
+            itemId: itemRow.id,
+            voucherId,
+            voucherLineId: lineId,
+            movementType: movType,
+            movementDate: input.voucherDate,
+            movementSeq: nextSeq,
+            qtyMilli: isOutward ? -line.qtyMilli : line.qtyMilli,
+            unitRateTenK: movUnitRate,
+            valuePaise: movValue,
+            runningQtyMilli: 0,
+            runningValuePaise: 0,
+            runningAvgCostTenK: 0,
+            cogsPaise: 0,
+            isReversed: 0,
+            isDemo: existing.isDemo,
+            createdAt: now,
+          }).run();
+          affectedItemIds.add(itemRow.id);
+        }
+      }
+
+      for (const itemId of affectedItemIds) {
+        recalculateAndPersistItemStock(tdb, businessId, itemId);
+      }
+
+      const thisMovs = tdb.select().from(stockMovements).where(and(eq(stockMovements.voucherId, voucherId), eq(stockMovements.isReversed, 0))).all();
+      const totalCogsPaise = thisMovs.filter((m) => m.movementType === "sale").reduce((s, m) => s + m.cogsPaise, 0);
+      const totalReturnVal = thisMovs.filter((m) => m.movementType === "sales_return").reduce((s, m) => s + m.valuePaise, 0);
+
+      const jl: JournalLineInput[] = [];
+      const roundOffAcc = getAccountByCode(tdb, businessId, "ROUND_OFF");
+      const cogsAcc = getAccountByCode(tdb, businessId, "COGS");
+      const stockAcc = getAccountByCode(tdb, businessId, "STOCK");
+
+      if (vType === "sales" || vType === "bill_of_supply") {
+        const salesAcc = getAccountByCode(tdb, businessId, isTaxExemptDoc ? "SALES_EXEMPT" : "SALES_TAXABLE");
+        jl.push({ accountId: party.accountId, partyId: party.id, debitPaise: totals.grandTotalPaise, creditPaise: 0 });
+        const byAcc = new Map<string, number>();
+        for (const c of computedLines) {
+          if (c.gst.taxableValuePaise <= 0) continue;
+          const accId = c.line.accountId ?? salesAcc.id;
+          byAcc.set(accId, (byAcc.get(accId) ?? 0) + c.gst.taxableValuePaise);
+        }
+        for (const [accountId, amountPaise] of byAcc) jl.push({ accountId, debitPaise: 0, creditPaise: amountPaise });
+        if (totals.cgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CGST").id, debitPaise: 0, creditPaise: totals.cgstTotalPaise });
+        if (totals.sgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_SGST").id, debitPaise: 0, creditPaise: totals.sgstTotalPaise });
+        if (totals.igstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_IGST").id, debitPaise: 0, creditPaise: totals.igstTotalPaise });
+        if (totals.cessTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CESS").id, debitPaise: 0, creditPaise: totals.cessTotalPaise });
+        if (totals.roundOffPaise > 0) jl.push({ accountId: roundOffAcc.id, debitPaise: 0, creditPaise: totals.roundOffPaise });
+        else if (totals.roundOffPaise < 0) jl.push({ accountId: roundOffAcc.id, debitPaise: -totals.roundOffPaise, creditPaise: 0 });
+        if (totalCogsPaise > 0) {
+          jl.push({ accountId: cogsAcc.id, debitPaise: totalCogsPaise, creditPaise: 0 });
+          jl.push({ accountId: stockAcc.id, debitPaise: 0, creditPaise: totalCogsPaise });
+        }
+      } else if (vType === "purchase") {
+        const purchAcc = getAccountByCode(tdb, businessId, isTaxExemptDoc ? "PURCHASE_EXEMPT" : "PURCHASE_TAXABLE");
+        let goodsTaxable = 0;
+        const nonGoods = new Map<string, number>();
+        for (const c of computedLines) {
+          if (c.gst.taxableValuePaise <= 0) continue;
+          if (c.itemRow?.itemType === "goods") goodsTaxable += c.gst.taxableValuePaise;
+          else {
+            const accId = c.line.accountId ?? purchAcc.id;
+            nonGoods.set(accId, (nonGoods.get(accId) ?? 0) + c.gst.taxableValuePaise);
+          }
+        }
+        if (goodsTaxable > 0) jl.push({ accountId: stockAcc.id, debitPaise: goodsTaxable, creditPaise: 0 });
+        for (const [accountId, amountPaise] of nonGoods) jl.push({ accountId, debitPaise: amountPaise, creditPaise: 0 });
+        if (totals.cgstTotalPaise > 0) {
+          jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_CGST").id, debitPaise: totals.cgstTotalPaise, creditPaise: 0 });
+          if (isReverseCharge) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CGST").id, debitPaise: 0, creditPaise: totals.cgstTotalPaise });
+        }
+        if (totals.sgstTotalPaise > 0) {
+          jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_SGST").id, debitPaise: totals.sgstTotalPaise, creditPaise: 0 });
+          if (isReverseCharge) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_SGST").id, debitPaise: 0, creditPaise: totals.sgstTotalPaise });
+        }
+        if (totals.igstTotalPaise > 0) {
+          jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_IGST").id, debitPaise: totals.igstTotalPaise, creditPaise: 0 });
+          if (isReverseCharge) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_IGST").id, debitPaise: 0, creditPaise: totals.igstTotalPaise });
+        }
+        if (totals.cessTotalPaise > 0) {
+          jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_CESS").id, debitPaise: totals.cessTotalPaise, creditPaise: 0 });
+          if (isReverseCharge) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CESS").id, debitPaise: 0, creditPaise: totals.cessTotalPaise });
+        }
+        if (totals.roundOffPaise > 0) jl.push({ accountId: roundOffAcc.id, debitPaise: totals.roundOffPaise, creditPaise: 0 });
+        else if (totals.roundOffPaise < 0) jl.push({ accountId: roundOffAcc.id, debitPaise: 0, creditPaise: -totals.roundOffPaise });
+        jl.push({ accountId: party.accountId, partyId: party.id, debitPaise: 0, creditPaise: partyBillTotalPaise });
+      } else if (vType === "credit_note") {
+        jl.push({ accountId: getAccountByCode(tdb, businessId, "SALES_RETURN").id, debitPaise: totals.taxableTotalPaise, creditPaise: 0 });
+        if (totals.cgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CGST").id, debitPaise: totals.cgstTotalPaise, creditPaise: 0 });
+        if (totals.sgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_SGST").id, debitPaise: totals.sgstTotalPaise, creditPaise: 0 });
+        if (totals.igstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_IGST").id, debitPaise: totals.igstTotalPaise, creditPaise: 0 });
+        if (totals.cessTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_OUT_CESS").id, debitPaise: totals.cessTotalPaise, creditPaise: 0 });
+        if (totals.roundOffPaise > 0) jl.push({ accountId: roundOffAcc.id, debitPaise: totals.roundOffPaise, creditPaise: 0 });
+        else if (totals.roundOffPaise < 0) jl.push({ accountId: roundOffAcc.id, debitPaise: 0, creditPaise: -totals.roundOffPaise });
+        jl.push({ accountId: party.accountId, partyId: party.id, debitPaise: 0, creditPaise: totals.grandTotalPaise });
+        if (totalReturnVal > 0) {
+          jl.push({ accountId: stockAcc.id, debitPaise: totalReturnVal, creditPaise: 0 });
+          jl.push({ accountId: cogsAcc.id, debitPaise: 0, creditPaise: totalReturnVal });
+        }
+      } else if (vType === "debit_note") {
+        const purchRet = getAccountByCode(tdb, businessId, "PURCHASE_RETURN");
+        jl.push({ accountId: party.accountId, partyId: party.id, debitPaise: totals.grandTotalPaise, creditPaise: 0 });
+        let goodsRet = 0;
+        const nonGoods = new Map<string, number>();
+        for (const c of computedLines) {
+          if (c.gst.taxableValuePaise <= 0) continue;
+          if (c.itemRow?.itemType === "goods") goodsRet += c.gst.taxableValuePaise;
+          else {
+            const accId = c.line.accountId ?? purchRet.id;
+            nonGoods.set(accId, (nonGoods.get(accId) ?? 0) + c.gst.taxableValuePaise);
+          }
+        }
+        if (goodsRet > 0) jl.push({ accountId: stockAcc.id, debitPaise: 0, creditPaise: goodsRet });
+        for (const [accountId, amountPaise] of nonGoods) jl.push({ accountId, debitPaise: 0, creditPaise: amountPaise });
+        if (totals.cgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_CGST").id, debitPaise: 0, creditPaise: totals.cgstTotalPaise });
+        if (totals.sgstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_SGST").id, debitPaise: 0, creditPaise: totals.sgstTotalPaise });
+        if (totals.igstTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_IGST").id, debitPaise: 0, creditPaise: totals.igstTotalPaise });
+        if (totals.cessTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_CESS").id, debitPaise: 0, creditPaise: totals.cessTotalPaise });
+        if (totals.roundOffPaise > 0) jl.push({ accountId: roundOffAcc.id, debitPaise: 0, creditPaise: totals.roundOffPaise });
+        else if (totals.roundOffPaise < 0) jl.push({ accountId: roundOffAcc.id, debitPaise: -totals.roundOffPaise, creditPaise: 0 });
+      }
+
+      for (const j of jl) {
+        tdb.insert(journalLines).values({
+          id: newId("jnl"),
+          businessId,
+          voucherId,
+          accountId: j.accountId,
+          partyId: j.partyId ?? null,
+          lineDate: input.voucherDate,
+          debitPaise: j.debitPaise,
+          creditPaise: j.creditPaise,
+          narration: input.narration ?? `${vType.replace("_", " ")} ${existing.voucherNumber}`,
+          isReversal: 0,
+          createdAt: now,
+        }).run();
+      }
+
+      for (const itemId of affectedItemIds) {
+        syncStockJournalLinesForItem(tdb, businessId, itemId);
+      }
+
+      if (vType === "sales" || vType === "bill_of_supply" || vType === "purchase") {
+        const refAmt = vType === "purchase" ? partyBillTotalPaise : totals.grandTotalPaise;
+        const brefId = newId("bref");
+        tdb.insert(billReferences).values({
+          id: brefId,
+          businessId,
+          partyId: party.id,
+          voucherId,
+          refNumber: input.partyBillNo?.trim() || existing.voucherNumber,
+          refDate: input.voucherDate,
+          dueDate,
+          direction: vType === "purchase" ? "payable" : "receivable",
+          originalAmountPaise: refAmt,
+          settledAmountPaise: 0,
+          status: "open",
+          isOpening: 0,
+          isDemo: existing.isDemo,
+          createdAt: now,
+          updatedAt: now,
+        }).run();
+        tdb.insert(billAllocations).values({
+          id: newId("bal"),
+          businessId,
+          voucherId,
+          partyId: party.id,
+          billReferenceId: brefId,
+          allocationType: "new_ref",
+          amountPaise: refAmt,
+          direction: vType === "purchase" ? "cr" : "dr",
+          createdAt: now,
+        }).run();
+      } else {
+        const noteDir = vType === "credit_note" ? "cr" : "dr";
+        const targetDir = vType === "credit_note" ? "receivable" : "payable";
+        let rem = totals.grandTotalPaise;
+        if (refVoucherId && rem > 0) {
+          const tref = tdb.select().from(billReferences).where(and(eq(billReferences.businessId, businessId), eq(billReferences.partyId, party.id), eq(billReferences.voucherId, refVoucherId), eq(billReferences.direction, targetDir), inArray(billReferences.status, ["open", "partial"]))).get();
+          if (tref) {
+            const allocAmt = Math.min(rem, tref.originalAmountPaise - tref.settledAmountPaise);
+            if (allocAmt > 0) {
+              const ns = tref.settledAmountPaise + allocAmt;
+              tdb.update(billReferences).set({ settledAmountPaise: ns, status: ns >= tref.originalAmountPaise ? "settled" : "partial", updatedAt: now }).where(eq(billReferences.id, tref.id)).run();
+              tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId: party.id, billReferenceId: tref.id, allocationType: "against_ref", amountPaise: allocAmt, direction: noteDir, createdAt: now }).run();
+              rem -= allocAmt;
+            }
+          }
+        }
+        if (rem > 0) {
+          tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId: party.id, billReferenceId: null, allocationType: "on_account", amountPaise: rem, direction: noteDir, createdAt: now }).run();
+        }
+      }
+    } else if (vType === "journal" || vType === "contra") {
+      const jLines = input.journalLines ?? [];
+      const sumDr = jLines.reduce((s, l) => s + l.debitPaise, 0);
+      const sumCr = jLines.reduce((s, l) => s + l.creditPaise, 0);
+      if (jLines.length < 2 || sumDr <= 0 || sumDr !== sumCr) {
+        throw new ValidationError("Journal entry must have at least two lines and equal debits and credits.");
+      }
+      tdb
+        .update(vouchers)
+        .set({
+          voucherDate: input.voucherDate,
+          subtotalPaise: sumDr,
+          taxableTotalPaise: sumDr,
+          grandTotalPaise: sumDr,
+          narration: input.narration !== undefined ? input.narration : existing.narration,
+          updatedBy: input.actorName ?? "Owner",
+          updatedAt: now,
+        })
+        .where(eq(vouchers.id, voucherId))
+        .run();
+      for (const l of jLines) {
+        tdb.insert(journalLines).values({
+          id: newId("jnl"),
+          businessId,
+          voucherId,
+          accountId: l.accountId,
+          partyId: l.partyId ?? null,
+          lineDate: input.voucherDate,
+          debitPaise: l.debitPaise,
+          creditPaise: l.creditPaise,
+          narration: l.narration ?? input.narration ?? existing.narration,
+          isReversal: 0,
+          createdAt: now,
+        }).run();
+      }
+    } else if (vType === "receipt" || vType === "payment") {
+      const amt = input.amountPaise ?? existing.grandTotalPaise;
+      if (!input.cashBankAccountId || amt <= 0) throw new ValidationError("Cash/Bank account and positive amount are required.");
+      const partyId = input.partyId !== undefined ? input.partyId : existing.partyId;
+      let counterAccId = input.counterAccountId ?? null;
+      if (partyId) {
+        const p = tdb.select().from(parties).where(and(eq(parties.id, partyId), eq(parties.businessId, businessId))).get();
+        if (!p) throw new NotFoundError("Party not found.");
+        counterAccId = p.accountId;
+      } else if (!counterAccId) {
+        throw new ValidationError("Select either a party or a ledger account.");
+      }
+      tdb
+        .update(vouchers)
+        .set({
+          voucherDate: input.voucherDate,
+          partyId,
+          subtotalPaise: amt,
+          taxableTotalPaise: amt,
+          grandTotalPaise: amt,
+          narration: input.narration !== undefined ? input.narration : existing.narration,
+          updatedBy: input.actorName ?? "Owner",
+          updatedAt: now,
+        })
+        .where(eq(vouchers.id, voucherId))
+        .run();
+      const pair =
+        vType === "receipt"
+          ? [
+              { accountId: input.cashBankAccountId, partyId: null, debitPaise: amt, creditPaise: 0 },
+              { accountId: counterAccId, partyId, debitPaise: 0, creditPaise: amt },
+            ]
+          : [
+              { accountId: counterAccId, partyId, debitPaise: amt, creditPaise: 0 },
+              { accountId: input.cashBankAccountId, partyId: null, debitPaise: 0, creditPaise: amt },
+            ];
+      for (const l of pair) {
+        tdb.insert(journalLines).values({
+          id: newId("jnl"),
+          businessId,
+          voucherId,
+          accountId: l.accountId,
+          partyId: l.partyId,
+          lineDate: input.voucherDate,
+          debitPaise: l.debitPaise,
+          creditPaise: l.creditPaise,
+          narration: input.narration ?? existing.narration,
+          isReversal: 0,
+          createdAt: now,
+        }).run();
+      }
+      if (partyId && input.allocations && input.allocations.length > 0) {
+        for (const alloc of input.allocations) {
+          if (alloc.amountPaise <= 0) continue;
+          if (alloc.allocationType === "against_ref" && alloc.billReferenceId) {
+            const ref = tdb.select().from(billReferences).where(eq(billReferences.id, alloc.billReferenceId)).get();
+            if (!ref) throw new NotFoundError("Referenced bill not found.");
+            const rem = ref.originalAmountPaise - ref.settledAmountPaise;
+            if (alloc.amountPaise > rem) throw new ValidationError(`Allocation exceeds pending balance on bill ${ref.refNumber}.`);
+            const ns = ref.settledAmountPaise + alloc.amountPaise;
+            tdb.update(billReferences).set({ settledAmountPaise: ns, status: ns >= ref.originalAmountPaise ? "settled" : "partial", updatedAt: now }).where(eq(billReferences.id, ref.id)).run();
+            tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId, billReferenceId: ref.id, allocationType: "against_ref", amountPaise: alloc.amountPaise, direction: vType === "receipt" ? "cr" : "dr", createdAt: now }).run();
+          } else {
+            tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId, billReferenceId: null, allocationType: alloc.allocationType, amountPaise: alloc.amountPaise, direction: vType === "receipt" ? "cr" : "dr", createdAt: now }).run();
+          }
+        }
+      }
+    }
+
+    const updated = tdb.select().from(vouchers).where(eq(vouchers.id, voucherId)).get()!;
+    const afterLines = tdb.select().from(voucherLines).where(eq(voucherLines.voucherId, voucherId)).all();
+    const afterJournal = tdb.select().from(journalLines).where(and(eq(journalLines.voucherId, voucherId), eq(journalLines.isReversal, 0))).all();
+
+    writeAuditLog(tdb, {
+      businessId,
+      entityType: "voucher",
+      entityId: voucherId,
+      action: "alter",
+      actorName: input.actorName ?? "Owner",
+      reason: input.reason ?? "Edited voucher",
+      oldValue: beforeSnapshot,
+      newValue: {
+        voucherNumber: updated.voucherNumber,
+        voucherType: updated.voucherType,
+        voucherDate: updated.voucherDate,
+        partyId: updated.partyId,
+        grandTotalPaise: updated.grandTotalPaise,
+        narration: updated.narration,
+        lines: afterLines,
+        journalLines: afterJournal.map((j) => ({
+          accountId: j.accountId,
+          partyId: j.partyId,
+          debitPaise: j.debitPaise,
+          creditPaise: j.creditPaise,
+        })),
+      },
+    });
+
+    return updated;
+  });
 }
 
 export function getMonthSalesAndPurchases(

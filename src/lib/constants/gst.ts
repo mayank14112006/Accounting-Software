@@ -42,8 +42,14 @@ export const INDIAN_STATES: readonly IndianState[] = [
   { code: "38", name: "Ladakh" },
 ] as const;
 
-/** Standard Indian GST slab rates stored in basis points (18% = 1800) */
-export const GST_RATE_BPS_OPTIONS = [0, 25, 300, 500, 1200, 1800, 2800] as const;
+/** Active default Indian GST slab rates stored in basis points (18% = 1800) */
+export const DEFAULT_ACTIVE_GST_RATE_BPS = [0, 25, 300, 500, 1800, 4000] as const;
+
+/** Legacy GST slabs kept selectable for older documents */
+export const LEGACY_GST_RATE_BPS = [1200, 2800] as const;
+
+/** All recognized GST slab rates (active + legacy) */
+export const GST_RATE_BPS_OPTIONS = [0, 25, 300, 500, 1200, 1800, 2800, 4000] as const;
 
 export const DEFAULT_UNITS = [
   { code: "NOS", name: "Numbers", decimalPlaces: 0 },

@@ -16,11 +16,13 @@ const postSchema = z.object({
     .array(
       z.object({
         itemId: z.string().optional().nullable(),
+        accountId: z.string().optional().nullable(),
         description: z.string().optional().nullable(),
         hsnSac: z.string().optional().nullable(),
         qtyMilli: z.number().int().positive(),
         rateTenK: z.number().int().min(0),
         discountPaise: z.number().int().min(0).optional(),
+        taxability: z.enum(["taxable", "exempt", "nil_rated", "non_gst"]).optional(),
         gstRateBps: z.number().int().min(0).max(10000),
         cessRateBps: z.number().int().min(0).max(10000).optional(),
       })

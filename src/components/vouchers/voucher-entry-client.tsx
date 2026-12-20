@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { en } from "@/lib/i18n/en";
-import { GST_RATE_BPS_OPTIONS, INDIAN_STATES } from "@/lib/constants/gst";
+import { DEFAULT_ACTIVE_GST_RATE_BPS, INDIAN_STATES, LEGACY_GST_RATE_BPS } from "@/lib/constants/gst";
 import {
   formatBps,
   formatDateDDMMYYYY,
@@ -75,6 +75,8 @@ interface OpenBill {
 interface LineDraft {
   key: string;
   itemId: string;
+  accountId: string;
+  taxability: "taxable" | "exempt" | "nil_rated" | "non_gst";
   description: string;
   hsnSac: string;
   qty: string;
@@ -87,8 +89,40 @@ interface LineDraft {
 interface JournalDraft {
   key: string;
   accountId: string;
+  partyId: string;
   debit: string;
   credit: string;
+}
+
+interface EditVoucherSeed {
+  id: string;
+  voucherNumber: string;
+  voucherDate: string;
+  partyId: string | null;
+  placeOfSupplyStateCode: string | null;
+  partyBillNo: string | null;
+  referenceVoucherId: string | null;
+  isReverseCharge: boolean;
+  narration: string | null;
+  grandTotalPaise: number;
+  lines: Array<{
+    itemId: string | null;
+    accountId: string | null;
+    description: string | null;
+    hsnSac: string | null;
+    qtyMilli: number;
+    rateTenK: number;
+    discountPaise: number;
+    taxability: string;
+    gstRateBps: number;
+    isTaxInclusive: boolean;
+  }>;
+  journalLines: Array<{
+    accountId: string;
+    partyId: string | null;
+    debitPaise: number;
+    creditPaise: number;
+  }>;
 }
 
 interface VoucherEntryClientProps {
@@ -97,12 +131,16 @@ interface VoucherEntryClientProps {
   parties: PartyOption[];
   items: ItemOption[];
   accounts: AccountOption[];
+  gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
+  editVoucher?: EditVoucherSeed;
 }
 
 function makeLine(): LineDraft {
   return {
     key: Math.random().toString(36).slice(2, 10),
     itemId: "",
+    accountId: "",
+    taxability: "taxable",
     description: "",
     hsnSac: "",
     qty: "1",
@@ -117,6 +155,7 @@ function makeJournalLine(): JournalDraft {
   return {
     key: Math.random().toString(36).slice(2, 10),
     accountId: "",
+    partyId: "",
     debit: "",
     credit: "",
   };
@@ -128,10 +167,16 @@ export function VoucherEntryClient({
   parties,
   items,
   accounts,
+  gstRateConfig,
+  editVoucher,
 }: VoucherEntryClientProps) {
   const router = useRouter();
+  const isEditing = Boolean(editVoucher);
+  const activeRates = gstRateConfig?.activeRatesBps ?? [...DEFAULT_ACTIVE_GST_RATE_BPS];
+  const legacyRates = gstRateConfig?.legacyRatesBps ?? [...LEGACY_GST_RATE_BPS];
   const [voucherType, setVoucherType] = React.useState<VoucherType>(initialType);
   const [voucherDate, setVoucherDate] = React.useState(() =>
+    editVoucher?.voucherDate ??
     new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Kolkata",
       year: "numeric",
@@ -139,44 +184,96 @@ export function VoucherEntryClient({
       day: "2-digit",
     }).format(new Date())
   );
-  const [voucherNumber, setVoucherNumber] = React.useState("");
-  const [partyId, setPartyId] = React.useState("");
-  const [placeOfSupply, setPlaceOfSupply] = React.useState(businessStateCode);
-  const [partyBillNo, setPartyBillNo] = React.useState("");
-  const [referenceVoucherId, setReferenceVoucherId] = React.useState("");
-  const [isReverseCharge, setIsReverseCharge] = React.useState(false);
-  const [narration, setNarration] = React.useState("");
+  const [voucherNumber, setVoucherNumber] = React.useState(editVoucher?.voucherNumber ?? "");
+  const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? "");
+  const [placeOfSupply, setPlaceOfSupply] = React.useState(
+    editVoucher?.placeOfSupplyStateCode ?? businessStateCode
+  );
+  const [partyBillNo, setPartyBillNo] = React.useState(editVoucher?.partyBillNo ?? "");
+  const [referenceVoucherId, setReferenceVoucherId] = React.useState(
+    editVoucher?.referenceVoucherId ?? ""
+  );
+  const [isReverseCharge, setIsReverseCharge] = React.useState(
+    Boolean(editVoucher?.isReverseCharge)
+  );
+  const [narration, setNarration] = React.useState(editVoucher?.narration ?? "");
   const [idempotencyKey] = React.useState(
     () => `vch_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
   );
 
   // Item mode lines
-  const [lines, setLines] = React.useState<LineDraft[]>([makeLine()]);
+  const [lines, setLines] = React.useState<LineDraft[]>(() =>
+    editVoucher && editVoucher.lines.length > 0
+      ? editVoucher.lines.map((l) => ({
+          key: Math.random().toString(36).slice(2, 10),
+          itemId: l.itemId ?? "",
+          accountId: l.accountId ?? "",
+          taxability: (l.taxability as LineDraft["taxability"]) || "taxable",
+          description: l.description ?? "",
+          hsnSac: l.hsnSac ?? "",
+          qty: String(l.qtyMilli / 1000),
+          rate: String(l.rateTenK / 10000),
+          discount: String(l.discountPaise / 100),
+          gstRateBps: String(l.gstRateBps),
+          isTaxInclusive: l.isTaxInclusive,
+        }))
+      : [makeLine()]
+  );
 
   // Receipt / Payment state
   const cashBankAccounts = React.useMemo(
     () => accounts.filter((a) => a.groupCode === "CASH_IN_HAND" || a.groupCode === "BANK_ACCOUNTS"),
     [accounts]
   );
-  const [cashBankAccountId, setCashBankAccountId] = React.useState(
-    () => cashBankAccounts[0]?.id ?? ""
+  const [cashBankAccountId, setCashBankAccountId] = React.useState(() => {
+    if (editVoucher && (initialType === "receipt" || initialType === "payment")) {
+      const cb = editVoucher.journalLines.find((j) =>
+        cashBankAccounts.some((c) => c.id === j.accountId)
+      );
+      if (cb) return cb.accountId;
+    }
+    return cashBankAccounts[0]?.id ?? "";
+  });
+  const [settlementMode, setSettlementMode] = React.useState<"party" | "ledger">(
+    editVoucher && !editVoucher.partyId && (initialType === "receipt" || initialType === "payment")
+      ? "ledger"
+      : "party"
   );
-  const [settlementMode, setSettlementMode] = React.useState<"party" | "ledger">("party");
-  const [counterAccountId, setCounterAccountId] = React.useState("");
-  const [amount, setAmount] = React.useState("");
+  const [counterAccountId, setCounterAccountId] = React.useState(() => {
+    if (editVoucher && !editVoucher.partyId && (initialType === "receipt" || initialType === "payment")) {
+      const other = editVoucher.journalLines.find(
+        (j) => !cashBankAccounts.some((c) => c.id === j.accountId)
+      );
+      return other?.accountId ?? "";
+    }
+    return "";
+  });
+  const [amount, setAmount] = React.useState(
+    editVoucher && (initialType === "receipt" || initialType === "payment")
+      ? String(editVoucher.grandTotalPaise / 100)
+      : ""
+  );
   const [openBills, setOpenBills] = React.useState<OpenBill[]>([]);
   const [billAllocAmounts, setBillAllocAmounts] = React.useState<Record<string, string>>({});
   const [remainderMode, setRemainderMode] = React.useState<"advance" | "on_account">("on_account");
 
   // Journal / Contra lines
-  const [journalDrafts, setJournalDrafts] = React.useState<JournalDraft[]>([
-    makeJournalLine(),
-    makeJournalLine(),
-  ]);
+  const [journalDrafts, setJournalDrafts] = React.useState<JournalDraft[]>(() =>
+    editVoucher && editVoucher.journalLines.length >= 2 && (initialType === "journal" || initialType === "contra")
+      ? editVoucher.journalLines.map((j) => ({
+          key: Math.random().toString(36).slice(2, 10),
+          accountId: j.accountId,
+          partyId: j.partyId ?? "",
+          debit: j.debitPaise > 0 ? String(j.debitPaise / 100) : "",
+          credit: j.creditPaise > 0 ? String(j.creditPaise / 100) : "",
+        }))
+      : [makeJournalLine(), makeJournalLine()]
+  );
 
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [warnings, setWarnings] = React.useState<Array<{ code: string; message: string }>>([]);
+  const [confirmWarningsOpen, setConfirmWarningsOpen] = React.useState(false);
 
   const isItemMode =
     voucherType === "sales" ||
@@ -226,6 +323,7 @@ export function VoucherEntryClient({
           qtyMilli: Math.max(0, qtyMilli),
           rateTenK: Math.max(0, rateTenK),
           discountPaise: Math.max(0, discountPaise),
+          taxability: l.taxability,
           gstRateBps,
           isTaxInclusive: l.isTaxInclusive,
           isInterstate,
@@ -308,9 +406,9 @@ export function VoucherEntryClient({
     [isItemMode, isJournalMode]
   );
 
-  const submitVoucher = React.useCallback(async () => {
+  const submitVoucher = React.useCallback(async (forcePost = false) => {
     setError(null);
-    setWarnings([]);
+    if (!forcePost) setWarnings([]);
     setSaving(true);
     try {
       let payload: Record<string, unknown> = {
@@ -331,6 +429,8 @@ export function VoucherEntryClient({
           isReverseCharge,
           lines: lines.map((l) => ({
             itemId: l.itemId || null,
+            accountId: l.accountId || null,
+            taxability: l.taxability,
             description: l.description.trim() || null,
             hsnSac: l.hsnSac.trim() || null,
             qtyMilli: parseQtyToMilli(l.qty || "0"),
@@ -382,14 +482,37 @@ export function VoucherEntryClient({
             .filter((j) => j.accountId && (j.debit || j.credit))
             .map((j) => ({
               accountId: j.accountId,
+              partyId: j.partyId || null,
               debitPaise: parseRupeesToPaise(j.debit || "0"),
               creditPaise: parseRupeesToPaise(j.credit || "0"),
             })),
         };
       }
 
-      const res = await fetch("/api/vouchers", {
-        method: "POST",
+      // Check non-blocking warnings BEFORE posting so user can review & confirm
+      if (
+        !isEditing &&
+        !forcePost &&
+        (voucherType === "sales" || voucherType === "bill_of_supply") &&
+        partyId
+      ) {
+        const warnRes = await fetch("/api/vouchers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, previewWarnings: true }),
+        });
+        if (warnRes.ok) {
+          const warnData = await warnRes.json();
+          if (Array.isArray(warnData.warnings) && warnData.warnings.length > 0) {
+            setWarnings(warnData.warnings);
+            setConfirmWarningsOpen(true);
+            return;
+          }
+        }
+      }
+
+      const res = await fetch(isEditing ? `/api/vouchers/${editVoucher!.id}` : "/api/vouchers", {
+        method: isEditing ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -399,9 +522,7 @@ export function VoucherEntryClient({
         return;
       }
 
-      if (Array.isArray(data.warnings) && data.warnings.length > 0) {
-        setWarnings(data.warnings);
-      }
+      setConfirmWarningsOpen(false);
       router.push(`/vouchers/${data.voucher.id}`);
       router.refresh();
     } catch (err) {
@@ -410,6 +531,8 @@ export function VoucherEntryClient({
       setSaving(false);
     }
   }, [
+    isEditing,
+    editVoucher,
     voucherType,
     voucherDate,
     voucherNumber,
@@ -458,7 +581,7 @@ export function VoucherEntryClient({
   const pickerAccounts =
     voucherType === "contra"
       ? cashBankAccounts
-      : accounts.filter((a) => a.isPartyLedger === 0);
+      : accounts;
 
   return (
     <div className="space-y-4">
@@ -472,17 +595,19 @@ export function VoucherEntryClient({
           </p>
         </div>
 
-        <Select
-          value={voucherType}
-          onChange={(e) => setVoucherType(e.target.value as VoucherType)}
-          className="w-48"
-        >
-          {(Object.keys(en.vouchers.types) as VoucherType[]).map((t) => (
-            <option key={t} value={t}>
-              {en.vouchers.types[t]}
-            </option>
-          ))}
-        </Select>
+        {!isEditing && (
+          <Select
+            value={voucherType}
+            onChange={(e) => setVoucherType(e.target.value as VoucherType)}
+            className="w-48"
+          >
+            {(Object.keys(en.vouchers.types) as VoucherType[]).map((t) => (
+              <option key={t} value={t}>
+                {en.vouchers.types[t]}
+              </option>
+            ))}
+          </Select>
+        )}
       </div>
 
       {error && (
@@ -685,18 +810,60 @@ export function VoucherEntryClient({
                               ))}
                             </Select>
                             {!line.itemId && (
-                              <Input
-                                className="h-7 text-xs mt-1"
-                                placeholder={en.vouchers.form.description}
-                                value={line.description}
-                                onChange={(e) =>
-                                  setLines((p) =>
-                                    p.map((x) =>
-                                      x.key === line.key ? { ...x, description: e.target.value } : x
+                              <div className="space-y-1 mt-1">
+                                <Input
+                                  className="h-7 text-xs"
+                                  placeholder={en.vouchers.form.description}
+                                  value={line.description}
+                                  onChange={(e) =>
+                                    setLines((p) =>
+                                      p.map((x) =>
+                                        x.key === line.key ? { ...x, description: e.target.value } : x
+                                      )
                                     )
-                                  )
-                                }
-                              />
+                                  }
+                                />
+                                <div className="flex gap-1">
+                                  <Select
+                                    className="h-7 text-[11px] flex-1"
+                                    value={line.accountId}
+                                    onChange={(e) =>
+                                      setLines((p) =>
+                                        p.map((x) =>
+                                          x.key === line.key ? { ...x, accountId: e.target.value } : x
+                                        )
+                                      )
+                                    }
+                                  >
+                                    <option value="">Default ledger</option>
+                                    {accounts
+                                      .filter((a) => a.isPartyLedger === 0)
+                                      .map((a) => (
+                                        <option key={a.id} value={a.id}>
+                                          {a.name}
+                                        </option>
+                                      ))}
+                                  </Select>
+                                  <Select
+                                    className="h-7 text-[11px] w-24"
+                                    value={line.taxability}
+                                    onChange={(e) =>
+                                      setLines((p) =>
+                                        p.map((x) =>
+                                          x.key === line.key
+                                            ? { ...x, taxability: e.target.value as LineDraft["taxability"] }
+                                            : x
+                                        )
+                                      )
+                                    }
+                                  >
+                                    <option value="taxable">Taxable</option>
+                                    <option value="exempt">Exempt</option>
+                                    <option value="nil_rated">Nil-rated</option>
+                                    <option value="non_gst">Non-GST</option>
+                                  </Select>
+                                </div>
+                              </div>
                             )}
                           </td>
                           <td className="p-1.5">
@@ -763,11 +930,18 @@ export function VoucherEntryClient({
                                     )
                                   }
                                 >
-                                  {GST_RATE_BPS_OPTIONS.map((bps) => (
+                                  {activeRates.map((bps) => (
                                     <option key={bps} value={String(bps)}>
                                       {formatBps(bps)}
                                     </option>
                                   ))}
+                                  {legacyRates
+                                    .filter((b) => !activeRates.includes(b))
+                                    .map((bps) => (
+                                      <option key={`leg-${bps}`} value={String(bps)}>
+                                        {formatBps(bps)} (legacy)
+                                      </option>
+                                    ))}
                                 </Select>
                               </td>
                               <td className="p-1.5 text-center">
@@ -985,6 +1159,7 @@ export function VoucherEntryClient({
                   <thead className="bg-[var(--color-surface-muted)] border-b border-[var(--color-border)]">
                     <tr>
                       <th className="p-2 text-left">{en.vouchers.form.account}</th>
+                      {voucherType === "journal" && <th className="p-2 text-left w-48">Party (optional)</th>}
                       <th className="p-2 text-right w-36">{en.vouchers.form.debit}</th>
                       <th className="p-2 text-right w-36">{en.vouchers.form.credit}</th>
                       <th className="p-2 w-10"></th>
@@ -1013,6 +1188,28 @@ export function VoucherEntryClient({
                             ))}
                           </Select>
                         </td>
+                        {voucherType === "journal" && (
+                          <td className="p-1.5">
+                            <Select
+                              className="h-8 text-xs"
+                              value={j.partyId}
+                              onChange={(e) =>
+                                setJournalDrafts((p) =>
+                                  p.map((x) =>
+                                    x.key === j.key ? { ...x, partyId: e.target.value } : x
+                                  )
+                                )
+                              }
+                            >
+                              <option value="">None</option>
+                              {parties.map((pt) => (
+                                <option key={pt.id} value={pt.id}>
+                                  {pt.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </td>
+                        )}
                         <td className="p-1.5">
                           <Input
                             className="h-8 text-xs tabular-nums-money"
@@ -1095,6 +1292,35 @@ export function VoucherEntryClient({
           </div>
         </CardContent>
       </Card>
+
+      {/* Pre-post warning confirmation dialog (S1) */}
+      {confirmWarningsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 space-y-4">
+            <div className="flex items-center gap-2 text-[var(--color-warning)] font-semibold text-base">
+              <AlertTriangle className="h-5 w-5" />
+              <span>Review warnings before posting</span>
+            </div>
+            <ul className="space-y-1.5 text-xs text-[var(--color-foreground)] list-disc pl-5">
+              {warnings.map((w, i) => (
+                <li key={i}>{w.message}</li>
+              ))}
+            </ul>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--color-border)]">
+              <Button variant="outline" size="sm" onClick={() => setConfirmWarningsOpen(false)}>
+                Review &amp; Fix
+              </Button>
+              <Button size="sm" disabled={saving} onClick={() => void submitVoucher(true)}>
+                {saving ? en.common.saving : "Post Anyway"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

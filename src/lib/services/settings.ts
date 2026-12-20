@@ -2,10 +2,11 @@ import Papa from "papaparse";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AppDb } from "@/db/index.ts";
-import { auditLogs, businesses, periodLocks, users } from "@/db/schema/core.ts";
+import { auditLogs, businesses, periodLocks, settings, users } from "@/db/schema/core.ts";
 import { accounts, parties, vouchers } from "@/db/schema/accounting.ts";
 import { items } from "@/db/schema/inventory.ts";
-import { writeAuditLog } from "../accounting/engine.ts";
+import { newId, writeAuditLog } from "../accounting/engine.ts";
+import { DEFAULT_ACTIVE_GST_RATE_BPS, LEGACY_GST_RATE_BPS } from "../constants/gst.ts";
 import { validateGstin, validatePan } from "../accounting/gst.ts";
 import { parseRupeesToPaise } from "../accounting/money.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
@@ -271,4 +272,95 @@ export function importOpeningBalancesCsv(
   });
 
   return { updated, unmatched };
+}
+
+const GST_RATES_KEY = "gst_rates";
+
+export interface GstRateSettings {
+  activeRatesBps: number[];
+  legacyRatesBps: number[];
+}
+
+export function getGstRateSettings(db: AppDb, businessId: string): GstRateSettings {
+  const row = db
+    .select()
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, GST_RATES_KEY)))
+    .get();
+  if (!row) {
+    return {
+      activeRatesBps: [...DEFAULT_ACTIVE_GST_RATE_BPS],
+      legacyRatesBps: [...LEGACY_GST_RATE_BPS],
+    };
+  }
+  try {
+    const parsed = JSON.parse(row.valueJson) as Partial<GstRateSettings>;
+    return {
+      activeRatesBps: Array.isArray(parsed.activeRatesBps) && parsed.activeRatesBps.length > 0
+        ? parsed.activeRatesBps
+        : [...DEFAULT_ACTIVE_GST_RATE_BPS],
+      legacyRatesBps: Array.isArray(parsed.legacyRatesBps)
+        ? parsed.legacyRatesBps
+        : [...LEGACY_GST_RATE_BPS],
+    };
+  } catch {
+    return {
+      activeRatesBps: [...DEFAULT_ACTIVE_GST_RATE_BPS],
+      legacyRatesBps: [...LEGACY_GST_RATE_BPS],
+    };
+  }
+}
+
+export function saveGstRateSettings(
+  db: AppDb,
+  businessId: string,
+  input: { activeRatesBps: number[]; legacyRatesBps?: number[] }
+): GstRateSettings {
+  const cleanActive = [...new Set(input.activeRatesBps.filter((n) => Number.isInteger(n) && n >= 0 && n <= 10000))].sort(
+    (a, b) => a - b
+  );
+  if (cleanActive.length === 0) {
+    throw new ValidationError("Keep at least one active GST rate.");
+  }
+  const cleanLegacy = [
+    ...new Set(
+      (input.legacyRatesBps ?? [...LEGACY_GST_RATE_BPS]).filter(
+        (n) => Number.isInteger(n) && n >= 0 && n <= 10000 && !cleanActive.includes(n)
+      )
+    ),
+  ].sort((a, b) => a - b);
+
+  const next: GstRateSettings = { activeRatesBps: cleanActive, legacyRatesBps: cleanLegacy };
+  const now = new Date().toISOString();
+  const existing = db
+    .select({ id: settings.id })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, GST_RATES_KEY)))
+    .get();
+  if (existing) {
+    db.update(settings)
+      .set({ valueJson: JSON.stringify(next), updatedAt: now })
+      .where(eq(settings.id, existing.id))
+      .run();
+  } else {
+    db.insert(settings)
+      .values({
+        id: newId("set"),
+        businessId,
+        key: GST_RATES_KEY,
+        valueJson: JSON.stringify(next),
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  writeAuditLog(db, {
+    businessId,
+    entityType: "settings",
+    entityId: GST_RATES_KEY,
+    action: "alter",
+    newValue: next,
+  });
+
+  return next;
 }

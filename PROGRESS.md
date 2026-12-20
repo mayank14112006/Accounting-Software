@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 4: Data safety (C8, C9, S3, S4, S5, S14, S15)** — Complete (verified by unit tests, 71/71 passing tests, typecheck, build, and live browser checks on both `localhost:3019` and isolated temp DB `localhost:3020`). Next: **Fix 5: Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)**.
+- **Fix 5: Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)** — Complete (verified by unit tests, 76/76 passing tests, typecheck, build across 74 routes, and live browser checks on isolated temp DB `localhost:3020`). Next: **Fix 6: Speed**.
+- **Fix 4 (`f95ea4c`):** Data safety (C8, C9, S3, S4, S5, S14, S15) — Complete.
 - **Fix 3 (`0a7967a`):** Import safety (C5, S7, S8) — Complete.
 
 ## Completed
@@ -56,26 +57,28 @@ Project build status across phases.
   - Live browser verification:
     - On `http://localhost:3019` (existing `./data/app.db`, untouched): unauthenticated `/` and `/settings` redirected to `/login`, `/api/vouchers` returned `HTTP 401`, wrong password returned `HTTP 401 {"error":"Incorrect password."}`. (Note: `./data/app.db` already contained an `owner_auth` entry whose password did not match either test password, so it was left untouched.)
     - On isolated migrated temp DB (`http://localhost:3020`): first-run `"Set Owner Password"` set `OwnerTest#123` (`POST /api/auth/setup` 200), Dashboard loaded with sidebar, `/settings` → `"AI & Security"` saved `AIzaTest1234` and showed `"Status: Configured (••••1234)"` (never exposing `AIzaTest`), Sign Out showed `"Sign In"`, wrong password showed `"Incorrect password."`, valid sign-in loaded Dashboard cleanly.
+- **Fix 5: Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13):**
+  - Pre-post warning confirmation dialog (`previewItemVoucherWarnings` dry-run via `POST /api/vouchers` with `previewWarnings: true`): displays stock, credit-limit, and below-cost warnings in a `"Review warnings before posting"` dialog (`Review & Fix` / `Post Anyway`) instead of navigating away before warnings can be seen.
+  - Edit posted vouchers (`editPostedVoucher`, `PUT /api/vouchers/[id]`, `/vouchers/[id]/edit`, `Edit` button on voucher detail): preserves voucher number, validates period locks for old and new dates, blocks cancelled or allocated bills, replaces lines/journal/stock/bill refs atomically, recalculates & re-syncs stock for old and new items, and records full before/after snapshots in `audit_logs` (`action: "alter"`).
+  - Masters CRUD (`src/lib/services/masters.ts`, `/settings/masters`, `/api/accounts`, `/api/accounts/[id]`, `/api/groups`, `/api/groups/[id]`, `/api/units`, `/api/units/[id]`): create/edit screens for Ledgers, Account Groups, and Units with audit logging.
+  - Journal lines can now pick an optional party (`Party (optional)` column, restricted to `journal` voucher type) and allow selecting party ledgers.
+  - Per-line Ledger and Taxability posting for `sales`, `bill_of_supply`, and `purchase` vouchers (plus `confirmAndPostExtractedBill` in bill import) so expense bills (rent, freight, etc.) can be booked line-by-line with custom ledgers and tax types.
+  - Editable GST rates in Settings (`GST Rates` tab, `/api/settings/gst-rates`, `settings.key = "gst_rates"`): defaults to `0, 0.25, 3, 5, 18, 40` active with `12` and `28` kept selectable as `(legacy)` for old documents.
+  - Non-blocking duplicate party name warning on `/parties`, singular/plural grammar fix in cancel-guard error message (`"is"` vs `"are"`), and `Place of Supply` + per-line `Taxable` and `Tax Amt` columns on A4 Classic and A4 Modern tax invoice print templates.
+  - Added `src/lib/services/fix5-everyday-accounting.test.ts` (5/5 passing tests covering S1, S2, S9, S10, S11).
+  - Live browser verification on isolated migrated temp DB (`http://localhost:3020`): verified GST Rates settings, Masters CRUD (created `CTN`/`Carton`), duplicate party name warning, pre-post warning confirmation dialog, Purchase per-line ledger/taxability, editing `INV/0024`, and printing `INV/0024` (Place of Supply + Taxable + Tax Amt). Caught and fixed a duplicate `Party (optional)` `<td>` cell in the Journal table (`voucher-entry-client.tsx`); rebuilt and re-verified `/vouchers/new?type=journal` (5 `<th>` headers = 5 `<td>` cells) and `/vouchers/new?type=contra` (4 `<th>` headers = 4 `<td>` cells).
+  - Checks: `76/76` Vitest tests passed across 16 test files, `tsc --noEmit` 0 errors, `next build` clean across 74 routes (+ `Middleware 34.1 kB`).
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
 
 ## Known Bugs
 ### Minor polish from Fix 2 verification
-- Cancel-guard error message uses plural `"are"` even for a single voucher (e.g. `"RCP/0002 are allocated to it"`).
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
-- Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`), placing Nov 2026 bills into `90+ days` (will also align default dates to `Asia/Kolkata` "today" in Fix 4).
+- Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`) instead of `Asia/Kolkata` "today", placing Nov 2026 bills into `90+ days`.
 
 ### Security note from Fix 4 verification
 - Edge `middleware.ts` checks `acc_session` cookie presence (Edge runtime cannot read SQLite), while `RootLayout` verifies the full HMAC signature server-side. Individual `/api/*` handlers do not yet re-verify the HMAC signature if a browser presents a stale or forged non-empty cookie.
-
-### Fix 5 (Pending) — Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)
-- Stock, credit-limit, and below-cost warnings navigate away before showing a confirmation dialog.
-- No Edit screen for posted vouchers with full before/after audit log.
-- Missing CRUD screens for ledgers, groups, and units; journal lines cannot pick a party.
-- Invoice lines do not yet post to individual per-line ledgers and tax types for expense bills in Purchase / bill import.
-- GST rates are not yet editable in Settings (default 0, 0.25, 3, 5, 18, 40 with 12 & 28 selectable for old docs).
-- No duplicate party name warning; print template should show place of supply and per-line taxable value/tax.
 
 ### Fix 6 (Pending) — Speed
 - Lists (`Vouchers`, `Sales`, `Purchases`, `Day Book`, registers, aging, parties, items) lack server-side paging/sorting/search (max 50 rows).
