@@ -1,0 +1,168 @@
+import crypto from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import type { AppDb } from "@/db/index.ts";
+import { settings } from "@/db/schema/core.ts";
+import { newId } from "./accounting/engine.ts";
+import { ValidationError } from "./accounting/errors.ts";
+
+export const AUTH_COOKIE_NAME = "acc_session";
+const OWNER_AUTH_KEY = "owner_auth";
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+interface OwnerAuthRecord {
+  passwordHash: string;
+  sessionSecret: string;
+  ownerName?: string;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hashHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function readAuthRecord(db: AppDb, businessId: string): OwnerAuthRecord | null {
+  const row = db
+    .select()
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, OWNER_AUTH_KEY)))
+    .get();
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.valueJson) as Partial<OwnerAuthRecord>;
+    if (typeof parsed.passwordHash === "string" && typeof parsed.sessionSecret === "string") {
+      return {
+        passwordHash: parsed.passwordHash,
+        sessionSecret: parsed.sessionSecret,
+        ownerName: parsed.ownerName,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isOwnerPasswordSet(db: AppDb, businessId: string): boolean {
+  return readAuthRecord(db, businessId) !== null;
+}
+
+export function setOwnerPassword(
+  db: AppDb,
+  businessId: string,
+  password: string,
+  ownerName = "Owner"
+): void {
+  if (password.trim().length < 6) {
+    throw new ValidationError("Choose a password of at least 6 characters.");
+  }
+  const existing = readAuthRecord(db, businessId);
+  const record: OwnerAuthRecord = {
+    passwordHash: hashPassword(password),
+    sessionSecret: existing?.sessionSecret ?? crypto.randomBytes(32).toString("hex"),
+    ownerName,
+  };
+  const now = new Date().toISOString();
+  const row = db
+    .select({ id: settings.id })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, OWNER_AUTH_KEY)))
+    .get();
+
+  if (row) {
+    db.update(settings)
+      .set({ valueJson: JSON.stringify(record), updatedAt: now })
+      .where(eq(settings.id, row.id))
+      .run();
+  } else {
+    db.insert(settings)
+      .values({
+        id: newId("set"),
+        businessId,
+        key: OWNER_AUTH_KEY,
+        valueJson: JSON.stringify(record),
+        updatedAt: now,
+      })
+      .run();
+  }
+}
+
+export function checkOwnerPassword(db: AppDb, businessId: string, password: string): boolean {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return false;
+  return verifyPassword(password, rec.passwordHash);
+}
+
+function signPayload(payloadB64: string, secret: string): string {
+  return crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+}
+
+export function createSessionToken(
+  db: AppDb,
+  businessId: string,
+  name = "Owner"
+): string {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) {
+    throw new ValidationError("Owner password has not been set up yet.");
+  }
+  const payload = {
+    name,
+    biz: businessId,
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = signPayload(payloadB64, rec.sessionSecret);
+  return `${payloadB64}.${sig}`;
+}
+
+export function verifySessionToken(
+  db: AppDb,
+  businessId: string,
+  token: string | undefined | null
+): { ok: boolean; name?: string } {
+  if (!token) return { ok: false };
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return { ok: false };
+
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return { ok: false };
+  const payloadB64 = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sig) return { ok: false };
+
+  const expectedSig = signPayload(payloadB64, rec.sessionSecret);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false };
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as {
+      name?: string;
+      biz?: string;
+      exp?: number;
+    };
+    if (parsed.biz !== businessId) return { ok: false };
+    if (typeof parsed.exp !== "number" || Date.now() > parsed.exp) return { ok: false };
+    return { ok: true, name: parsed.name ?? "Owner" };
+  } catch {
+    return { ok: false };
+  }
+}

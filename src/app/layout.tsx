@@ -1,11 +1,19 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import { cookies } from "next/headers";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/layout/app-shell";
+import { LoginClient } from "@/components/auth/login-client";
 import { en } from "@/lib/i18n/en";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getUiPreferences } from "@/lib/services/preferences.ts";
+import {
+  AUTH_COOKIE_NAME,
+  isOwnerPasswordSet,
+  verifySessionToken,
+} from "@/lib/auth.ts";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -20,7 +28,7 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
@@ -28,6 +36,8 @@ export default function RootLayout({
   let businessName: string = en.app.defaultBusinessName;
   let fyLabel: string = en.app.defaultFyLabel;
   let prefs = { locale: "en" as "en" | "hi", theme: "light" as "light" | "dark", uiMode: "simple" as "simple" | "pro" };
+  let isAuthenticated = false;
+  let needsSetup = true;
 
   try {
     const db = getDb();
@@ -35,6 +45,10 @@ export default function RootLayout({
     businessName = workspace.businessName;
     fyLabel = workspace.fyLabel;
     prefs = getUiPreferences(db, workspace.businessId);
+    needsSetup = !isOwnerPasswordSet(db, workspace.businessId);
+    const cookieStore = await cookies();
+    const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
+    isAuthenticated = verifySessionToken(db, workspace.businessId, token).ok;
   } catch {
     // Keep defaults if database is not yet initialized
   }
@@ -42,15 +56,21 @@ export default function RootLayout({
   return (
     <html lang={prefs.locale} data-theme={prefs.theme} className={inter.variable}>
       <body>
-        <AppShell
-          businessName={businessName}
-          fyLabel={fyLabel}
-          initialLocale={prefs.locale}
-          initialTheme={prefs.theme}
-          initialUiMode={prefs.uiMode}
-        >
-          {children}
-        </AppShell>
+        {isAuthenticated ? (
+          <AppShell
+            businessName={businessName}
+            fyLabel={fyLabel}
+            initialLocale={prefs.locale}
+            initialTheme={prefs.theme}
+            initialUiMode={prefs.uiMode}
+          >
+            {children}
+          </AppShell>
+        ) : (
+          <Suspense>
+            <LoginClient needsSetup={needsSetup} businessName={businessName} />
+          </Suspense>
+        )}
       </body>
     </html>
   );

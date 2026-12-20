@@ -30,6 +30,21 @@ export function DemoControls({ hasDemo }: { hasDemo: boolean }) {
     try {
       const res = await fetch("/api/demo", { method: "DELETE" });
       const data = await res.json();
+      if (!res.ok) {
+        const msg: string = data.error ?? "Could not clear demo data.";
+        if (
+          res.status === 409 &&
+          window.confirm(`${msg}\n\nClick OK to remove those entries along with the demo data.`)
+        ) {
+          const res2 = await fetch("/api/demo?includeUserEntries=true", { method: "DELETE" });
+          const data2 = await res2.json();
+          setMessage(res2.ok ? (data2.message ?? "Cleared.") : (data2.error ?? "Could not clear data."));
+          router.refresh();
+          return;
+        }
+        setMessage(msg);
+        return;
+      }
       setMessage(data.message ?? null);
       router.refresh();
     } finally {

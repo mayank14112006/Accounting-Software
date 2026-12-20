@@ -40,6 +40,10 @@ import {
   toSignedDrMinusCr,
 } from "../accounting/money.ts";
 import {
+  assertValidIsoDate,
+  getTodayIST,
+} from "../accounting/dates.ts";
+import {
   ConflictError,
   DuplicateError,
   NotFoundError,
@@ -226,6 +230,9 @@ export function createItemVoucher(
       if (existing) return { voucher: existing, warnings: [] };
     }
 
+    assertValidIsoDate(input.voucherDate, "Voucher date");
+    if (input.dueDate) assertValidIsoDate(input.dueDate, "Due date");
+    if (input.partyBillDate) assertValidIsoDate(input.partyBillDate, "Party bill date");
     assertPeriodOpen(tdb, input.businessId, input.voucherDate);
 
     const biz = tdb
@@ -1328,7 +1335,7 @@ export function listOpenBillsForParty(
   db: AppDb,
   businessId: string,
   partyId: string,
-  asOfDate = new Date().toISOString().slice(0, 10)
+  asOfDate = getTodayIST()
 ): OpenBillRow[] {
   return db
     .select()
@@ -1509,7 +1516,7 @@ export function getMonthSalesAndPurchases(
     }
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayIST();
   const overduePartyIds = new Set(
     db
       .select({ partyId: billReferences.partyId, dueDate: billReferences.dueDate })

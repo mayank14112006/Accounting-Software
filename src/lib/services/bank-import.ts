@@ -40,6 +40,21 @@ export function resolveUploadsDir(): string {
   return dir;
 }
 
+/**
+ * Resolves an attachment path stored relative to the uploads folder (or a legacy absolute
+ * path when opening a backup restored on another computer).
+ */
+export function resolveAttachmentPath(storagePath: string): string {
+  const uploadsDir = resolveUploadsDir();
+  if (!path.isAbsolute(storagePath)) {
+    return path.join(uploadsDir, path.basename(storagePath));
+  }
+  if (fs.existsSync(storagePath)) {
+    return storagePath;
+  }
+  return path.join(uploadsDir, path.basename(storagePath));
+}
+
 export function maskAccountNumber(raw: string): { masked: string; last4: string } {
   const digits = raw.replace(/\D/g, "");
   const last4 = digits.slice(-4) || raw.slice(-4);
@@ -477,7 +492,7 @@ export async function uploadAndProcessBankStatement(
       mimeType: input.mimeType || "text/csv",
       sizeBytes: input.buffer.length,
       sha256Hash,
-      storagePath,
+      storagePath: storedFileName,
       category: "bank_statement",
       isDemo: 0,
       uploadedBy: input.actorName ?? "Owner",
@@ -585,11 +600,12 @@ export async function applyManualMappingAndParse(
   if (!batch || !batch.bankAccountId) throw new NotFoundError("Upload batch not found");
 
   const att = db.select().from(attachments).where(eq(attachments.id, batch.attachmentId)).get();
-  if (!att || !fs.existsSync(att.storagePath)) {
+  const attPath = att ? resolveAttachmentPath(att.storagePath) : "";
+  if (!att || !fs.existsSync(attPath)) {
     throw new NotFoundError("Uploaded file not found on disk");
   }
 
-  const buffer = fs.readFileSync(att.storagePath);
+  const buffer = fs.readFileSync(attPath);
   const grid = await readSpreadsheetGrid(buffer, att.originalName);
   const detected = autoDetectBankMapping(grid);
 
@@ -646,7 +662,7 @@ export async function applyManualMappingAndParse(
     }
   }
 
-  populateBatchRows(db, businessId, batchId, batch.bankAccountId, grid, mapping, att.storagePath);
+  populateBatchRows(db, businessId, batchId, batch.bankAccountId, grid, mapping, attPath);
   return getUploadBatchDetail(db, businessId, batchId);
 }
 
@@ -714,8 +730,9 @@ export async function getUploadBatchDetail(
     sampleRows: string[][];
   } | null = null;
 
-  if (batch.status === "uploaded" && fs.existsSync(att.storagePath)) {
-    const grid = await readSpreadsheetGrid(fs.readFileSync(att.storagePath), att.originalName);
+  const resolvedAttPath = resolveAttachmentPath(att.storagePath);
+  if (batch.status === "uploaded" && fs.existsSync(resolvedAttPath)) {
+    const grid = await readSpreadsheetGrid(fs.readFileSync(resolvedAttPath), att.originalName);
     const detected = autoDetectBankMapping(grid);
     mappingPreview = {
       headers: detected.headers,
@@ -731,7 +748,7 @@ export async function getUploadBatchDetail(
     totalCreditPaise += r.creditPaise;
   }
 
-  const unreadableRows = loadUnreadableRows(att.storagePath);
+  const unreadableRows = loadUnreadableRows(resolvedAttPath);
 
   return {
     batch: {

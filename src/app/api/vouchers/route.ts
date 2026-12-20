@@ -6,6 +6,7 @@ import {
   postJournalVoucher,
   type VoucherType,
 } from "@/lib/accounting/engine.ts";
+import { isValidIsoDate } from "@/lib/accounting/dates.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import {
   createItemVoucher,
@@ -47,15 +48,26 @@ const journalLineSchema = z.object({
 
 const createVoucherSchema = z.object({
   voucherType: z.enum(VOUCHER_TYPES),
-  voucherDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  voucherDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine(isValidIsoDate, "Voucher date is not a valid calendar date."),
   voucherNumber: z.string().optional(),
-  dueDate: z.string().optional().nullable(),
+  dueDate: z
+    .string()
+    .optional()
+    .nullable()
+    .refine((v) => !v || isValidIsoDate(v), "Due date is not a valid calendar date."),
   partyId: z.string().optional().nullable(),
   placeOfSupplyStateCode: z.string().optional(),
   isReverseCharge: z.boolean().optional(),
   supplyType: z.enum(["taxable", "exempt", "nil_rated", "non_gst"]).optional(),
   partyBillNo: z.string().optional().nullable(),
-  partyBillDate: z.string().optional().nullable(),
+  partyBillDate: z
+    .string()
+    .optional()
+    .nullable()
+    .refine((v) => !v || isValidIsoDate(v), "Party bill date is not a valid calendar date."),
   referenceVoucherId: z.string().optional().nullable(),
   narration: z.string().max(500).optional().nullable(),
   idempotencyKey: z.string().optional().nullable(),

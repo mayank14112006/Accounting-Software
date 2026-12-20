@@ -69,7 +69,7 @@ interface UserRow {
   role: string;
 }
 
-type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "roadmap";
+type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "ai" | "roadmap";
 
 export function SettingsClient({
   initialBusiness,
@@ -96,6 +96,64 @@ export function SettingsClient({
 
   const [csvFile, setCsvFile] = React.useState<File | null>(null);
   const [backupFile, setBackupFile] = React.useState<File | null>(null);
+
+  const [aiStatus, setAiStatus] = React.useState<{
+    configured: boolean;
+    source: string;
+    keyMasked: string | null;
+    model: string;
+    dailyLimit: number;
+  } | null>(null);
+  const [aiKeyInput, setAiKeyInput] = React.useState("");
+  const [aiModelInput, setAiModelInput] = React.useState("gemini-2.5-flash");
+  const [aiLimitInput, setAiLimitInput] = React.useState("50");
+
+  React.useEffect(() => {
+    if (tab !== "ai") return;
+    fetch("/api/settings/ai")
+      .then((r) => r.json())
+      .then((d) => {
+        setAiStatus(d);
+        setAiModelInput(d.model ?? "gemini-2.5-flash");
+        setAiLimitInput(String(d.dailyLimit ?? 50));
+      })
+      .catch(() => {});
+  }, [tab]);
+
+  const saveAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const payload: Record<string, unknown> = {
+        model: aiModelInput.trim() || "gemini-2.5-flash",
+        dailyLimit: Math.max(0, Number.parseInt(aiLimitInput, 10) || 0),
+      };
+      if (aiKeyInput.trim()) payload.apiKey = aiKeyInput.trim();
+      const res = await fetch("/api/settings/ai", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "Failed to save AI settings.");
+        return;
+      }
+      setAiStatus(data);
+      setAiKeyInput("");
+      setMsg("AI reading settings saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/login");
+    router.refresh();
+  };
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,6 +287,7 @@ export function SettingsClient({
     ["audit", "Audit Log"],
     ["opening", "Opening Balances CSV"],
     ["backup", "Backup & Restore"],
+    ["ai", "AI & Security"],
     ["roadmap", "Roles & Coming Soon"],
   ];
 
@@ -407,6 +466,77 @@ export function SettingsClient({
                   Restore Backup
                 </Button>
               </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === "ai" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="font-semibold text-[var(--color-foreground)]">
+                AI Bill & Statement Reading
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="text-xs text-[var(--color-muted-foreground)]">
+                {aiStatus?.configured ? (
+                  <>Status: <Badge variant="success">Configured</Badge> ({aiStatus.keyMasked})</>
+                ) : (
+                  <>Status: <Badge variant="warning">Not configured</Badge></>
+                )}
+              </div>
+              <form onSubmit={saveAiConfig} className="space-y-3">
+                <div className="space-y-1">
+                  <Label htmlFor="ai-key">API Key (leave blank to keep current)</Label>
+                  <Input
+                    id="ai-key"
+                    type="password"
+                    autoComplete="off"
+                    value={aiKeyInput}
+                    onChange={(e) => setAiKeyInput(e.target.value)}
+                    placeholder="Enter Gemini API key"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="ai-model">Model</Label>
+                  <Input
+                    id="ai-model"
+                    value={aiModelInput}
+                    onChange={(e) => setAiModelInput(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="ai-limit">Daily document limit</Label>
+                  <Input
+                    id="ai-limit"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={aiLimitInput}
+                    onChange={(e) => setAiLimitInput(e.target.value)}
+                  />
+                </div>
+                <Button type="submit" size="sm" disabled={busy}>
+                  {busy ? "Saving..." : "Save AI Settings"}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="font-semibold text-[var(--color-foreground)]">
+                Owner Sign-In Session
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs text-[var(--color-muted-foreground)]">
+              <p>Your books are protected by the owner password set during first run.</p>
+              <Button variant="outline" size="sm" onClick={() => void handleSignOut()}>
+                <Lock className="h-3.5 w-3.5" />
+                <span>Sign Out</span>
+              </Button>
             </CardContent>
           </Card>
         </div>

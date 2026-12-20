@@ -55,6 +55,16 @@ export function getDb(): AppDb {
     const { sqlite, db } = createDatabase();
     globalThis.__appSqlite = sqlite;
     globalThis.__appDb = db;
+    // Resume any bill-reading jobs left in "processing" after an unexpected restart
+    try {
+      sqlite
+        .prepare(
+          "UPDATE jobs SET status = 'pending', locked_at = NULL, updated_at = ? WHERE status = 'processing'"
+        )
+        .run(new Date().toISOString());
+    } catch {
+      // Ignore if jobs table does not exist yet on a fresh unmigrated DB
+    }
   }
   return globalThis.__appDb;
 }

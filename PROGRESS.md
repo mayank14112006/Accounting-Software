@@ -3,8 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 4: Data safety (C8, C9, S3, S4, S5, S14, S15)** — In progress.
-- **Fix 3: Import safety (C5, S7, S8)** — Complete (verified by failing-first Vitest suite, 65/65 passing tests, typecheck, build, and live browser upload/undo/re-post check).
+- **Fix 4: Data safety (C8, C9, S3, S4, S5, S14, S15)** — Complete (verified by unit tests, 71/71 passing tests, typecheck, build, and live browser checks on both `localhost:3019` and isolated temp DB `localhost:3020`). Next: **Fix 5: Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)**.
+- **Fix 3 (`0a7967a`):** Import safety (C5, S7, S8) — Complete.
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
@@ -43,6 +43,19 @@ Project build status across phases.
   - Added `src/lib/bank/fix3-import-safety.test.ts` (6/6 failed before fixes; 6/6 pass after). Updated `bank-import.test.ts` line 205 to match Fix 3 duplicate rule.
   - Verified live on `http://localhost:3019/uploads` with `fix3-test.csv`: showed amber `Could not read 1 row(s)` panel for `BADDATE | UNREADABLE SAMPLE ROW`, non-AI suggestions (`Rule 84%` Bank Charges, `Rule 85%` Cash deposit/withdrawal), balanced summary (`Opening ₹1,000.00 + Credits ₹500.00 - Debits ₹300.00 = ₹1,200.00`), Post all 3 → Undo import → re-confirm 1 → live `Posted` voucher (`PMT/0014`) → final Undo import cleanly cancelled it.
   - Checks: `65/65` Vitest tests passed across 14 test files, `tsc --noEmit` 0 errors, `next build` clean across 61 routes.
+- **Fix 4: Data safety (C8, C9, S3, S4, S5, S14, S15):**
+  - Backup Restore (`src/lib/backup/restore.ts`, `src/app/api/backup/route.ts`): verifies SQLite 3 magic header, runs `PRAGMA integrity_check`, confirms required tables exist, creates a timestamped `.pre-restore-*.bak` safety copy before replacing live DB. Upload paths stored relative to `uploads/` (`resolveAttachmentPath` handles both relative and legacy absolute paths).
+  - Owner login (`src/lib/auth.ts`, `src/middleware.ts`, `src/app/login/page.tsx`, `src/app/api/auth/*`): `scryptSync` + `timingSafeEqual` + HMAC-SHA256 `HttpOnly` cookie (`acc_session`) stored in `settings` (`owner_auth`). Gates every page and API route (unauthenticated APIs return HTTP 401; unauthenticated pages redirect to `/login`; `RootLayout` verifies the HMAC signature server-side).
+  - Dates (`src/lib/accounting/dates.ts`): rejects impossible calendar dates (e.g. `2026-02-31`) at API & engine boundaries; uses `Asia/Kolkata` (IST) for default "today" and ageing calculations.
+  - Clear Demo Data (`src/lib/services/demo-data.ts`, `src/app/api/demo/route.ts`, `src/components/dashboard/demo-controls.tsx`): detects user-added records referencing demo parties/items/bank accounts and returns a plain-English HTTP 409 explaining what blocks clearing (or clears everything cleanly when `includeUserEntries=true` is confirmed).
+  - Background jobs (`src/lib/jobs/worker.ts`, `src/db/index.ts`): resets jobs stuck in `processing` back to `pending` automatically on server restart.
+  - AI Key in Settings (`src/app/api/settings/ai/route.ts`, `src/lib/ai/gemini.ts`, `src/components/settings/settings-client.tsx`): enter Gemini API key, model, and daily limit in Settings (masked `••••xxxx`, preferred over env).
+  - Added `src/app/not-found.tsx` to resolve Next.js 15 build invariant with `await cookies()` in `RootLayout`.
+  - Added `src/lib/services/fix4-data-safety.test.ts` (6/6 passing).
+  - Checks: `71/71` Vitest tests passed across 15 test files, `tsc --noEmit` 0 errors, `next build` clean across 67 routes (+ `Middleware 34.1 kB`).
+  - Live browser verification:
+    - On `http://localhost:3019` (existing `./data/app.db`, untouched): unauthenticated `/` and `/settings` redirected to `/login`, `/api/vouchers` returned `HTTP 401`, wrong password returned `HTTP 401 {"error":"Incorrect password."}`. (Note: `./data/app.db` already contained an `owner_auth` entry whose password did not match either test password, so it was left untouched.)
+    - On isolated migrated temp DB (`http://localhost:3020`): first-run `"Set Owner Password"` set `OwnerTest#123` (`POST /api/auth/setup` 200), Dashboard loaded with sidebar, `/settings` → `"AI & Security"` saved `AIzaTest1234` and showed `"Status: Configured (••••1234)"` (never exposing `AIzaTest`), Sign Out showed `"Sign In"`, wrong password showed `"Incorrect password."`, valid sign-in loaded Dashboard cleanly.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -53,12 +66,8 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 - Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`), placing Nov 2026 bills into `90+ days` (will also align default dates to `Asia/Kolkata` "today" in Fix 4).
 
-### Fix 4 (In Progress) — Data safety (C8, C9, S3, S4, S5, S14, S15)
-- Backup Restore does not yet validate SQLite magic/schema tables, make a timestamped safety copy first, or store relative upload paths.
-- No owner login/password protecting pages and API routes yet.
-- Impossible dates (e.g. `2026-02-31`) are not rejected at API level; default dates/ageing use UTC instead of `Asia/Kolkata`.
-- "Clear demo data" fails when user-added entries exist alongside demo rows.
-- Bill-reading jobs left in `processing` on restart are not resumed; AI key cannot be entered in Settings.
+### Security note from Fix 4 verification
+- Edge `middleware.ts` checks `acc_session` cookie presence (Edge runtime cannot read SQLite), while `RootLayout` verifies the full HMAC signature server-side. Individual `/api/*` handlers do not yet re-verify the HMAC signature if a browser presents a stale or forged non-empty cookie.
 
 ### Fix 5 (Pending) — Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)
 - Stock, credit-limit, and below-cost warnings navigate away before showing a confirmation dialog.

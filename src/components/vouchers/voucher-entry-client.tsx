@@ -132,7 +132,12 @@ export function VoucherEntryClient({
   const router = useRouter();
   const [voucherType, setVoucherType] = React.useState<VoucherType>(initialType);
   const [voucherDate, setVoucherDate] = React.useState(() =>
-    new Date().toISOString().slice(0, 10)
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date())
   );
   const [voucherNumber, setVoucherNumber] = React.useState("");
   const [partyId, setPartyId] = React.useState("");

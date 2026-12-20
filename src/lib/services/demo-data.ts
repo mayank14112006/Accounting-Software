@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
 import {
@@ -12,13 +12,14 @@ import {
   vouchers,
 } from "@/db/schema/accounting.ts";
 import { items, stockAdjustments, stockMovements } from "@/db/schema/inventory.ts";
-import { bankAccounts } from "@/db/schema/imports.ts";
+import { bankAccounts, bankRows, bankRules, uploadBatches } from "@/db/schema/imports.ts";
 import {
   getAccountByCode,
   newId,
   postJournalVoucher,
   writeAuditLog,
 } from "../accounting/engine.ts";
+import { ConflictError } from "../accounting/errors.ts";
 import { createParty } from "./parties.ts";
 import { createItem, listUnits } from "./items.ts";
 import { createItemVoucher, createReceiptOrPayment, listOpenBillsForParty } from "./vouchers.ts";
@@ -448,66 +449,191 @@ export function loadDemoData(
 }
 
 /**
- * Deletes ONLY records flagged with `isDemo = 1`, leaving real user records intact.
+ * Clears demo records (`isDemo = 1`).
+ * When user-added entries reference demo parties, items, or bank accounts:
+ * - By default throws a plain ConflictError explaining exactly what blocks clearing.
+ * - When `includeUserEntries: true`, removes all transactional & master entries cleanly
+ *   (preserving business profile, system CoA, units, financial years, settings & owner login).
  */
-export function clearDemoData(db: AppDb, businessId: string): { cleared: boolean; message: string } {
+export function clearDemoData(
+  db: AppDb,
+  businessId: string,
+  options?: { includeUserEntries?: boolean }
+): { cleared: boolean; message: string } {
+  const includeUser = Boolean(options?.includeUserEntries);
+
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
 
-    const demoVouchers = tdb
-      .select({ id: vouchers.id })
-      .from(vouchers)
-      .where(and(eq(vouchers.businessId, businessId), eq(vouchers.isDemo, 1)))
+    const demoPartyIds = new Set(
+      tdb
+        .select({ id: parties.id })
+        .from(parties)
+        .where(and(eq(parties.businessId, businessId), eq(parties.isDemo, 1)))
+        .all()
+        .map((p) => p.id)
+    );
+    const demoItemIds = new Set(
+      tdb
+        .select({ id: items.id })
+        .from(items)
+        .where(and(eq(items.businessId, businessId), eq(items.isDemo, 1)))
+        .all()
+        .map((i) => i.id)
+    );
+    const demoBankRows = tdb
+      .select({ id: bankAccounts.id, accountId: bankAccounts.accountId })
+      .from(bankAccounts)
+      .where(and(eq(bankAccounts.businessId, businessId), eq(bankAccounts.isDemo, 1)))
       .all();
+    const demoBankIds = new Set(demoBankRows.map((b) => b.id));
+    const demoAccIds = new Set(
+      tdb
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(and(eq(accounts.businessId, businessId), eq(accounts.isDemo, 1)))
+        .all()
+        .map((a) => a.id)
+    );
+    for (const b of demoBankRows) demoAccIds.add(b.accountId);
 
-    for (const v of demoVouchers) {
-      tdb.delete(billAllocations).where(eq(billAllocations.voucherId, v.id)).run();
-      tdb.delete(journalLines).where(eq(journalLines.voucherId, v.id)).run();
-      tdb.delete(stockMovements).where(eq(stockMovements.voucherId, v.id)).run();
-      tdb.delete(voucherLines).where(eq(voucherLines.voucherId, v.id)).run();
+    if (!includeUser) {
+      const userVouchers = tdb
+        .select({ id: vouchers.id, partyId: vouchers.partyId })
+        .from(vouchers)
+        .where(and(eq(vouchers.businessId, businessId), eq(vouchers.isDemo, 0)))
+        .all();
+      const userVoucherIds = userVouchers.map((v) => v.id);
+      const blockingVoucherIds = new Set<string>();
+
+      for (const v of userVouchers) {
+        if (v.partyId && demoPartyIds.has(v.partyId)) blockingVoucherIds.add(v.id);
+      }
+      if (userVoucherIds.length > 0) {
+        const uLines = tdb
+          .select({ voucherId: voucherLines.voucherId, itemId: voucherLines.itemId })
+          .from(voucherLines)
+          .where(inArray(voucherLines.voucherId, userVoucherIds))
+          .all();
+        for (const l of uLines) {
+          if (l.itemId && demoItemIds.has(l.itemId)) blockingVoucherIds.add(l.voucherId);
+        }
+        const uJl = tdb
+          .select({ voucherId: journalLines.voucherId, accountId: journalLines.accountId })
+          .from(journalLines)
+          .where(inArray(journalLines.voucherId, userVoucherIds))
+          .all();
+        for (const j of uJl) {
+          if (demoAccIds.has(j.accountId)) blockingVoucherIds.add(j.voucherId);
+        }
+      }
+
+      const blockingUploads = tdb
+        .select({ id: uploadBatches.id, bankAccountId: uploadBatches.bankAccountId })
+        .from(uploadBatches)
+        .where(and(eq(uploadBatches.businessId, businessId), eq(uploadBatches.isDemo, 0)))
+        .all()
+        .filter((u) => u.bankAccountId && demoBankIds.has(u.bankAccountId));
+
+      if (blockingVoucherIds.size > 0 || blockingUploads.length > 0) {
+        const parts: string[] = [];
+        if (blockingVoucherIds.size > 0) {
+          parts.push(`${blockingVoucherIds.size} of your own voucher(s)`);
+        }
+        if (blockingUploads.length > 0) {
+          parts.push(`${blockingUploads.length} bank statement upload(s)`);
+        }
+        throw new ConflictError(
+          `Cannot clear demo data yet because ${parts.join(" and ")} use demo parties, items, or bank accounts. Confirm clearing all entries to remove them together.`
+        );
+      }
     }
 
-    tdb
-      .delete(billReferences)
-      .where(and(eq(billReferences.businessId, businessId), eq(billReferences.isDemo, 1)))
-      .run();
-    tdb
-      .delete(stockAdjustments)
-      .where(and(eq(stockAdjustments.businessId, businessId), eq(stockAdjustments.isDemo, 1)))
-      .run();
-    tdb
-      .delete(stockMovements)
-      .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.isDemo, 1)))
-      .run();
-    tdb
-      .delete(vouchers)
-      .where(and(eq(vouchers.businessId, businessId), eq(vouchers.isDemo, 1)))
-      .run();
-    tdb
-      .delete(items)
-      .where(and(eq(items.businessId, businessId), eq(items.isDemo, 1)))
-      .run();
-    tdb
-      .delete(parties)
-      .where(and(eq(parties.businessId, businessId), eq(parties.isDemo, 1)))
-      .run();
-    tdb
-      .delete(bankAccounts)
-      .where(and(eq(bankAccounts.businessId, businessId), eq(bankAccounts.isDemo, 1)))
-      .run();
-    tdb
-      .delete(accounts)
-      .where(and(eq(accounts.businessId, businessId), eq(accounts.isDemo, 1)))
-      .run();
+    const vouchersToDelete = includeUser
+      ? tdb.select({ id: vouchers.id }).from(vouchers).where(eq(vouchers.businessId, businessId)).all()
+      : tdb
+          .select({ id: vouchers.id })
+          .from(vouchers)
+          .where(and(eq(vouchers.businessId, businessId), eq(vouchers.isDemo, 1)))
+          .all();
+    const vIds = vouchersToDelete.map((v) => v.id);
+
+    // Clear referencing bank_rows first to satisfy FK constraints cleanly
+    if (includeUser) {
+      tdb.delete(bankRows).where(eq(bankRows.businessId, businessId)).run();
+      tdb.delete(bankRules).where(eq(bankRules.businessId, businessId)).run();
+      tdb.delete(uploadBatches).where(eq(uploadBatches.businessId, businessId)).run();
+    } else if (vIds.length > 0) {
+      tdb
+        .update(bankRows)
+        .set({ postedVoucherId: null, reviewStatus: "pending" })
+        .where(inArray(bankRows.postedVoucherId, vIds))
+        .run();
+    }
+
+    for (const vId of vIds) {
+      tdb.delete(billAllocations).where(eq(billAllocations.voucherId, vId)).run();
+      tdb.delete(journalLines).where(eq(journalLines.voucherId, vId)).run();
+      tdb.delete(stockMovements).where(eq(stockMovements.voucherId, vId)).run();
+      tdb.delete(voucherLines).where(eq(voucherLines.voucherId, vId)).run();
+    }
+
+    if (includeUser) {
+      tdb.delete(billAllocations).where(eq(billAllocations.businessId, businessId)).run();
+      tdb.delete(billReferences).where(eq(billReferences.businessId, businessId)).run();
+      tdb.delete(stockAdjustments).where(eq(stockAdjustments.businessId, businessId)).run();
+      tdb.delete(stockMovements).where(eq(stockMovements.businessId, businessId)).run();
+      tdb.delete(vouchers).where(eq(vouchers.businessId, businessId)).run();
+      tdb.delete(items).where(eq(items.businessId, businessId)).run();
+      tdb.delete(parties).where(eq(parties.businessId, businessId)).run();
+      tdb.delete(bankAccounts).where(eq(bankAccounts.businessId, businessId)).run();
+      tdb.delete(accounts).where(and(eq(accounts.businessId, businessId), eq(accounts.isSystem, 0))).run();
+    } else {
+      tdb
+        .delete(billReferences)
+        .where(and(eq(billReferences.businessId, businessId), eq(billReferences.isDemo, 1)))
+        .run();
+      tdb
+        .delete(stockAdjustments)
+        .where(and(eq(stockAdjustments.businessId, businessId), eq(stockAdjustments.isDemo, 1)))
+        .run();
+      tdb
+        .delete(stockMovements)
+        .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.isDemo, 1)))
+        .run();
+      tdb
+        .delete(vouchers)
+        .where(and(eq(vouchers.businessId, businessId), eq(vouchers.isDemo, 1)))
+        .run();
+      tdb
+        .delete(items)
+        .where(and(eq(items.businessId, businessId), eq(items.isDemo, 1)))
+        .run();
+      tdb
+        .delete(parties)
+        .where(and(eq(parties.businessId, businessId), eq(parties.isDemo, 1)))
+        .run();
+      tdb
+        .delete(bankAccounts)
+        .where(and(eq(bankAccounts.businessId, businessId), eq(bankAccounts.isDemo, 1)))
+        .run();
+      tdb
+        .delete(accounts)
+        .where(and(eq(accounts.businessId, businessId), eq(accounts.isDemo, 1)))
+        .run();
+    }
 
     writeAuditLog(tdb, {
       businessId,
       entityType: "demo_data",
       entityId: "demo_seed",
       action: "delete",
-      reason: "Clear demo data",
+      reason: includeUser ? "Clear demo data and user entries" : "Clear demo data",
     });
 
-    return { cleared: true, message: "Demo data cleared." };
+    return {
+      cleared: true,
+      message: includeUser ? "Demo data and your test entries cleared." : "Demo data cleared.",
+    };
   });
 }

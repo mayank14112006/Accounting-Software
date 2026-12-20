@@ -3,9 +3,127 @@ import type { AppDb } from "@/db/index.ts";
 import { jobs, settings } from "@/db/schema/core.ts";
 import { aiUsageLogs } from "@/db/schema/imports.ts";
 import { newId } from "../accounting/engine.ts";
+import { getTodayIST } from "../accounting/dates.ts";
 import { estimateGeminiCostMicroUsd } from "../ai/schemas.ts";
 
 export const DEFAULT_DAILY_AI_LIMIT = 50;
+const AI_CONFIG_KEY = "ai_config";
+
+export interface StoredAiConfig {
+  apiKey?: string | null;
+  model?: string | null;
+}
+
+export function getRawAiConfig(db: AppDb, businessId: string): StoredAiConfig {
+  const row = db
+    .select()
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, AI_CONFIG_KEY)))
+    .get();
+  if (!row) return {};
+  try {
+    return JSON.parse(row.valueJson) as StoredAiConfig;
+  } catch {
+    return {};
+  }
+}
+
+export function saveAiSettings(
+  db: AppDb,
+  businessId: string,
+  input: { apiKey?: string | null; model?: string | null; dailyLimit?: number }
+): void {
+  const now = new Date().toISOString();
+  const prev = getRawAiConfig(db, businessId);
+  const next: StoredAiConfig = {
+    apiKey:
+      input.apiKey !== undefined
+        ? (input.apiKey?.trim() || null)
+        : (prev.apiKey ?? null),
+    model:
+      input.model !== undefined
+        ? (input.model?.trim() || "gemini-2.5-flash")
+        : (prev.model ?? "gemini-2.5-flash"),
+  };
+
+  const existing = db
+    .select({ id: settings.id })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, AI_CONFIG_KEY)))
+    .get();
+  if (existing) {
+    db.update(settings)
+      .set({ valueJson: JSON.stringify(next), updatedAt: now })
+      .where(eq(settings.id, existing.id))
+      .run();
+  } else {
+    db.insert(settings)
+      .values({
+        id: newId("set"),
+        businessId,
+        key: AI_CONFIG_KEY,
+        valueJson: JSON.stringify(next),
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  if (input.dailyLimit !== undefined) {
+    setAiDailyLimit(db, businessId, input.dailyLimit);
+  }
+}
+
+export function getAiSettingsSummary(
+  db: AppDb,
+  businessId: string
+): {
+  configured: boolean;
+  source: "settings" | "env" | "none";
+  keyMasked: string | null;
+  model: string;
+  dailyLimit: number;
+} {
+  const stored = getRawAiConfig(db, businessId);
+  const storedKey = stored.apiKey?.trim() || null;
+  const envKey = process.env.GEMINI_API_KEY?.trim() || null;
+  const activeKey = storedKey ?? envKey;
+  const source: "settings" | "env" | "none" = storedKey
+    ? "settings"
+    : envKey
+      ? "env"
+      : "none";
+  const keyMasked = activeKey
+    ? `••••${activeKey.slice(-4)}`
+    : null;
+  const model = stored.model?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  return {
+    configured: Boolean(activeKey),
+    source,
+    keyMasked,
+    model,
+    dailyLimit: getAiDailyLimit(db, businessId),
+  };
+}
+
+/**
+ * Resets any jobs left stuck in `processing` (for example after an unexpected restart)
+ * back to `pending` so they resume cleanly.
+ */
+export function requeueStaleProcessingJobs(db: AppDb): number {
+  const now = new Date().toISOString();
+  const stuck = db
+    .select({ id: jobs.id })
+    .from(jobs)
+    .where(eq(jobs.status, "processing"))
+    .all();
+  for (const j of stuck) {
+    db.update(jobs)
+      .set({ status: "pending", lockedAt: null, runAfter: now, updatedAt: now })
+      .where(eq(jobs.id, j.id))
+      .run();
+  }
+  return stuck.length;
+}
 
 export function getAiDailyLimit(db: AppDb, businessId: string): number {
   const row = db
@@ -49,7 +167,7 @@ export function setAiDailyLimit(db: AppDb, businessId: string, limit: number): n
   return clean;
 }
 
-export function getAiUsageSummary(db: AppDb, businessId: string, date = new Date().toISOString().slice(0, 10)) {
+export function getAiUsageSummary(db: AppDb, businessId: string, date = getTodayIST()) {
   const limit = getAiDailyLimit(db, businessId);
   const todayRows = db
     .select()
@@ -93,7 +211,7 @@ export function logAiUsage(
     .values({
       id: newId("aiu"),
       businessId: entry.businessId,
-      usageDate: now.slice(0, 10),
+      usageDate: getTodayIST(new Date(now)),
       model: entry.model,
       documentCount: entry.documentCount ?? 1,
       inputTokens: entry.inputTokens,
@@ -149,8 +267,12 @@ export type JobHandler = (
 export async function processPendingJobs(
   db: AppDb,
   handlers: Record<string, JobHandler>,
-  maxJobs = 5
+  maxJobs = 5,
+  options?: { resumeStaleProcessing?: boolean }
 ): Promise<{ processed: number; failed: number }> {
+  if (options?.resumeStaleProcessing) {
+    requeueStaleProcessingJobs(db);
+  }
   let processed = 0;
   let failed = 0;
 

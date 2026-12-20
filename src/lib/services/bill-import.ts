@@ -32,7 +32,7 @@ import {
   parseBankDate,
 } from "../bank/parser.ts";
 import { matchBankRow } from "../bank/matcher.ts";
-import { resolveUploadsDir } from "./bank-import.ts";
+import { resolveAttachmentPath, resolveUploadsDir } from "./bank-import.ts";
 import {
   classifyUnmatchedBankRowsWithGemini,
   extractBankPdfWithGemini,
@@ -97,7 +97,7 @@ export function enqueueBillUploads(
         mimeType: file.mimeType || "application/octet-stream",
         sizeBytes: file.buffer.length,
         sha256Hash,
-        storagePath,
+        storagePath: storedFileName,
         category: "bill",
         isDemo: 0,
         uploadedBy: input.actorName ?? "Owner",
@@ -175,7 +175,8 @@ export async function processBillExtraction(
   if (!batch) throw new NotFoundError("Upload batch not found");
 
   const att = db.select().from(attachments).where(eq(attachments.id, batch.attachmentId)).get();
-  if (!att || !fs.existsSync(att.storagePath)) {
+  const attPath = att ? resolveAttachmentPath(att.storagePath) : "";
+  if (!att || !fs.existsSync(attPath)) {
     throw new NotFoundError("Uploaded bill file not found on disk");
   }
 
@@ -198,7 +199,7 @@ export async function processBillExtraction(
     .where(eq(uploadBatches.id, batch.id))
     .run();
 
-  const buffer = fs.readFileSync(att.storagePath);
+  const buffer = fs.readFileSync(attPath);
   let extractedText: string | null = null;
 
   if (att.mimeType === "application/pdf" || att.originalName.toLowerCase().endsWith(".pdf")) {
@@ -221,13 +222,15 @@ export async function processBillExtraction(
     }
   }
 
-  const { model } = getGeminiConfig();
+  const { apiKey, model } = getGeminiConfig(db, params.businessId);
   try {
     const { data, meta } = await extractBillWithGemini({
       mimeType: att.mimeType || "image/jpeg",
       buffer,
       extractedText,
       fetchImpl: params.fetchImpl,
+      apiKeyOverride: apiKey,
+      modelOverride: model,
     });
 
     logAiUsage(db, {
@@ -370,7 +373,8 @@ export async function processBankPdfUpload(
   if (!batchId) {
     const sha256Hash = crypto.createHash("sha256").update(params.buffer).digest("hex");
     const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const storagePath = path.join(resolveUploadsDir(), `${Date.now()}_${sha256Hash.slice(0, 8)}_${safeName}`);
+    const storedFileName = `${Date.now()}_${sha256Hash.slice(0, 8)}_${safeName}`;
+    const storagePath = path.join(resolveUploadsDir(), storedFileName);
     fs.writeFileSync(storagePath, params.buffer);
     const now = new Date().toISOString();
     const attId = newId("att");
@@ -384,7 +388,7 @@ export async function processBankPdfUpload(
         mimeType: "application/pdf",
         sizeBytes: params.buffer.length,
         sha256Hash,
-        storagePath,
+        storagePath: storedFileName,
         category: "bank_statement",
         isDemo: 0,
         uploadedBy: "Owner",
@@ -441,10 +445,13 @@ export async function processBankPdfUpload(
   }
 
   try {
+    const aiCfg = getGeminiConfig(db, params.businessId);
     const { data, meta } = await extractBankPdfWithGemini({
       buffer: params.buffer,
       extractedText: pdfRes.isScanned ? null : pdfRes.text,
       fetchImpl: params.fetchImpl,
+      apiKeyOverride: aiCfg.apiKey,
+      modelOverride: aiCfg.model,
     });
     logAiUsage(db, {
       businessId: params.businessId,
@@ -626,10 +633,13 @@ export async function suggestUnmatchedBankRowsWithAi(
     .where(and(eq(accounts.businessId, businessId), eq(accounts.isActive, 1)))
     .all();
 
+  const aiCfg = getGeminiConfig(db, businessId);
   const { data, meta } = await classifyUnmatchedBankRowsWithGemini({
     rows: suspenseRows,
     accountNames: allAccs.map((a) => a.name),
     fetchImpl,
+    apiKeyOverride: aiCfg.apiKey,
+    modelOverride: aiCfg.model,
   });
 
   logAiUsage(db, {

@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { and, eq } from "drizzle-orm";
+import type { AppDb } from "@/db/index.ts";
+import { settings } from "@/db/schema/core.ts";
 import {
   bankAiSuggestionSchema,
   extractedBankPdfSchema,
@@ -30,10 +33,31 @@ export class GeminiValidationError extends Error {
   }
 }
 
-export function getGeminiConfig(): { apiKey: string | null; model: string } {
+export function getGeminiConfig(
+  db?: AppDb,
+  businessId?: string
+): { apiKey: string | null; model: string } {
+  let storedKey: string | null = null;
+  let storedModel: string | null = null;
+  if (db && businessId) {
+    try {
+      const row = db
+        .select({ valueJson: settings.valueJson })
+        .from(settings)
+        .where(and(eq(settings.businessId, businessId), eq(settings.key, "ai_config")))
+        .get();
+      if (row) {
+        const parsed = JSON.parse(row.valueJson) as { apiKey?: string | null; model?: string | null };
+        storedKey = parsed.apiKey?.trim() || null;
+        storedModel = parsed.model?.trim() || null;
+      }
+    } catch {
+      // ignore if settings table unavailable
+    }
+  }
   return {
-    apiKey: process.env.GEMINI_API_KEY?.trim() || null,
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+    apiKey: storedKey ?? (process.env.GEMINI_API_KEY?.trim() || null),
+    model: storedModel ?? (process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash"),
   };
 }
 
@@ -65,11 +89,15 @@ export async function callGeminiStructured<T>(params: {
   inlineData?: { mimeType: string; base64: string };
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  apiKeyOverride?: string | null;
+  modelOverride?: string | null;
 }): Promise<{ data: T; meta: GeminiCallMeta }> {
-  const { apiKey, model } = getGeminiConfig();
+  const defaults = getGeminiConfig();
+  const apiKey = params.apiKeyOverride?.trim() || defaults.apiKey;
+  const model = params.modelOverride?.trim() || defaults.model;
   if (!apiKey) {
     throw new GeminiUnavailableError(
-      "GEMINI_API_KEY is not configured in .env.local."
+      "AI document reading key is not set. Add it under Settings before reading bills."
     );
   }
 
@@ -170,6 +198,8 @@ export async function extractBillWithGemini(params: {
   buffer: Buffer;
   extractedText?: string | null;
   fetchImpl?: typeof fetch;
+  apiKeyOverride?: string | null;
+  modelOverride?: string | null;
 }): Promise<{ data: ExtractedBill; meta: GeminiCallMeta }> {
   const safeText = params.extractedText ? maskSensitiveNumbers(params.extractedText) : null;
   const prompt = `You are extracting structured Indian GST invoice fields. Return ONLY JSON. Do NOT guess missing totals. Never perform accounting decisions.
@@ -196,6 +226,8 @@ ${safeText ? `\nExtracted text (account numbers masked):\n${safeText.slice(0, 12
           base64: params.buffer.toString("base64"),
         },
     fetchImpl: params.fetchImpl,
+    apiKeyOverride: params.apiKeyOverride,
+    modelOverride: params.modelOverride,
   });
 }
 
@@ -203,6 +235,8 @@ export async function extractBankPdfWithGemini(params: {
   buffer: Buffer;
   extractedText?: string | null;
   fetchImpl?: typeof fetch;
+  apiKeyOverride?: string | null;
+  modelOverride?: string | null;
 }): Promise<{ data: ExtractedBankPdf; meta: GeminiCallMeta }> {
   const safeText = params.extractedText ? maskSensitiveNumbers(params.extractedText) : null;
   const prompt = `Extract bank statement transactions into structured JSON. Mask any account numbers. Return ONLY JSON:
@@ -223,6 +257,8 @@ ${safeText ? `\nStatement text:\n${safeText.slice(0, 20000)}` : ""}`;
           base64: params.buffer.toString("base64"),
         },
     fetchImpl: params.fetchImpl,
+    apiKeyOverride: params.apiKeyOverride,
+    modelOverride: params.modelOverride,
   });
 }
 
@@ -230,6 +266,8 @@ export async function classifyUnmatchedBankRowsWithGemini(params: {
   rows: ReadonlyArray<{ id: string; narration: string; debitPaise: number; creditPaise: number }>;
   accountNames: readonly string[];
   fetchImpl?: typeof fetch;
+  apiKeyOverride?: string | null;
+  modelOverride?: string | null;
 }): Promise<{ data: BankAiSuggestion; meta: GeminiCallMeta }> {
   const compactRows = params.rows.slice(0, 40).map((r) => ({
     rowId: r.id,
@@ -248,5 +286,7 @@ Rows: ${JSON.stringify(compactRows)}`;
     prompt,
     schema: bankAiSuggestionSchema,
     fetchImpl: params.fetchImpl,
+    apiKeyOverride: params.apiKeyOverride,
+    modelOverride: params.modelOverride,
   });
 }

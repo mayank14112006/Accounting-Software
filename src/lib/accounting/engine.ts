@@ -22,6 +22,7 @@ import {
   seedChartOfAccounts,
 } from "@/db/seed/chart-of-accounts.ts";
 import { assertSafeInt, splitDrCr, toSignedDrMinusCr } from "./money.ts";
+import { assertValidIsoDate } from "./dates.ts";
 import {
   recalculateStockTimeline,
   type StockMovementType,
@@ -507,6 +508,7 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
       if (existingByKey) return existingByKey;
     }
 
+    assertValidIsoDate(input.voucherDate, "Voucher date");
     assertPeriodOpen(tdb, input.businessId, input.voucherDate);
     const fy = resolveFinancialYearForDate(tdb, input.businessId, input.voucherDate);
 

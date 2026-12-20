@@ -13,6 +13,7 @@ import {
 } from "@/db/schema/accounting.ts";
 import { getAccountsByGroupCodes, getTrialBalance } from "../accounting/engine.ts";
 import { formatDateDDMMYYYY, formatINR, toSignedDrMinusCr } from "../accounting/money.ts";
+import { getTodayIST } from "../accounting/dates.ts";
 import { listItems } from "./items.ts";
 import { getAgingBucket } from "./vouchers.ts";
 
@@ -219,7 +220,7 @@ export function getOutstandingAging(
   db: AppDb,
   businessId: string,
   direction: "receivable" | "payable",
-  asOfDate = new Date().toISOString().slice(0, 10)
+  asOfDate = getTodayIST()
 ) {
   const refs = db
     .select({
