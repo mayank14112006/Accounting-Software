@@ -1,12 +1,15 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
+import { financialYears } from "@/db/schema/core.ts";
 import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inventory.ts";
+import { getIndianFinancialYearDates } from "@/db/seed/chart-of-accounts.ts";
 import {
   assertPeriodOpen,
   getAccountByCode,
   newId,
   postJournalVoucher,
   recalculateAndPersistItemStock,
+  syncStockJournalLinesForItem,
   writeAuditLog,
 } from "../accounting/engine.ts";
 import { qtyTimesRateToPaise } from "../accounting/money.ts";
@@ -46,6 +49,25 @@ export interface ItemWithUnit {
   updatedAt: string;
 }
 
+function getExactStockValuesByItem(db: AppDb, businessId: string): Map<string, number> {
+  const movs = db
+    .select({
+      itemId: stockMovements.itemId,
+      qtyMilli: stockMovements.qtyMilli,
+      valuePaise: stockMovements.valuePaise,
+    })
+    .from(stockMovements)
+    .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.isReversed, 0)))
+    .all();
+
+  const totals = new Map<string, number>();
+  for (const m of movs) {
+    const signed = m.qtyMilli >= 0 ? m.valuePaise : -m.valuePaise;
+    totals.set(m.itemId, (totals.get(m.itemId) ?? 0) + signed);
+  }
+  return totals;
+}
+
 export function listUnits(db: AppDb, businessId: string) {
   return db
     .select()
@@ -72,6 +94,7 @@ export function listItems(
     .orderBy(asc(items.name))
     .all();
 
+  const stockValues = getExactStockValuesByItem(db, businessId);
   const query = filters?.search?.trim().toLowerCase() ?? "";
 
   return rows
@@ -91,9 +114,7 @@ export function listItems(
     })
     .map(({ item, unitCode, unitName }) => {
       const stockValuePaise =
-        item.itemType === "goods" && item.currentQtyMilli > 0
-          ? qtyTimesRateToPaise(item.currentQtyMilli, item.avgCostTenK)
-          : 0;
+        item.itemType === "goods" ? (stockValues.get(item.id) ?? 0) : 0;
       const isLowStock =
         item.itemType === "goods" &&
         item.lowStockMilli > 0 &&
@@ -149,10 +170,26 @@ export function getItemById(db: AppDb, businessId: string, itemId: string): Item
     throw new NotFoundError("Item not found");
   }
   const { item, unitCode, unitName } = row;
-  const stockValuePaise =
-    item.itemType === "goods" && item.currentQtyMilli > 0
-      ? qtyTimesRateToPaise(item.currentQtyMilli, item.avgCostTenK)
-      : 0;
+  let stockValuePaise = 0;
+  if (item.itemType === "goods") {
+    const movs = db
+      .select({
+        qtyMilli: stockMovements.qtyMilli,
+        valuePaise: stockMovements.valuePaise,
+      })
+      .from(stockMovements)
+      .where(
+        and(
+          eq(stockMovements.businessId, businessId),
+          eq(stockMovements.itemId, itemId),
+          eq(stockMovements.isReversed, 0)
+        )
+      )
+      .all();
+    for (const m of movs) {
+      stockValuePaise += m.qtyMilli >= 0 ? m.valuePaise : -m.valuePaise;
+    }
+  }
 
   return {
     id: item.id,
@@ -248,15 +285,45 @@ export function createItem(
       })
       .run();
 
-    // Seed opening stock movement when opening qty > 0
+    // Seed opening stock movement (and balanced journal entry) when opening qty > 0
     if (isGoods && openingQtyMilli > 0) {
-      const openingDate = input.openingDate ?? "2026-04-01";
+      let openingDate = input.openingDate ?? null;
+      if (!openingDate) {
+        const currentFy = tdb
+          .select({ startDate: financialYears.startDate })
+          .from(financialYears)
+          .where(and(eq(financialYears.businessId, businessId), eq(financialYears.isCurrent, 1)))
+          .get();
+        openingDate = currentFy?.startDate ?? getIndianFinancialYearDates(new Date()).startDate;
+      }
+
+      let openingVoucherId: string | null = null;
+      if (openingValuePaise > 0) {
+        const stockAcc = getAccountByCode(tdb, businessId, "STOCK");
+        const openingEqAcc = getAccountByCode(tdb, businessId, "OPENING_BALANCE_EQUITY");
+        const openingVoucher = postJournalVoucher(tdb, {
+          businessId,
+          voucherType: "journal",
+          voucherDate: openingDate,
+          sourceType: "opening",
+          narration: `Opening stock: ${input.name}`,
+          actorName: options?.actorName ?? "Owner",
+          isDemo: options?.isDemo,
+          lines: [
+            { accountId: stockAcc.id, debitPaise: openingValuePaise, creditPaise: 0 },
+            { accountId: openingEqAcc.id, debitPaise: 0, creditPaise: openingValuePaise },
+          ],
+        });
+        openingVoucherId = openingVoucher.id;
+      }
+
       tdb
         .insert(stockMovements)
         .values({
           id: newId("smv"),
           businessId,
           itemId,
+          voucherId: openingVoucherId,
           movementType: "opening",
           movementDate: openingDate,
           movementSeq: 0,
@@ -487,6 +554,7 @@ export function recordStockAdjustment(
       .run();
 
     const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId);
+    syncStockJournalLinesForItem(tdb, businessId, itemId);
 
     writeAuditLog(tdb, {
       businessId,

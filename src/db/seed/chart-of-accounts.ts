@@ -83,6 +83,7 @@ export const DEFAULT_SYSTEM_ACCOUNTS: readonly AccountSeed[] = [
   // Equity
   { code: "OWNERS_CAPITAL", name: "Owner's Capital", groupCode: "CAPITAL", openingBalanceSide: "cr" },
   { code: "DRAWINGS", name: "Drawings", groupCode: "CAPITAL", openingBalanceSide: "dr" },
+  { code: "OPENING_BALANCE_EQUITY", name: "Opening Balance Equity", groupCode: "CAPITAL", openingBalanceSide: "cr" },
 
   // Loans
   { code: "SECURED_LOAN", name: "Secured Loans", groupCode: "LOANS_LIAB", openingBalanceSide: "cr" },

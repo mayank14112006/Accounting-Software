@@ -86,15 +86,21 @@ Primary groups and standard ledgers seeded automatically:
 - **Supported treatments**: HSN/SAC, per-item GST rate, Cess, Reverse Charge (RCM), Composition (Bill of Supply, no tax collected), Exempt, Nil-rated, Non-GST.
 - **GSTIN validation**: 15-character Indian format check AND official mod-36 checksum verification.
 
-## 8. Inventory & Weighted Average Cost
+## 8. Inventory & Weighted Average Cost (Perpetual Inventory)
 
-- Purchases (and opening stock) **add** quantity and value to stock.
-- Sales **reduce** quantity at the current weighted-average cost and post **COGS** (`Dr COGS`, `Cr Stock-in-Hand`).
+- **Perpetual inventory** is used everywhere:
+  - **Purchase of goods**: debits **Stock-in-Hand** (`taxableValuePaise`), never the Purchases expense ledger. Service and non-goods expense lines debit their own ledger (or Purchases fallback).
+  - **Purchase return (Debit Note)**: credits **Stock-in-Hand** at the value leaving stock for goods lines.
+  - **Sale / Bill of Supply**: posts `Dr Cost of Goods Sold` / `Cr Stock-in-Hand` at the item's weighted-average cost.
+  - **Sales return (Credit Note)**: goods re-enter stock at the original sale's cost (when referencing an invoice) or the current weighted-average cost — **never** at the selling price (`Dr Stock-in-Hand` / `Cr COGS`).
+  - **Opening stock on an item**: dated at the current Financial Year start (when not explicitly given) and posts a balanced opening voucher (`Dr Stock-in-Hand` / `Cr Opening Balance Equity`).
+  - **Stock Summary valuation**: computed from the exact net value of active (`is_reversed = 0`) stock movements so Stock Summary always equals the Stock-in-Hand ledger balance to the exact paisa (Invariant 2).
+- **Gross Profit**: under perpetual inventory, `Gross Profit = Sales - Sales Returns - COGS` (Invariant 4).
 - Formula for new weighted average cost after an inward movement:
   `new_avg_cost_ten_k = round((prev_value_paise + inward_value_paise) * 100000 / (prev_qty_milli + inward_qty_milli))`
-  (Wait: verify unit scaling! `value_paise` is ₹×100; `qty_milli` is unit×1000; rate `ten_k` is ₹×10000. So `(value_paise / 100) / (qty_milli / 1000) * 10000 = value_paise * 100000 / qty_milli`. Exact scaling verified!)
-- **Back-dated entries**: inserting, altering, or cancelling a stock movement dated earlier than existing movements triggers deterministic recalculation of all subsequent movements for that item (in order of `movement_date, movement_seq, id`) and updates the corresponding COGS journal lines.
-- **Negative stock**: configurable warning (non-blocking by default). When quantity dips to/below zero, average cost is held at last known non-negative average cost until positive inward stock resumes.
+  (Scaling: `(value_paise / 100) / (qty_milli / 1000) * 10000 = value_paise * 100000 / qty_milli`.)
+- **Back-dated entries and cancellations**: inserting, altering, or cancelling a stock movement (including cancelling a back-dated purchase) triggers deterministic recalculation of all subsequent movements for that item (in order of `movement_date, movement_seq, id`) and re-syncs the corresponding COGS, sales-return, and stock-adjustment journal lines for all live vouchers.
+- **Negative stock**: configurable warning (non-blocking by default). `runningValuePaise` strictly conserves `SUM(inward) - SUM(outward)` without clamping to zero; average cost is held at last known non-negative average cost while quantity is negative.
 
 ## 9. Period Locking
 

@@ -22,6 +22,7 @@ import {
   postJournalVoucher,
   recalculateAndPersistItemStock,
   resolveFinancialYearForDate,
+  syncStockJournalLinesForItem,
   writeAuditLog,
   type JournalLineInput,
   type VoucherType,
@@ -34,6 +35,7 @@ import {
 } from "../accounting/gst.ts";
 import {
   qtyTimesRateToPaise,
+  roundHalfUpDiv,
   splitDrCr,
   toSignedDrMinusCr,
 } from "../accounting/money.ts";
@@ -119,83 +121,6 @@ export function diffDaysIso(fromIso: string, toIso: string): number {
   const a = new Date(`${fromIso}T00:00:00Z`).getTime();
   const b = new Date(`${toIso}T00:00:00Z`).getTime();
   return Math.floor((b - a) / (24 * 60 * 60 * 1000));
-}
-
-/**
- * Syncs COGS journal lines for sales vouchers whenever a back-dated inward/outward
- * stock movement changes the weighted-average COGS of an item.
- */
-function syncCogsJournalLinesForAffectedSales(
-  db: AppDb,
-  businessId: string,
-  itemId: string
-): void {
-  const cogsAcc = getAccountByCode(db, businessId, "COGS");
-  const stockAcc = getAccountByCode(db, businessId, "STOCK");
-
-  // All non-reversed sale movements for this item
-  const saleMovements = db
-    .select()
-    .from(stockMovements)
-    .where(
-      and(
-        eq(stockMovements.businessId, businessId),
-        eq(stockMovements.itemId, itemId),
-        eq(stockMovements.movementType, "sale"),
-        eq(stockMovements.isReversed, 0)
-      )
-    )
-    .all();
-
-  // Group updated COGS by voucherId
-  const voucherIds = [...new Set(saleMovements.map((m) => m.voucherId).filter((v): v is string => Boolean(v)))];
-
-  for (const vId of voucherIds) {
-    const vMovs = db
-      .select()
-      .from(stockMovements)
-      .where(
-        and(
-          eq(stockMovements.voucherId, vId),
-          eq(stockMovements.movementType, "sale"),
-          eq(stockMovements.isReversed, 0)
-        )
-      )
-      .all();
-
-    const newTotalCogs = vMovs.reduce((sum, m) => sum + m.cogsPaise, 0);
-
-    // Update each voucher_line's stored cogsPaise
-    for (const m of vMovs) {
-      if (m.voucherLineId) {
-        db.update(voucherLines)
-          .set({ cogsPaise: m.cogsPaise })
-          .where(eq(voucherLines.id, m.voucherLineId))
-          .run();
-      }
-    }
-
-    // Update the paired COGS/Stock journal lines for this voucher if they exist
-    const existingJl = db
-      .select()
-      .from(journalLines)
-      .where(and(eq(journalLines.voucherId, vId), eq(journalLines.isReversal, 0)))
-      .all();
-
-    const cogsDrLine = existingJl.find((l) => l.accountId === cogsAcc.id && l.debitPaise > 0);
-    const stockCrLine = existingJl.find((l) => l.accountId === stockAcc.id && l.creditPaise > 0);
-
-    if (cogsDrLine && stockCrLine && cogsDrLine.debitPaise !== newTotalCogs) {
-      db.update(journalLines)
-        .set({ debitPaise: newTotalCogs })
-        .where(eq(journalLines.id, cogsDrLine.id))
-        .run();
-      db.update(journalLines)
-        .set({ creditPaise: newTotalCogs })
-        .where(eq(journalLines.id, stockCrLine.id))
-        .run();
-    }
-  }
 }
 
 /**
@@ -533,6 +458,47 @@ export function createItemVoucher(
           .all();
         const nextSeq = existingSameDate.reduce((max, r) => Math.max(max, r.seq), 0) + 1;
 
+        // For sales returns (credit_note), NEVER use selling price.
+        // If referencing an original sale invoice, return at that sale's unit cost;
+        // otherwise pass 0 so recalculateStockTimeline uses current weighted-average cost.
+        let movementUnitRateTenK = 0;
+        let movementValuePaise = gst.taxableValuePaise;
+        if (movType === "purchase" || movType === "purchase_return") {
+          movementUnitRateTenK = line.rateTenK;
+          movementValuePaise = gst.taxableValuePaise;
+        } else if (movType === "sales_return") {
+          movementValuePaise = 0;
+          if (input.referenceVoucherId) {
+            const origSaleMov = tdb
+              .select({
+                qtyMilli: stockMovements.qtyMilli,
+                unitRateTenK: stockMovements.unitRateTenK,
+                cogsPaise: stockMovements.cogsPaise,
+              })
+              .from(stockMovements)
+              .where(
+                and(
+                  eq(stockMovements.businessId, input.businessId),
+                  eq(stockMovements.voucherId, input.referenceVoucherId),
+                  eq(stockMovements.itemId, itemRow.id),
+                  eq(stockMovements.movementType, "sale"),
+                  eq(stockMovements.isReversed, 0)
+                )
+              )
+              .get();
+            if (origSaleMov) {
+              if (origSaleMov.unitRateTenK > 0) {
+                movementUnitRateTenK = origSaleMov.unitRateTenK;
+              } else if (Math.abs(origSaleMov.qtyMilli) > 0 && origSaleMov.cogsPaise > 0) {
+                movementUnitRateTenK = roundHalfUpDiv(
+                  BigInt(origSaleMov.cogsPaise) * 100000n,
+                  BigInt(Math.abs(origSaleMov.qtyMilli))
+                );
+              }
+            }
+          }
+        }
+
         tdb
           .insert(stockMovements)
           .values({
@@ -545,12 +511,8 @@ export function createItemVoucher(
             movementDate: input.voucherDate,
             movementSeq: nextSeq,
             qtyMilli: isOutward ? -line.qtyMilli : line.qtyMilli,
-            unitRateTenK: isOutward
-              ? movType === "purchase_return"
-                ? line.rateTenK
-                : 0
-              : line.rateTenK,
-            valuePaise: gst.taxableValuePaise,
+            unitRateTenK: movementUnitRateTenK,
+            valuePaise: movementValuePaise,
             runningQtyMilli: 0,
             runningValuePaise: 0,
             runningAvgCostTenK: 0,
@@ -651,12 +613,32 @@ export function createItemVoucher(
         jl.push({ accountId: stockAcc.id, debitPaise: 0, creditPaise: totalCogsPaise });
       }
     } else if (input.voucherType === "purchase") {
+      // Perpetual inventory: goods lines debit Stock-in-Hand; services/expenses debit their own ledger
       const purchAcc = getAccountByCode(
         tdb,
         input.businessId,
         isTaxExemptDoc ? "PURCHASE_EXEMPT" : "PURCHASE_TAXABLE"
       );
-      jl.push({ accountId: purchAcc.id, debitPaise: totals.taxableTotalPaise, creditPaise: 0 });
+      let goodsTaxablePaise = 0;
+      const nonGoodsByAccount = new Map<string, number>();
+      for (const c of computedLines) {
+        if (c.gst.taxableValuePaise <= 0) continue;
+        if (c.itemRow?.itemType === "goods") {
+          goodsTaxablePaise += c.gst.taxableValuePaise;
+        } else {
+          const targetAccId = c.line.accountId ?? purchAcc.id;
+          nonGoodsByAccount.set(
+            targetAccId,
+            (nonGoodsByAccount.get(targetAccId) ?? 0) + c.gst.taxableValuePaise
+          );
+        }
+      }
+      if (goodsTaxablePaise > 0) {
+        jl.push({ accountId: stockAcc.id, debitPaise: goodsTaxablePaise, creditPaise: 0 });
+      }
+      for (const [accountId, amountPaise] of nonGoodsByAccount) {
+        jl.push({ accountId, debitPaise: amountPaise, creditPaise: 0 });
+      }
       if (totals.cgstTotalPaise > 0) {
         jl.push({
           accountId: getAccountByCode(tdb, input.businessId, "GST_IN_CGST").id,
@@ -775,18 +757,34 @@ export function createItemVoucher(
         jl.push({ accountId: cogsAcc.id, debitPaise: 0, creditPaise: totalReturnStockValuePaise });
       }
     } else if (input.voucherType === "debit_note") {
-      // Purchase return: Dr Party, Cr Purchase Returns + Input GST
+      // Purchase return: Dr Party, Cr Stock-in-Hand (goods) / Purchase Returns (services) + Input GST
+      const purchReturnAcc = getAccountByCode(tdb, input.businessId, "PURCHASE_RETURN");
       jl.push({
         accountId: party.accountId,
         partyId: party.id,
         debitPaise: totals.grandTotalPaise,
         creditPaise: 0,
       });
-      jl.push({
-        accountId: getAccountByCode(tdb, input.businessId, "PURCHASE_RETURN").id,
-        debitPaise: 0,
-        creditPaise: totals.taxableTotalPaise,
-      });
+      let goodsReturnPaise = 0;
+      const nonGoodsByAccount = new Map<string, number>();
+      for (const c of computedLines) {
+        if (c.gst.taxableValuePaise <= 0) continue;
+        if (c.itemRow?.itemType === "goods") {
+          goodsReturnPaise += c.gst.taxableValuePaise;
+        } else {
+          const targetAccId = c.line.accountId ?? purchReturnAcc.id;
+          nonGoodsByAccount.set(
+            targetAccId,
+            (nonGoodsByAccount.get(targetAccId) ?? 0) + c.gst.taxableValuePaise
+          );
+        }
+      }
+      if (goodsReturnPaise > 0) {
+        jl.push({ accountId: stockAcc.id, debitPaise: 0, creditPaise: goodsReturnPaise });
+      }
+      for (const [accountId, amountPaise] of nonGoodsByAccount) {
+        jl.push({ accountId, debitPaise: 0, creditPaise: amountPaise });
+      }
       if (totals.cgstTotalPaise > 0) {
         jl.push({
           accountId: getAccountByCode(tdb, input.businessId, "GST_IN_CGST").id,
@@ -854,9 +852,9 @@ export function createItemVoucher(
         .run();
     }
 
-    // Sync COGS journal lines for any OTHER sales affected by a back-dated purchase/return
+    // Sync COGS / Stock-in-Hand journal lines for any OTHER vouchers affected by a back-dated purchase/return
     for (const itemId of affectedItemIds) {
-      syncCogsJournalLinesForAffectedSales(tdb, input.businessId, itemId);
+      syncStockJournalLinesForItem(tdb, input.businessId, itemId);
     }
 
     // Create Tally-style Bill Reference (new_ref) for Sales / BOS / Purchase

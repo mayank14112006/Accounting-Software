@@ -15,6 +15,7 @@ import {
   voucherSeries,
 } from "@/db/schema/accounting.ts";
 import { items, stockMovements } from "@/db/schema/inventory.ts";
+import { voucherLines } from "@/db/schema/accounting.ts";
 import {
   DEFAULT_BUSINESS_ID,
   getIndianFinancialYearDates,
@@ -173,17 +174,54 @@ export function resolveFinancialYearForDate(
 
 /**
  * Fetch a system account by its Tally seed code (e.g. "CASH", "STOCK", "ROUND_OFF").
+ * Lazily creates `OPENING_BALANCE_EQUITY` for pre-Fix-1 databases so existing DBs upgrade seamlessly.
  */
 export function getAccountByCode(
   db: AppDb,
   businessId: string,
   code: string
 ) {
-  const acc = db
+  let acc = db
     .select()
     .from(accounts)
     .where(and(eq(accounts.businessId, businessId), eq(accounts.code, code)))
     .get();
+
+  if (!acc && code === "OPENING_BALANCE_EQUITY") {
+    const capGrp = db
+      .select()
+      .from(accountGroups)
+      .where(and(eq(accountGroups.businessId, businessId), eq(accountGroups.code, "CAPITAL")))
+      .get();
+    if (capGrp) {
+      const now = new Date().toISOString();
+      db.insert(accounts)
+        .values({
+          id: `acc_${businessId}_OPENING_BALANCE_EQUITY`,
+          businessId,
+          groupId: capGrp.id,
+          code: "OPENING_BALANCE_EQUITY",
+          name: "Opening Balance Equity",
+          isSystem: 1,
+          isPartyLedger: 0,
+          isBankAccount: 0,
+          openingBalancePaise: 0,
+          openingBalanceSide: "cr",
+          isActive: 1,
+          isDemo: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+      acc = db
+        .select()
+        .from(accounts)
+        .where(and(eq(accounts.businessId, businessId), eq(accounts.code, code)))
+        .get();
+    }
+  }
+
   if (!acc) {
     throw new NotFoundError(`System account not found for code: ${code}`);
   }
@@ -646,6 +684,7 @@ export function cancelVoucher(
       const itemIds = new Set(affectedMovements.map((m) => m.itemId));
       for (const itemId of itemIds) {
         recalculateAndPersistItemStock(tdb, input.businessId, itemId);
+        syncStockJournalLinesForItem(tdb, input.businessId, itemId);
       }
     }
 
@@ -679,6 +718,10 @@ export function cancelVoucher(
 /**
  * Replays an item's entire stock movement history in deterministic order,
  * persists updated running snapshots and item current qty / avg cost.
+ *
+ * For `sales_return` movements whose voucher does NOT reference a specific sale
+ * invoice, `unitRateTenK` is passed as `0` so the return always re-enters at the
+ * current recalculated weighted-average cost (never selling price).
  */
 export function recalculateAndPersistItemStock(
   db: AppDb,
@@ -701,17 +744,34 @@ export function recalculateAndPersistItemStock(
     )
     .all();
 
+  const refVoucherById = new Map<string, string | null>();
+  for (const r of rows) {
+    if (r.movementType === "sales_return" && r.voucherId && !refVoucherById.has(r.voucherId)) {
+      const v = db
+        .select({ ref: vouchers.referenceVoucherId })
+        .from(vouchers)
+        .where(eq(vouchers.id, r.voucherId))
+        .get();
+      refVoucherById.set(r.voucherId, v?.ref ?? null);
+    }
+  }
+
   const recalc = recalculateStockTimeline(
-    rows.map((r) => ({
-      id: r.id,
-      movementType: r.movementType as StockMovementType,
-      movementDate: r.movementDate,
-      movementSeq: r.movementSeq,
-      qtyMilli: r.qtyMilli,
-      unitRateTenK: r.unitRateTenK,
-      valuePaise: r.valuePaise,
-      isReversed: r.isReversed === 1,
-    }))
+    rows.map((r) => {
+      const isSalesReturn = r.movementType === "sales_return";
+      const hasRefCost = isSalesReturn && Boolean(r.voucherId && refVoucherById.get(r.voucherId));
+      return {
+        id: r.id,
+        movementType: r.movementType as StockMovementType,
+        movementDate: r.movementDate,
+        movementSeq: r.movementSeq,
+        qtyMilli: r.qtyMilli,
+        unitRateTenK: isSalesReturn && !hasRefCost ? 0 : r.unitRateTenK,
+        valuePaise: r.valuePaise,
+        hasRefCost,
+        isReversed: r.isReversed === 1,
+      };
+    })
   );
 
   for (const snap of recalc.timeline) {
@@ -743,6 +803,201 @@ export function recalculateAndPersistItemStock(
     finalAvgCostTenK: recalc.finalAvgCostTenK,
     hasNegativeStock: recalc.hasNegativeStock,
   };
+}
+
+/**
+ * Synchronizes COGS / Stock-in-Hand journal lines for ALL live (posted) vouchers
+ * touched by an item's stock movements (`sales`, `credit_note`, `adjustment_out`)
+ * whenever a back-dated entry or cancellation changes weighted-average cost.
+ *
+ * Guarantees Invariant 2 (Stock-in-Hand ledger === Stock Summary value)
+ * and C6 (cancelled back-dated purchase re-syncs later sales' COGS journals).
+ */
+export function syncStockJournalLinesForItem(
+  db: AppDb,
+  businessId: string,
+  itemId: string
+): void {
+  const cogsAcc = getAccountByCode(db, businessId, "COGS");
+  const stockAcc = getAccountByCode(db, businessId, "STOCK");
+  const adjAcc = getAccountByCode(db, businessId, "STOCK_ADJ");
+
+  const activeMovs = db
+    .select()
+    .from(stockMovements)
+    .where(
+      and(
+        eq(stockMovements.businessId, businessId),
+        eq(stockMovements.itemId, itemId),
+        eq(stockMovements.isReversed, 0)
+      )
+    )
+    .all();
+
+  const voucherIds = [
+    ...new Set(activeMovs.map((m) => m.voucherId).filter((id): id is string => Boolean(id))),
+  ];
+
+  for (const vId of voucherIds) {
+    const voucher = db
+      .select({ id: vouchers.id, voucherType: vouchers.voucherType, voucherDate: vouchers.voucherDate, voucherNumber: vouchers.voucherNumber, status: vouchers.status })
+      .from(vouchers)
+      .where(eq(vouchers.id, vId))
+      .get();
+    if (!voucher || voucher.status !== "posted") continue;
+
+    const vMovs = db
+      .select()
+      .from(stockMovements)
+      .where(and(eq(stockMovements.voucherId, vId), eq(stockMovements.isReversed, 0)))
+      .all();
+
+    const now = new Date().toISOString();
+
+    if (voucher.voucherType === "sales" || voucher.voucherType === "bill_of_supply") {
+      const saleMovs = vMovs.filter((m) => m.movementType === "sale");
+      const newTotalCogs = saleMovs.reduce((sum, m) => sum + m.cogsPaise, 0);
+
+      for (const m of saleMovs) {
+        if (m.voucherLineId) {
+          db.update(voucherLines)
+            .set({ cogsPaise: m.cogsPaise })
+            .where(eq(voucherLines.id, m.voucherLineId))
+            .run();
+        }
+      }
+
+      const existingJl = db
+        .select()
+        .from(journalLines)
+        .where(and(eq(journalLines.voucherId, vId), eq(journalLines.isReversal, 0)))
+        .all();
+      const cogsDrLine = existingJl.find((l) => l.accountId === cogsAcc.id && l.debitPaise > 0);
+      const stockCrLine = existingJl.find((l) => l.accountId === stockAcc.id && l.creditPaise > 0);
+
+      if (cogsDrLine && stockCrLine) {
+        if (cogsDrLine.debitPaise !== newTotalCogs) {
+          db.update(journalLines)
+            .set({ debitPaise: newTotalCogs })
+            .where(eq(journalLines.id, cogsDrLine.id))
+            .run();
+          db.update(journalLines)
+            .set({ creditPaise: newTotalCogs })
+            .where(eq(journalLines.id, stockCrLine.id))
+            .run();
+        }
+      } else if (newTotalCogs > 0) {
+        db.insert(journalLines)
+          .values({
+            id: newId("jnl"),
+            businessId,
+            voucherId: vId,
+            accountId: cogsAcc.id,
+            partyId: null,
+            lineDate: voucher.voucherDate,
+            debitPaise: newTotalCogs,
+            creditPaise: 0,
+            narration: `COGS ${voucher.voucherNumber}`,
+            isReversal: 0,
+            createdAt: now,
+          })
+          .run();
+        db.insert(journalLines)
+          .values({
+            id: newId("jnl"),
+            businessId,
+            voucherId: vId,
+            accountId: stockAcc.id,
+            partyId: null,
+            lineDate: voucher.voucherDate,
+            debitPaise: 0,
+            creditPaise: newTotalCogs,
+            narration: `Stock out ${voucher.voucherNumber}`,
+            isReversal: 0,
+            createdAt: now,
+          })
+          .run();
+      }
+    } else if (voucher.voucherType === "credit_note") {
+      const retMovs = vMovs.filter((m) => m.movementType === "sales_return");
+      const newReturnVal = retMovs.reduce((sum, m) => sum + m.valuePaise, 0);
+
+      const existingJl = db
+        .select()
+        .from(journalLines)
+        .where(and(eq(journalLines.voucherId, vId), eq(journalLines.isReversal, 0)))
+        .all();
+      const stockDrLine = existingJl.find((l) => l.accountId === stockAcc.id && l.debitPaise > 0);
+      const cogsCrLine = existingJl.find((l) => l.accountId === cogsAcc.id && l.creditPaise > 0);
+
+      if (stockDrLine && cogsCrLine) {
+        if (stockDrLine.debitPaise !== newReturnVal) {
+          db.update(journalLines)
+            .set({ debitPaise: newReturnVal })
+            .where(eq(journalLines.id, stockDrLine.id))
+            .run();
+          db.update(journalLines)
+            .set({ creditPaise: newReturnVal })
+            .where(eq(journalLines.id, cogsCrLine.id))
+            .run();
+        }
+      } else if (newReturnVal > 0) {
+        db.insert(journalLines)
+          .values({
+            id: newId("jnl"),
+            businessId,
+            voucherId: vId,
+            accountId: stockAcc.id,
+            partyId: null,
+            lineDate: voucher.voucherDate,
+            debitPaise: newReturnVal,
+            creditPaise: 0,
+            narration: `Sales return stock in ${voucher.voucherNumber}`,
+            isReversal: 0,
+            createdAt: now,
+          })
+          .run();
+        db.insert(journalLines)
+          .values({
+            id: newId("jnl"),
+            businessId,
+            voucherId: vId,
+            accountId: cogsAcc.id,
+            partyId: null,
+            lineDate: voucher.voucherDate,
+            debitPaise: 0,
+            creditPaise: newReturnVal,
+            narration: `COGS reversal ${voucher.voucherNumber}`,
+            isReversal: 0,
+            createdAt: now,
+          })
+          .run();
+      }
+    } else if (voucher.voucherType === "journal") {
+      // Sync manual decrease stock adjustment vouchers if avg cost changed
+      const adjOutMovs = vMovs.filter((m) => m.movementType === "adjustment_out");
+      if (adjOutMovs.length > 0) {
+        const newVal = adjOutMovs.reduce((sum, m) => sum + m.valuePaise, 0);
+        const existingJl = db
+          .select()
+          .from(journalLines)
+          .where(and(eq(journalLines.voucherId, vId), eq(journalLines.isReversal, 0)))
+          .all();
+        const adjDrLine = existingJl.find((l) => l.accountId === adjAcc.id && l.debitPaise > 0);
+        const stockCrLine = existingJl.find((l) => l.accountId === stockAcc.id && l.creditPaise > 0);
+        if (adjDrLine && stockCrLine && adjDrLine.debitPaise !== newVal) {
+          db.update(journalLines)
+            .set({ debitPaise: newVal })
+            .where(eq(journalLines.id, adjDrLine.id))
+            .run();
+          db.update(journalLines)
+            .set({ creditPaise: newVal })
+            .where(eq(journalLines.id, stockCrLine.id))
+            .run();
+        }
+      }
+    }
+  }
 }
 
 export interface LedgerEntryRow {
