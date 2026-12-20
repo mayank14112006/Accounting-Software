@@ -812,189 +812,206 @@ export function approveHighConfidenceRows(
   return { approvedCount: candidates.length };
 }
 
+export interface SkippedBankRow {
+  rowId: string;
+  rowIndex: number;
+  narration: string;
+  reason: string;
+}
+
 export function postConfirmedBankRows(
   db: AppDb,
   businessId: string,
   batchId: string,
   options?: { actorName?: string }
-): { postedCount: number } {
-  return db.transaction((tx) => {
-    const tdb = tx as unknown as AppDb;
-    const batch = tdb
-      .select()
-      .from(uploadBatches)
-      .where(and(eq(uploadBatches.id, batchId), eq(uploadBatches.businessId, businessId)))
-      .get();
-    if (!batch || !batch.bankAccountId) throw new NotFoundError("Upload batch not found");
+): { postedCount: number; skippedCount: number; skipped: SkippedBankRow[] } {
+  const batch = db
+    .select()
+    .from(uploadBatches)
+    .where(and(eq(uploadBatches.id, batchId), eq(uploadBatches.businessId, businessId)))
+    .get();
+  if (!batch || !batch.bankAccountId) throw new NotFoundError("Upload batch not found");
 
-    const bank = tdb
-      .select()
-      .from(bankAccounts)
-      .where(eq(bankAccounts.id, batch.bankAccountId))
-      .get();
-    if (!bank) throw new NotFoundError("Bank account not found");
+  const bank = db
+    .select()
+    .from(bankAccounts)
+    .where(eq(bankAccounts.id, batch.bankAccountId))
+    .get();
+  if (!bank) throw new NotFoundError("Bank account not found");
 
-    const suspenseAcc = getAccountByCode(tdb, businessId, "SUSPENSE");
-    const toPost = tdb
-      .select()
-      .from(bankRows)
-      .where(
-        and(
-          eq(bankRows.batchId, batchId),
-          eq(bankRows.businessId, businessId),
-          eq(bankRows.reviewStatus, "confirmed")
-        )
+  const suspenseAcc = getAccountByCode(db, businessId, "SUSPENSE");
+  const toPost = db
+    .select()
+    .from(bankRows)
+    .where(
+      and(
+        eq(bankRows.batchId, batchId),
+        eq(bankRows.businessId, businessId),
+        eq(bankRows.reviewStatus, "confirmed")
       )
-      .orderBy(asc(bankRows.rowIndex))
-      .all();
+    )
+    .orderBy(asc(bankRows.rowIndex))
+    .all();
 
-    if (toPost.length === 0) {
-      throw new ValidationError("Confirm at least one row before posting.");
-    }
+  if (toPost.length === 0) {
+    throw new ValidationError("Confirm at least one row before posting.");
+  }
 
-    const now = new Date().toISOString();
-    let postedCount = 0;
+  const now = new Date().toISOString();
+  let postedCount = 0;
+  const skipped: SkippedBankRow[] = [];
 
-    for (const row of toPost) {
-      const amountPaise = row.creditPaise > 0 ? row.creditPaise : row.debitPaise;
-      if (amountPaise <= 0) continue;
+  for (const row of toPost) {
+    const amountPaise = row.creditPaise > 0 ? row.creditPaise : row.debitPaise;
+    if (amountPaise <= 0) continue;
 
-      const targetAccId = row.suggestedAccountId ?? suspenseAcc.id;
-      const voucherType = (row.suggestedVoucherType ??
-        (row.creditPaise > 0 ? "receipt" : "payment")) as
-        | "receipt"
-        | "payment"
-        | "contra"
-        | "journal";
+    try {
+      db.transaction((tx) => {
+        const tdb = tx as unknown as AppDb;
+        const targetAccId = row.suggestedAccountId ?? suspenseAcc.id;
+        const voucherType = (row.suggestedVoucherType ??
+          (row.creditPaise > 0 ? "receipt" : "payment")) as
+          | "receipt"
+          | "payment"
+          | "contra"
+          | "journal";
 
-      const isInflow = row.creditPaise > 0;
-      let reconcileBillId: string | null = null;
-      if (row.rawJson) {
-        try {
-          const parsed = JSON.parse(row.rawJson) as { reconcileBillId?: string | null };
-          if (parsed && !Array.isArray(parsed) && typeof parsed.reconcileBillId === "string") {
-            reconcileBillId = parsed.reconcileBillId;
+        const isInflow = row.creditPaise > 0;
+        let reconcileBillId: string | null = null;
+        if (row.rawJson) {
+          try {
+            const parsed = JSON.parse(row.rawJson) as { reconcileBillId?: string | null };
+            if (parsed && !Array.isArray(parsed) && typeof parsed.reconcileBillId === "string") {
+              reconcileBillId = parsed.reconcileBillId;
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
-      }
 
-      let voucher;
-      if (
-        reconcileBillId &&
-        row.suggestedPartyId &&
-        (voucherType === "receipt" || voucherType === "payment")
-      ) {
-        voucher = createReceiptOrPayment(tdb, {
-          businessId,
-          voucherType,
-          voucherDate: row.txnDate,
-          cashBankAccountId: bank.accountId,
-          partyId: row.suggestedPartyId,
-          amountPaise,
-          narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
-          idempotencyKey: `bankrow_${row.id}`,
-          actorName: options?.actorName ?? "Owner",
-          allocations: [
-            {
-              allocationType: "against_ref",
-              billReferenceId: reconcileBillId,
-              amountPaise,
-            },
-          ],
-        });
-      } else {
-        const lines = isInflow
-          ? [
-              { accountId: bank.accountId, debitPaise: amountPaise, creditPaise: 0 },
+        let voucher;
+        if (
+          reconcileBillId &&
+          row.suggestedPartyId &&
+          (voucherType === "receipt" || voucherType === "payment")
+        ) {
+          voucher = createReceiptOrPayment(tdb, {
+            businessId,
+            voucherType,
+            voucherDate: row.txnDate,
+            cashBankAccountId: bank.accountId,
+            partyId: row.suggestedPartyId,
+            amountPaise,
+            narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
+            idempotencyKey: `bankrow_${row.id}`,
+            actorName: options?.actorName ?? "Owner",
+            allocations: [
               {
-                accountId: targetAccId,
-                partyId: row.suggestedPartyId ?? null,
-                debitPaise: 0,
-                creditPaise: amountPaise,
+                allocationType: "against_ref",
+                billReferenceId: reconcileBillId,
+                amountPaise,
               },
-            ]
-          : [
-              {
-                accountId: targetAccId,
-                partyId: row.suggestedPartyId ?? null,
-                debitPaise: amountPaise,
-                creditPaise: 0,
-              },
-              { accountId: bank.accountId, debitPaise: 0, creditPaise: amountPaise },
-            ];
+            ],
+          });
+        } else {
+          const lines = isInflow
+            ? [
+                { accountId: bank.accountId, debitPaise: amountPaise, creditPaise: 0 },
+                {
+                  accountId: targetAccId,
+                  partyId: row.suggestedPartyId ?? null,
+                  debitPaise: 0,
+                  creditPaise: amountPaise,
+                },
+              ]
+            : [
+                {
+                  accountId: targetAccId,
+                  partyId: row.suggestedPartyId ?? null,
+                  debitPaise: amountPaise,
+                  creditPaise: 0,
+                },
+                { accountId: bank.accountId, debitPaise: 0, creditPaise: amountPaise },
+              ];
 
-        voucher = postJournalVoucher(tdb, {
-          businessId,
-          voucherType,
-          voucherDate: row.txnDate,
-          partyId: row.suggestedPartyId ?? null,
-          narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
-          sourceType: "bank_import",
-          sourceBatchId: batchId,
-          idempotencyKey: `bankrow_${row.id}`,
-          actorName: options?.actorName ?? "Owner",
-          lines,
-        });
-      }
+          voucher = postJournalVoucher(tdb, {
+            businessId,
+            voucherType,
+            voucherDate: row.txnDate,
+            partyId: row.suggestedPartyId ?? null,
+            narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
+            sourceType: "bank_import",
+            sourceBatchId: batchId,
+            idempotencyKey: `bankrow_${row.id}`,
+            actorName: options?.actorName ?? "Owner",
+            lines,
+          });
+        }
 
-      if (row.matchedRuleId) {
-        const rule = tdb
-          .select({ hitCount: bankRules.hitCount })
-          .from(bankRules)
-          .where(eq(bankRules.id, row.matchedRuleId))
-          .get();
-        if (rule) {
-          tdb
-            .update(bankRules)
-            .set({ hitCount: rule.hitCount + 1, updatedAt: now })
+        if (row.matchedRuleId) {
+          const rule = tdb
+            .select({ hitCount: bankRules.hitCount })
+            .from(bankRules)
             .where(eq(bankRules.id, row.matchedRuleId))
-            .run();
+            .get();
+          if (rule) {
+            tdb
+              .update(bankRules)
+              .set({ hitCount: rule.hitCount + 1, updatedAt: now })
+              .where(eq(bankRules.id, row.matchedRuleId))
+              .run();
+          }
         }
-      }
 
-      tdb
-        .update(bankRows)
-        .set({ reviewStatus: "posted", postedVoucherId: voucher.id, updatedAt: now })
-        .where(eq(bankRows.id, row.id))
-        .run();
+        tdb
+          .update(bankRows)
+          .set({ reviewStatus: "posted", postedVoucherId: voucher.id, updatedAt: now })
+          .where(eq(bankRows.id, row.id))
+          .run();
+      });
       postedCount += 1;
+    } catch (err) {
+      // One invalid/over-allocated row must never roll back the rest of the batch.
+      skipped.push({
+        rowId: row.id,
+        rowIndex: row.rowIndex,
+        narration: row.narration,
+        reason: err instanceof Error ? err.message : "Could not post this row.",
+      });
     }
+  }
 
-    const remainingPending = tdb
-      .select({ id: bankRows.id })
-      .from(bankRows)
-      .where(
-        and(
-          eq(bankRows.batchId, batchId),
-          inArray(bankRows.reviewStatus, ["pending", "confirmed"])
-        )
+  const remainingPending = db
+    .select({ id: bankRows.id })
+    .from(bankRows)
+    .where(
+      and(
+        eq(bankRows.batchId, batchId),
+        inArray(bankRows.reviewStatus, ["pending", "confirmed"])
       )
-      .all().length;
+    )
+    .all().length;
 
-    const totalPosted = batch.postedRows + postedCount;
-    tdb
-      .update(uploadBatches)
-      .set({
-        postedRows: totalPosted,
-        status: remainingPending === 0 ? "posted" : "partial_posted",
-        updatedAt: now,
-      })
-      .where(eq(uploadBatches.id, batchId))
-      .run();
+  const totalPosted = batch.postedRows + postedCount;
+  db.update(uploadBatches)
+    .set({
+      postedRows: totalPosted,
+      status: remainingPending === 0 ? "posted" : totalPosted > 0 ? "partial_posted" : "ready_to_review",
+      updatedAt: now,
+    })
+    .where(eq(uploadBatches.id, batchId))
+    .run();
 
-    writeAuditLog(tdb, {
-      businessId,
-      entityType: "upload_batch",
-      entityId: batchId,
-      action: "import",
-      actorName: options?.actorName ?? "Owner",
-      newValue: { postedCount, totalPosted },
-    });
-
-    return { postedCount };
+  writeAuditLog(db, {
+    businessId,
+    entityType: "upload_batch",
+    entityId: batchId,
+    action: "import",
+    actorName: options?.actorName ?? "Owner",
+    newValue: { postedCount, skippedCount: skipped.length, totalPosted },
   });
+
+  return { postedCount, skippedCount: skipped.length, skipped };
 }
 
 export function undoBankBatchImport(

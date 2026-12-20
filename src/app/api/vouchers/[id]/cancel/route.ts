@@ -7,6 +7,7 @@ import { apiErrorResponse } from "@/lib/api-utils.ts";
 
 const cancelSchema = z.object({
   reason: z.string().trim().min(2, "Please enter a cancellation reason").max(300),
+  detachAllocations: z.boolean().optional(),
 });
 
 export async function POST(
@@ -22,6 +23,7 @@ export async function POST(
       businessId,
       voucherId: id,
       reason: body.reason,
+      detachAllocations: body.detachAllocations,
     });
     return NextResponse.json({ voucher });
   } catch (error) {

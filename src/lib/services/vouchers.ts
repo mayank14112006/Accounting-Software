@@ -900,6 +900,77 @@ export function createItemVoucher(
           createdAt: now,
         })
         .run();
+    } else if (input.voucherType === "credit_note" || input.voucherType === "debit_note") {
+      // Credit Note reduces a receivable bill (cr); Debit Note reduces a payable bill (dr).
+      // If an invoice is referenced with open pending balance, allocate against_ref;
+      // any excess (or unlinked note) is recorded on_account so Invariant 3 always holds.
+      const noteDirection = input.voucherType === "credit_note" ? "cr" : "dr";
+      const targetBillDirection = input.voucherType === "credit_note" ? "receivable" : "payable";
+      let remainingToAllocate = totals.grandTotalPaise;
+
+      if (input.referenceVoucherId && remainingToAllocate > 0) {
+        const targetRef = tdb
+          .select()
+          .from(billReferences)
+          .where(
+            and(
+              eq(billReferences.businessId, input.businessId),
+              eq(billReferences.partyId, party.id),
+              eq(billReferences.voucherId, input.referenceVoucherId),
+              eq(billReferences.direction, targetBillDirection),
+              inArray(billReferences.status, ["open", "partial"])
+            )
+          )
+          .get();
+
+        if (targetRef) {
+          const pending = targetRef.originalAmountPaise - targetRef.settledAmountPaise;
+          const allocAmt = Math.min(remainingToAllocate, pending);
+          if (allocAmt > 0) {
+            const newSettled = targetRef.settledAmountPaise + allocAmt;
+            const newStatus =
+              newSettled >= targetRef.originalAmountPaise ? "settled" : "partial";
+            tdb
+              .update(billReferences)
+              .set({ settledAmountPaise: newSettled, status: newStatus, updatedAt: now })
+              .where(eq(billReferences.id, targetRef.id))
+              .run();
+
+            tdb
+              .insert(billAllocations)
+              .values({
+                id: newId("bal"),
+                businessId: input.businessId,
+                voucherId,
+                partyId: party.id,
+                billReferenceId: targetRef.id,
+                allocationType: "against_ref",
+                amountPaise: allocAmt,
+                direction: noteDirection,
+                createdAt: now,
+              })
+              .run();
+            remainingToAllocate -= allocAmt;
+          }
+        }
+      }
+
+      if (remainingToAllocate > 0) {
+        tdb
+          .insert(billAllocations)
+          .values({
+            id: newId("bal"),
+            businessId: input.businessId,
+            voucherId,
+            partyId: party.id,
+            billReferenceId: null,
+            allocationType: "on_account",
+            amountPaise: remainingToAllocate,
+            direction: noteDirection,
+            createdAt: now,
+          })
+          .run();
+      }
     }
 
     writeAuditLog(tdb, {
@@ -1104,10 +1175,18 @@ export function createReceiptOrPayment(
 
 /**
  * Cancels a voucher and cleanly reverses linked bill-reference settlements as well.
+ * Blocks cancelling an invoice/bill that has live receipts or notes allocated against it
+ * unless `detachAllocations` is true (in which case those allocations move to on-account).
  */
 export function cancelVoucherWithSettlements(
   db: AppDb,
-  input: { businessId: string; voucherId: string; reason?: string; actorName?: string }
+  input: {
+    businessId: string;
+    voucherId: string;
+    reason?: string;
+    actorName?: string;
+    detachAllocations?: boolean;
+  }
 ) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -1118,6 +1197,61 @@ export function cancelVoucherWithSettlements(
       .all();
 
     const now = new Date().toISOString();
+
+    // Check whether any live receipts/notes are allocated against bills created by this voucher
+    const newRefBillIds = allocs
+      .filter((a) => a.allocationType === "new_ref" && a.billReferenceId)
+      .map((a) => a.billReferenceId!);
+
+    if (newRefBillIds.length > 0) {
+      const liveAgainstAllocs = tdb
+        .select({
+          allocId: billAllocations.id,
+          billReferenceId: billAllocations.billReferenceId,
+          voucherId: billAllocations.voucherId,
+          voucherNumber: vouchers.voucherNumber,
+          amountPaise: billAllocations.amountPaise,
+        })
+        .from(billAllocations)
+        .innerJoin(vouchers, eq(billAllocations.voucherId, vouchers.id))
+        .where(
+          and(
+            inArray(billAllocations.billReferenceId, newRefBillIds),
+            eq(billAllocations.allocationType, "against_ref"),
+            eq(vouchers.status, "posted")
+          )
+        )
+        .all()
+        .filter((row) => row.voucherId !== input.voucherId);
+
+      if (liveAgainstAllocs.length > 0) {
+        if (!input.detachAllocations) {
+          const names = [...new Set(liveAgainstAllocs.map((a) => a.voucherNumber))].join(", ");
+          throw new ConflictError(
+            `Cannot cancel this voucher because ${names} are allocated to it. Move them to on-account to cancel, or cancel them first.`
+          );
+        }
+
+        for (const a of liveAgainstAllocs) {
+          tdb
+            .update(billAllocations)
+            .set({ allocationType: "on_account", billReferenceId: null })
+            .where(eq(billAllocations.id, a.allocId))
+            .run();
+        }
+        writeAuditLog(tdb, {
+          businessId: input.businessId,
+          entityType: "voucher",
+          entityId: input.voucherId,
+          action: "alter",
+          actorName: input.actorName ?? "Owner",
+          reason: `Moved allocated vouchers (${[...new Set(liveAgainstAllocs.map((a) => a.voucherNumber))].join(", ")}) to on-account on cancellation`,
+          oldValue: { allocatedVouchers: liveAgainstAllocs.map((a) => a.voucherNumber) },
+          newValue: { movedToOnAccount: true },
+        });
+      }
+    }
+
     for (const a of allocs) {
       if (!a.billReferenceId) continue;
       const ref = tdb
@@ -1130,10 +1264,14 @@ export function cancelVoucherWithSettlements(
       if (a.allocationType === "new_ref") {
         tdb
           .update(billReferences)
-          .set({ status: "cancelled", updatedAt: now })
+          .set({
+            status: "cancelled",
+            settledAmountPaise: input.detachAllocations ? 0 : ref.settledAmountPaise,
+            updatedAt: now,
+          })
           .where(eq(billReferences.id, ref.id))
           .run();
-      } else if (a.allocationType === "against_ref") {
+      } else if (a.allocationType === "against_ref" && ref.status !== "cancelled") {
         const nextSettled = Math.max(0, ref.settledAmountPaise - a.amountPaise);
         const nextStatus =
           nextSettled === 0 ? "open" : nextSettled >= ref.originalAmountPaise ? "settled" : "partial";
@@ -1151,6 +1289,7 @@ export function cancelVoucherWithSettlements(
 
 export interface OpenBillRow {
   id: string;
+  voucherId: string | null;
   refNumber: string;
   refDate: string;
   dueDate: string;
@@ -1197,6 +1336,7 @@ export function listOpenBillsForParty(
       const aging = getAgingBucket(r.dueDate, asOfDate);
       return {
         id: r.id,
+        voucherId: r.voucherId ?? null,
         refNumber: r.refNumber,
         refDate: r.refDate,
         dueDate: r.dueDate,

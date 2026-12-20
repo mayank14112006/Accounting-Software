@@ -63,9 +63,11 @@ interface AccountOption {
 
 interface OpenBill {
   id: string;
+  voucherId?: string | null;
   refNumber: string;
   refDate: string;
   dueDate: string;
+  direction?: "receivable" | "payable";
   pendingAmountPaise: number;
   overdueDays: number;
 }
@@ -136,6 +138,7 @@ export function VoucherEntryClient({
   const [partyId, setPartyId] = React.useState("");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(businessStateCode);
   const [partyBillNo, setPartyBillNo] = React.useState("");
+  const [referenceVoucherId, setReferenceVoucherId] = React.useState("");
   const [isReverseCharge, setIsReverseCharge] = React.useState(false);
   const [narration, setNarration] = React.useState("");
   const [idempotencyKey] = React.useState(
@@ -177,27 +180,31 @@ export function VoucherEntryClient({
     voucherType === "credit_note" ||
     voucherType === "debit_note";
   const isMoneyMode = voucherType === "receipt" || voucherType === "payment";
+  const isNoteMode = voucherType === "credit_note" || voucherType === "debit_note";
   const isJournalMode = voucherType === "journal" || voucherType === "contra";
 
-  // Auto-set place of supply when party changes + fetch open bills for Receipt/Payment
+  // Auto-set place of supply when party changes + fetch open bills for Receipt/Payment or Credit/Debit Note
   React.useEffect(() => {
     const p = parties.find((x) => x.id === partyId);
     if (p) {
       setPlaceOfSupply(p.stateCode);
     }
-    if (isMoneyMode && settlementMode === "party" && partyId) {
+    const needBills = (isMoneyMode && settlementMode === "party") || isNoteMode;
+    if (needBills && partyId) {
       fetch(`/api/parties/${partyId}/open-bills?asOfDate=${voucherDate}`)
         .then((r) => r.json())
         .then((data) => {
           setOpenBills(data.bills ?? []);
           setBillAllocAmounts({});
+          setReferenceVoucherId("");
         })
         .catch(() => setOpenBills([]));
     } else {
       setOpenBills([]);
       setBillAllocAmounts({});
+      setReferenceVoucherId("");
     }
-  }, [partyId, isMoneyMode, settlementMode, voucherDate, parties]);
+  }, [partyId, isMoneyMode, isNoteMode, settlementMode, voucherDate, parties]);
 
   // Live GST computation for item vouchers
   const isInterstate = isInterstateSupply(businessStateCode, placeOfSupply);
@@ -315,6 +322,7 @@ export function VoucherEntryClient({
           partyId,
           placeOfSupplyStateCode: placeOfSupply,
           partyBillNo: partyBillNo.trim() || null,
+          referenceVoucherId: isNoteMode ? (referenceVoucherId || null) : null,
           isReverseCharge,
           lines: lines.map((l) => ({
             itemId: l.itemId || null,
@@ -407,6 +415,8 @@ export function VoucherEntryClient({
     partyId,
     placeOfSupply,
     partyBillNo,
+    referenceVoucherId,
+    isNoteMode,
     isReverseCharge,
     lines,
     amount,
@@ -576,6 +586,35 @@ export function VoucherEntryClient({
               </>
             )}
           </div>
+
+          {/* Note invoice reference selector (credit_note / debit_note) */}
+          {isNoteMode && (
+            <div className="max-w-md space-y-1">
+              <Label htmlFor="vch-ref-inv">
+                {voucherType === "credit_note"
+                  ? "Against Sales Invoice (optional)"
+                  : "Against Purchase Bill (optional)"}
+              </Label>
+              <Select
+                id="vch-ref-inv"
+                value={referenceVoucherId}
+                onChange={(e) => setReferenceVoucherId(e.target.value)}
+              >
+                <option value="">On Account (do not adjust a specific bill)</option>
+                {openBills
+                  .filter((b) => {
+                    if (!b.voucherId) return false;
+                    const wantDir = voucherType === "credit_note" ? "receivable" : "payable";
+                    return !b.direction || b.direction === wantDir;
+                  })
+                  .map((b) => (
+                    <option key={b.id} value={b.voucherId!}>
+                      {b.refNumber} · {formatDateDDMMYYYY(b.refDate)} · Pending {formatINR(b.pendingAmountPaise)}
+                    </option>
+                  ))}
+              </Select>
+            </div>
+          )}
 
           {/* Item mode options */}
           {isItemMode && (voucherType === "purchase" || voucherType === "debit_note") && (

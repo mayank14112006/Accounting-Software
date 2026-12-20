@@ -9,6 +9,7 @@ import { writeAuditLog } from "../accounting/engine.ts";
 import { validateGstin, validatePan } from "../accounting/gst.ts";
 import { parseRupeesToPaise } from "../accounting/money.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
+import { syncPartyOpeningBalanceAndBill } from "./parties.ts";
 
 export interface GlobalSearchResult {
   parties: Array<{ id: string; name: string; subtitle: string; href: string }>;
@@ -225,18 +226,36 @@ export function importOpeningBalancesCsv(
       const paise = Math.abs(parseRupeesToPaise(amtRaw));
       const side: "dr" | "cr" = sideRaw.startsWith("c") ? "cr" : "dr";
 
-      tdb
-        .update(accounts)
-        .set({ openingBalancePaise: paise, openingBalanceSide: side, updatedAt: now })
-        .where(eq(accounts.id, acc.id))
-        .run();
-
-      // Keep party table synced if this is a party ledger
       if (acc.isPartyLedger === 1) {
-        tdb
-          .update(parties)
-          .set({ openingBalancePaise: paise, openingBalanceSide: side, updatedAt: now })
+        const partyRow = tdb
+          .select()
+          .from(parties)
           .where(eq(parties.accountId, acc.id))
+          .get();
+        if (partyRow) {
+          tdb
+            .update(parties)
+            .set({ openingBalancePaise: paise, openingBalanceSide: side, updatedAt: now })
+            .where(eq(parties.id, partyRow.id))
+            .run();
+          syncPartyOpeningBalanceAndBill(
+            tdb,
+            businessId,
+            {
+              id: partyRow.id,
+              accountId: partyRow.accountId,
+              name: partyRow.name,
+              creditDays: partyRow.creditDays,
+            },
+            paise,
+            side
+          );
+        }
+      } else {
+        tdb
+          .update(accounts)
+          .set({ openingBalancePaise: paise, openingBalanceSide: side, updatedAt: now })
+          .where(eq(accounts.id, acc.id))
           .run();
       }
       updated += 1;

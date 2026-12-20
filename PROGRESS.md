@@ -3,7 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 1: Stock and Profit Accounting (C1, C2, C3, C6)** — Complete (Invariants 1, 2, and 4 verified by unit tests, 200-op fuzz test, repair script migration/idempotency test, and live browser check on demo data). Next: **Fix 2: Bills, settlements and opening balances (C4, C7, S6)**.
+- **Fix 2: Bills, settlements and opening balances (C4, C7, S6)** — Complete (verified by failing-first Vitest suite, 59/59 passing tests, typecheck, build, and live browser inspection). Next: **Fix 3: Import safety (C5, S7, S8)**.
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
@@ -25,16 +25,24 @@ Project build status across phases.
   - Added `src/lib/accounting/fix1-perpetual-inventory.test.ts` (reproduced all 6 bugs before fix; 7/7 pass after fix including repair script test).
   - Verified live on `http://localhost:3019` with demo data loaded: TB Dr `₹21,80,993.34` = Cr `₹21,80,993.34`, Stock-in-Hand / Stock Summary / Balance Sheet / Dashboard = `₹3,25,034.00`, Gross Profit = `₹36,839.00` (`₹1,68,669.00 - ₹264.00 - ₹1,31,566.00`), Balance Sheet balanced at `₹19,74,161.70`.
   - Checks: `52/53` on parallel run + `7/7` on re-run after repair test update (`53/53` passing total across 12 test files), `tsc --noEmit` 0 errors, `next build` clean across 61 routes.
+- **Fix 2: Bills, settlements and opening balances (C4, C7, S6):**
+  - Credit Notes (`credit_note`) and Debit Notes (`debit_note`) now allocate `against_ref` against a referenced open/partial bill (partial or full; excess or unlinked recorded `on_account`) so Invariant 3 holds for every party.
+  - Added "Against Sales Invoice (optional)" / "Against Purchase Bill (optional)" picker in `/vouchers/new` for Credit Notes and Debit Notes.
+  - `cancelVoucherWithSettlements` blocks cancelling invoices with live allocated receipts/notes (HTTP 409 naming those vouchers) unless `detachAllocations: true` explicitly moves them to `on_account` in the same step (with audit log and UI checkbox).
+  - Party opening balances (in `createParty`, `updateParty`, and opening-balance CSV import) now post a balanced `opening` journal voucher against `Opening Balance Equity`, keep `accounts.opening_balance_paise = 0` (`listParties` reads `accounts.opening_balance_paise`), and create an opening `bill_references` row (`is_opening = 1`) so Trial Balance balances and opening balances appear in receivables, payables, and ageing.
+  - `postConfirmedBankRows` now wraps each confirmed row in its own SQLite savepoint (`db.transaction`) so one over-allocated/invalid row is skipped and reported (in API response and review banner) while valid rows post cleanly.
+  - Added `src/lib/services/fix2-bills-settlements.test.ts` (all 6 tests reproduced exact failures before fix; 6/6 pass after fix including Invariant 3 on demo company).
+  - Verified live on `http://localhost:3019`: Credit Note dropdown shows `INV/0022 · 19/11/2026 · Pending ₹13,070.00` etc.; Debit Note dropdown renders; cancelling `INV/0001` blocked with HTTP 409 naming `RCP/0002` + showing detach checkbox; `/parties`, `/reports/outstanding-receivable` (`₹1,14,378.00` pending on pre-Fix-2 demo DB where `CN/0001` of `₹296.00` was loaded before Fix 2), `/settings`, and `/reports/trial-balance` (Balanced: `₹21,80,993.34`) loaded cleanly.
+  - Checks: `59/59` Vitest tests passed across 13 test files, `tsc --noEmit` 0 errors, `next build` clean across 61 routes.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
 
 ## Known Bugs
-### Fix 2 (Pending) — Bills, settlements & opening balances (C4, C7, S6)
-- Credit notes and debit notes do not yet allocate against/reduce open bills (`against_ref` or `on_account`).
-- Cancelling an invoice with allocated receipts or notes is not yet blocked (or converted to on-account).
-- Party opening balance and opening-balance CSV import do not yet create an opening bill or post against `Opening Balance Equity`.
-- A single over-allocated bank row fails the entire import batch instead of skipping and reporting it.
+### Minor polish from Fix 2 verification
+- Cancel-guard error message uses plural `"are"` even for a single voucher (e.g. `"RCP/0002 are allocated to it"`).
+- Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
+- Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`), placing Nov 2026 bills into `90+ days` (will also align default dates to `Asia/Kolkata` "today" in Fix 4).
 
 ### Fix 3 (Pending) — Import safety (C5, S7, S8)
 - Idempotency checks (`bankrow_<id>`) still match cancelled vouchers after "Undo import", preventing re-posting.
@@ -64,7 +72,7 @@ Project build status across phases.
 - Party, item, and ledger pickers are full drop-downs instead of server-backed type-to-search boxes.
 
 ### Fix 7 (Pending) — Interface clean-up
-- Floating bottom-right `Upload` button slightly overlaps `Clear demo data` on `/` and bottom-right table cells when not scrolled past.
+- Floating bottom-right `Upload` button slightly overlaps `Clear demo data` on `/`, `Save & Post (Ctrl+S)` on `/vouchers/new` at 1280×800, and bottom-right table cells when not scrolled past.
 - Mobile menu needs full access to Reports, Purchases, Upload & Review, and Settings.
 - Unsaved-changes confirmation on `Esc`, replace `Ctrl+N` with `Alt+N`, `Enter` opens first search result.
 - Remove remaining developer wording, dashboard "Workspace Modules" list, "Coming Soon" notes; plain-word audit entries in IST; add favicon.

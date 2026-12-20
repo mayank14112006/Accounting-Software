@@ -90,6 +90,8 @@ export function VoucherDetailClient({
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
   const [reason, setReason] = React.useState("");
+  const [detachAllocations, setDetachAllocations] = React.useState(false);
+  const [offerDetach, setOfferDetach] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -101,14 +103,20 @@ export function VoucherDetailClient({
       const res = await fetch(`/api/vouchers/${voucher.id}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason, detachAllocations }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error ?? "Failed to cancel voucher");
+        const msg: string = data.error ?? "Failed to cancel voucher";
+        setError(msg);
+        if (msg.toLowerCase().includes("allocated to it")) {
+          setOfferDetach(true);
+        }
         return;
       }
       setCancelOpen(false);
+      setOfferDetach(false);
+      setDetachAllocations(false);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to cancel voucher");
@@ -365,6 +373,19 @@ export function VoucherDetailClient({
                 <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
                   {error}
                 </div>
+              )}
+              {offerDetach && (
+                <label className="flex items-start gap-2 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 p-2.5 text-xs text-[var(--color-foreground)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={detachAllocations}
+                    onChange={(e) => setDetachAllocations(e.target.checked)}
+                  />
+                  <span>
+                    Move the allocated receipts/notes to on-account and cancel this voucher in the same step
+                  </span>
+                </label>
               )}
               <div className="space-y-1">
                 <Label htmlFor="cancel-reason">{en.vouchers.detail.cancelReason}</Label>

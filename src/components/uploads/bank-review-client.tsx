@@ -88,6 +88,9 @@ export function BankReviewClient({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
+  const [skippedPostRows, setSkippedPostRows] = React.useState<
+    Array<{ rowId: string; rowIndex: number; narration: string; reason: string }>
+  >([]);
 
   // Manual column mapping state
   const headers = mappingPreview?.headers ?? [];
@@ -190,12 +193,16 @@ export function BankReviewClient({
   const handlePost = async () => {
     setBusy(true);
     setError(null);
+    setSkippedPostRows([]);
     try {
       const res = await fetch(`/api/uploads/${batch.id}/post`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error ?? "Failed to post entries");
         return;
+      }
+      if (Array.isArray(data.skipped) && data.skipped.length > 0) {
+        setSkippedPostRows(data.skipped);
       }
       await reloadDetail();
     } finally {
@@ -453,6 +460,21 @@ export function BankReviewClient({
       {error && (
         <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           {error}
+        </div>
+      )}
+
+      {skippedPostRows.length > 0 && (
+        <div className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)] space-y-1">
+          <div className="font-semibold">
+            {skippedPostRows.length} row(s) could not be posted and stayed confirmed for review:
+          </div>
+          <ul className="list-disc pl-4 space-y-0.5">
+            {skippedPostRows.map((s) => (
+              <li key={s.rowId}>
+                Row {s.rowIndex} ({s.narration}): {s.reason}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

@@ -243,10 +243,13 @@ describe("Phase 1 accounting engine, audit trail, period lock, Parties & Items",
         ],
       });
 
-      const { ledger } = getPartyLedger(db, DEFAULT_BUSINESS_ID, customer.id);
-      expect(ledger.openingBalancePaise).toBe(1000000);
+      const { party, ledger } = getPartyLedger(db, DEFAULT_BUSINESS_ID, customer.id);
+      expect(party.openingBalancePaise).toBe(1000000);
       expect(ledger.closingBalancePaise).toBe(1500000);
       expect(ledger.closingBalanceSide).toBe("dr");
+      // Trial Balance remains balanced because party opening balance posts against Opening Balance Equity
+      const tbCheck = getTrialBalance(db, { businessId: DEFAULT_BUSINESS_ID, asOfDate: "2026-12-31" });
+      expect(tbCheck.totalDebitPaise).toBe(tbCheck.totalCreditPaise);
 
       // Item + opening stock + adjustment (balanced journal posted)
       const pcs = listUnits(db, DEFAULT_BUSINESS_ID).find((u) => u.code === "PCS")!;

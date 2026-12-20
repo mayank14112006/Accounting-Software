@@ -1,14 +1,27 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
-import { accountGroups, accounts, journalLines, parties } from "@/db/schema/accounting.ts";
+import { financialYears } from "@/db/schema/core.ts";
 import {
+  accountGroups,
+  accounts,
+  billAllocations,
+  billReferences,
+  journalLines,
+  parties,
+  vouchers,
+} from "@/db/schema/accounting.ts";
+import { getIndianFinancialYearDates } from "@/db/seed/chart-of-accounts.ts";
+import {
+  cancelVoucher,
+  getAccountByCode,
   getAccountLedger,
   newId,
+  postJournalVoucher,
   writeAuditLog,
   type AccountLedgerResult,
 } from "../accounting/engine.ts";
 import { splitDrCr, toSignedDrMinusCr } from "../accounting/money.ts";
-import { NotFoundError, ValidationError } from "../accounting/errors.ts";
+import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import type { PartyInput } from "../accounting/validators.ts";
 
 export interface PartyWithBalance {
@@ -57,6 +70,150 @@ function getGroupIdByCode(db: AppDb, businessId: string, code: string): string {
   return grp.id;
 }
 
+function getCurrentFyStartDate(db: AppDb, businessId: string): string {
+  const fy = db
+    .select({ startDate: financialYears.startDate })
+    .from(financialYears)
+    .where(and(eq(financialYears.businessId, businessId), eq(financialYears.isCurrent, 1)))
+    .get();
+  return fy?.startDate ?? getIndianFinancialYearDates(new Date()).startDate;
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Synchronizes a party's opening balance as a balanced `opening` journal voucher
+ * against `Opening Balance Equity` PLUS an opening bill reference so that:
+ * - Trial Balance stays strictly balanced (even for a single party opening balance)
+ * - Opening balance appears in receivables, payables, and ageing reports
+ * - Invariant 3 holds for the party
+ */
+export function syncPartyOpeningBalanceAndBill(
+  tdb: AppDb,
+  businessId: string,
+  party: { id: string; accountId: string; name: string; creditDays: number },
+  amountPaise: number,
+  side: "dr" | "cr",
+  options?: { actorName?: string; isDemo?: boolean; openingDate?: string }
+): void {
+  const now = new Date().toISOString();
+
+  // Keep account-level openingBalancePaise = 0 so the journal voucher is never double-counted
+  tdb
+    .update(accounts)
+    .set({ openingBalancePaise: 0, openingBalanceSide: side, updatedAt: now })
+    .where(eq(accounts.id, party.accountId))
+    .run();
+
+  // Cancel any existing live opening voucher/bill for this party before replacing
+  const existingOpeningRefs = tdb
+    .select()
+    .from(billReferences)
+    .where(
+      and(
+        eq(billReferences.businessId, businessId),
+        eq(billReferences.partyId, party.id),
+        eq(billReferences.isOpening, 1),
+        inArray(billReferences.status, ["open", "partial", "settled"])
+      )
+    )
+    .all();
+
+  for (const ref of existingOpeningRefs) {
+    if (ref.settledAmountPaise > 0) {
+      throw new ConflictError(
+        `Cannot change opening balance for ${party.name} because receipts or notes are already settled against opening bill ${ref.refNumber}.`
+      );
+    }
+    tdb
+      .update(billReferences)
+      .set({ status: "cancelled", updatedAt: now })
+      .where(eq(billReferences.id, ref.id))
+      .run();
+    if (ref.voucherId) {
+      const ov = tdb.select().from(vouchers).where(eq(vouchers.id, ref.voucherId)).get();
+      if (ov && ov.status === "posted") {
+        cancelVoucher(tdb, {
+          businessId,
+          voucherId: ov.id,
+          reason: "Opening balance updated",
+          actorName: options?.actorName ?? "Owner",
+        });
+      }
+    }
+  }
+
+  if (amountPaise <= 0) return;
+
+  const openingDate = options?.openingDate ?? getCurrentFyStartDate(tdb, businessId);
+  const dueDate = party.creditDays > 0 ? addDaysIso(openingDate, party.creditDays) : openingDate;
+  const openingEqAcc = getAccountByCode(tdb, businessId, "OPENING_BALANCE_EQUITY");
+  const direction = side === "dr" ? "receivable" : "payable";
+  const refNumber = `OPB/${party.id.slice(-6).toUpperCase()}`;
+
+  const voucher = postJournalVoucher(tdb, {
+    businessId,
+    voucherType: "journal",
+    voucherDate: openingDate,
+    partyId: party.id,
+    sourceType: "opening",
+    narration: `Opening balance (${party.name})`,
+    actorName: options?.actorName ?? "Owner",
+    isDemo: options?.isDemo,
+    lines:
+      side === "dr"
+        ? [
+            { accountId: party.accountId, partyId: party.id, debitPaise: amountPaise, creditPaise: 0 },
+            { accountId: openingEqAcc.id, debitPaise: 0, creditPaise: amountPaise },
+          ]
+        : [
+            { accountId: openingEqAcc.id, debitPaise: amountPaise, creditPaise: 0 },
+            { accountId: party.accountId, partyId: party.id, debitPaise: 0, creditPaise: amountPaise },
+          ],
+  });
+
+  const billRefId = newId("bref");
+  tdb
+    .insert(billReferences)
+    .values({
+      id: billRefId,
+      businessId,
+      partyId: party.id,
+      voucherId: voucher.id,
+      refNumber,
+      refDate: openingDate,
+      dueDate,
+      direction,
+      originalAmountPaise: amountPaise,
+      settledAmountPaise: 0,
+      status: "open",
+      isOpening: 1,
+      isDemo: options?.isDemo ? 1 : 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+
+  tdb
+    .insert(billAllocations)
+    .values({
+      id: newId("bal"),
+      businessId,
+      voucherId: voucher.id,
+      partyId: party.id,
+      billReferenceId: billRefId,
+      allocationType: "new_ref",
+      amountPaise,
+      direction: side,
+      createdAt: now,
+    })
+    .run();
+}
+
 export function listParties(
   db: AppDb,
   businessId: string,
@@ -69,7 +226,18 @@ export function listParties(
     .orderBy(asc(parties.name))
     .all();
 
-  // Compute live ledger balance map in one query
+  // Compute live ledger balance map in one query (using account opening balance to avoid double-counting journal-posted openings)
+  const accRows = db
+    .select({
+      id: accounts.id,
+      openingBalancePaise: accounts.openingBalancePaise,
+      openingBalanceSide: accounts.openingBalanceSide,
+    })
+    .from(accounts)
+    .where(eq(accounts.businessId, businessId))
+    .all();
+  const accById = new Map(accRows.map((a) => [a.id, a]));
+
   const allJournal = db
     .select({
       accountId: journalLines.accountId,
@@ -103,9 +271,12 @@ export function listParties(
       return true;
     })
     .map((p) => {
+      const acc = accById.get(p.accountId);
       const signed =
-        toSignedDrMinusCr(p.openingBalancePaise, p.openingBalanceSide as "dr" | "cr") +
-        (txnNetByAccount.get(p.accountId) ?? 0);
+        toSignedDrMinusCr(
+          acc?.openingBalancePaise ?? 0,
+          (acc?.openingBalanceSide ?? "dr") as "dr" | "cr"
+        ) + (txnNetByAccount.get(p.accountId) ?? 0);
       const bal = splitDrCr(signed);
       return {
         ...p,
@@ -173,6 +344,7 @@ export function createParty(
     const pan = input.pan ?? (input.gstin ? input.gstin.slice(2, 12) : null);
 
     // 1. Create dedicated 1:1 ledger account under Sundry Debtors / Sundry Creditors
+    // Opening balance is posted as a balanced journal voucher + opening bill (not single-sided)
     tdb
       .insert(accounts)
       .values({
@@ -184,7 +356,7 @@ export function createParty(
         isSystem: 0,
         isPartyLedger: 1,
         isBankAccount: 0,
-        openingBalancePaise: input.openingBalancePaise,
+        openingBalancePaise: 0,
         openingBalanceSide: input.openingBalanceSide,
         isActive: input.isActive ? 1 : 0,
         isDemo: options?.isDemo ? 1 : 0,
@@ -224,6 +396,17 @@ export function createParty(
         updatedAt: now,
       })
       .run();
+
+    if (input.openingBalancePaise > 0) {
+      syncPartyOpeningBalanceAndBill(
+        tdb,
+        businessId,
+        { id: partyId, accountId, name: input.name, creditDays: input.creditDays },
+        input.openingBalancePaise,
+        input.openingBalanceSide,
+        { actorName: options?.actorName, isDemo: options?.isDemo }
+      );
+    }
 
     writeAuditLog(tdb, {
       businessId,
@@ -294,20 +477,38 @@ export function updateParty(
 
     tdb.update(parties).set(nextValues).where(eq(parties.id, partyId)).run();
 
-    // Keep linked ledger account synchronized
+    // Keep linked ledger account synchronized (party opening balance uses balanced journal + opening bill)
     const nextGroupId = getGroupIdByCode(tdb, businessId, resolvePartyGroupCode(nextType));
     tdb
       .update(accounts)
       .set({
         name: nextValues.name,
         groupId: nextGroupId,
-        openingBalancePaise: nextValues.openingBalancePaise,
         openingBalanceSide: nextValues.openingBalanceSide,
         isActive: nextValues.isActive,
         updatedAt: now,
       })
       .where(eq(accounts.id, existing.accountId))
       .run();
+
+    const openingChanged =
+      nextValues.openingBalancePaise !== existing.openingBalancePaise ||
+      nextValues.openingBalanceSide !== existing.openingBalanceSide;
+    if (openingChanged) {
+      syncPartyOpeningBalanceAndBill(
+        tdb,
+        businessId,
+        {
+          id: partyId,
+          accountId: existing.accountId,
+          name: nextValues.name,
+          creditDays: nextValues.creditDays,
+        },
+        nextValues.openingBalancePaise,
+        nextValues.openingBalanceSide as "dr" | "cr",
+        { actorName: options?.actorName }
+      );
+    }
 
     writeAuditLog(tdb, {
       businessId,

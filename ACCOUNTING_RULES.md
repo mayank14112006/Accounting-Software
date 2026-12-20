@@ -53,9 +53,11 @@ Primary groups and standard ledgers seeded automatically:
 - Amount in words uses the Indian system (`Thousand`, `Lakh`, `Crore`).
 - Settlement reference types:
   - **New Reference** (`new_ref`): created by Sales/Purchase Invoice or Opening Balance bill.
-  - **Against Reference** (`against_ref`): Receipt, Payment, Credit Note, or Debit Note settled against a specific bill (full or partial).
+  - **Against Reference** (`against_ref`): Receipt, Payment, Credit Note, or Debit Note settled against a specific bill (full or partial). Unlinked Credit/Debit Notes (or amounts exceeding the bill's pending balance) are recorded **On Account** so every party's ledger balance always matches open bills minus unallocated advances/on-account amounts (Invariant 3).
   - **Advance** (`advance`): Payment/Receipt received before an invoice exists.
-  - **On Account** (`on_account`): Lump-sum settlement not tied to a specific bill.
+  - **On Account** (`on_account`): Lump-sum settlement or unlinked note not tied to a specific bill.
+- **Party opening balances**: creating/updating a party opening balance (or importing via CSV) posts a balanced opening voucher against `Opening Balance Equity` (`source_type = opening`) AND creates an opening bill (`is_opening = 1`) so it appears in receivables, payables, and ageing while keeping Trial Balance balanced.
+- **Cancelling settled invoices**: cancelling a Sales/Purchase invoice that has live receipts or notes allocated against it is blocked with a message naming those vouchers, unless the user explicitly moves those allocations to `on_account` in the same step.
 - Aging buckets computed from due date (or voucher date when no credit days): `0–30`, `31–60`, `61–90`, `90+` days.
 
 ## 5. Immutability, Corrections & Audit Trail
