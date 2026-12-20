@@ -71,12 +71,14 @@ interface BankReviewClientProps {
     sampleRows: string[][];
   } | null;
   openBillsByParty?: Record<string, Array<{ id: string; refNumber: string; pendingAmountPaise: number }>>;
+  initialUnreadableRows?: Array<{ rowNumber: number; rawText: string; reason: string }>;
 }
 
 export function BankReviewClient({
   initialBatch,
   bankAccount,
   initialRows,
+  initialUnreadableRows = [],
   accounts,
   mappingPreview,
   openBillsByParty = {},
@@ -84,6 +86,7 @@ export function BankReviewClient({
   const router = useRouter();
   const [batch, setBatch] = React.useState(initialBatch);
   const [rows, setRows] = React.useState(initialRows);
+  const [unreadableRows, setUnreadableRows] = React.useState(initialUnreadableRows);
   const [filter, setFilter] = React.useState<"all" | "pending" | "matched" | "duplicates" | "suspense">("all");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -144,6 +147,7 @@ export function BankReviewClient({
       }
       setBatch(data.batch);
       setRows(data.rows);
+      if (Array.isArray(data.unreadableRows)) setUnreadableRows(data.unreadableRows);
       router.refresh();
     } finally {
       setBusy(false);
@@ -475,6 +479,34 @@ export function BankReviewClient({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {unreadableRows.length > 0 && (
+        <div className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] p-3 text-xs text-[var(--color-warning)] space-y-2">
+          <div className="font-semibold">
+            Could not read {unreadableRows.length} row(s) from this statement (kept for review, not skipped silently):
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#fcd34d]/60">
+                  <th className="py-1 pr-3 font-medium">Row</th>
+                  <th className="py-1 pr-3 font-medium">Reason</th>
+                  <th className="py-1 font-medium">Raw text</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unreadableRows.map((u, idx) => (
+                  <tr key={`${u.rowNumber}-${idx}`} className="border-b border-[#fcd34d]/40 last:border-0">
+                    <td className="py-1 pr-3 tabular-nums whitespace-nowrap">{u.rowNumber}</td>
+                    <td className="py-1 pr-3 whitespace-nowrap">{u.reason}</td>
+                    <td className="py-1 font-mono break-all">{u.rawText}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

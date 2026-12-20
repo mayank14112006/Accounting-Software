@@ -38,6 +38,7 @@ export default async function UploadBatchReviewPage({
       initialBatch={detail.batch}
       bankAccount={detail.bankAccount}
       initialRows={detail.rows}
+      initialUnreadableRows={detail.unreadableRows}
       accounts={accounts}
       mappingPreview={detail.mappingPreview}
       openBillsByParty={openBillsByParty}

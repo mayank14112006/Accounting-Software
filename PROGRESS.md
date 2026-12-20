@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 2: Bills, settlements and opening balances (C4, C7, S6)** — Complete (verified by failing-first Vitest suite, 59/59 passing tests, typecheck, build, and live browser inspection). Next: **Fix 3: Import safety (C5, S7, S8)**.
+- **Fix 4: Data safety (C8, C9, S3, S4, S5, S14, S15)** — In progress.
+- **Fix 3: Import safety (C5, S7, S8)** — Complete (verified by failing-first Vitest suite, 65/65 passing tests, typecheck, build, and live browser upload/undo/re-post check).
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
@@ -34,6 +35,14 @@ Project build status across phases.
   - Added `src/lib/services/fix2-bills-settlements.test.ts` (all 6 tests reproduced exact failures before fix; 6/6 pass after fix including Invariant 3 on demo company).
   - Verified live on `http://localhost:3019`: Credit Note dropdown shows `INV/0022 · 19/11/2026 · Pending ₹13,070.00` etc.; Debit Note dropdown renders; cancelling `INV/0001` blocked with HTTP 409 naming `RCP/0002` + showing detach checkbox; `/parties`, `/reports/outstanding-receivable` (`₹1,14,378.00` pending on pre-Fix-2 demo DB where `CN/0001` of `₹296.00` was loaded before Fix 2), `/settings`, and `/reports/trial-balance` (Balanced: `₹21,80,993.34`) loaded cleanly.
   - Checks: `59/59` Vitest tests passed across 13 test files, `tsc --noEmit` 0 errors, `next build` clean across 61 routes.
+- **Fix 3: Import safety (C5, S7, S8):**
+  - Idempotency lookups in `postJournalVoucher`, `createItemVoucher`, and `createReceiptOrPayment` ignore `cancelled` vouchers; `cancelVoucher` clears `idempotency_key = null` (archiving the previous key in `audit_logs`) so re-posting after undo/cancel creates live vouchers cleanly without violating `uq_voucher_idempotency`.
+  - Duplicate bank row detection joins `vouchers` and compares ONLY against rows with `review_status = 'posted'` and live `vouchers.status = 'posted'` (never pending, skipped, confirmed, or undone rows).
+  - Statement parser (`src/lib/bank/parser.ts`) accepts `01/Nov/26`, `01.11.2026`, Excel Date cells, Excel serial date numbers, and richText; validates real calendar dates; reverses newest-first statements BEFORE inferring opening/closing balances and checking the running balance; never drops unreadable rows silently (persisted in `<storagePath>.unreadable.json` and shown in the review screen's "Could not read" panel).
+  - Non-AI bank matcher (`src/lib/bank/matcher.ts`) suggests `Bank Charges`, `Interest Received` / `Interest Paid`, and `Cash` (contra withdrawal/deposit) after user rules and fuzzy party matches.
+  - Added `src/lib/bank/fix3-import-safety.test.ts` (6/6 failed before fixes; 6/6 pass after). Updated `bank-import.test.ts` line 205 to match Fix 3 duplicate rule.
+  - Verified live on `http://localhost:3019/uploads` with `fix3-test.csv`: showed amber `Could not read 1 row(s)` panel for `BADDATE | UNREADABLE SAMPLE ROW`, non-AI suggestions (`Rule 84%` Bank Charges, `Rule 85%` Cash deposit/withdrawal), balanced summary (`Opening ₹1,000.00 + Credits ₹500.00 - Debits ₹300.00 = ₹1,200.00`), Post all 3 → Undo import → re-confirm 1 → live `Posted` voucher (`PMT/0014`) → final Undo import cleanly cancelled it.
+  - Checks: `65/65` Vitest tests passed across 14 test files, `tsc --noEmit` 0 errors, `next build` clean across 61 routes.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -44,13 +53,7 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 - Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`), placing Nov 2026 bills into `90+ days` (will also align default dates to `Asia/Kolkata` "today" in Fix 4).
 
-### Fix 3 (Pending) — Import safety (C5, S7, S8)
-- Idempotency checks (`bankrow_<id>`) still match cancelled vouchers after "Undo import", preventing re-posting.
-- Duplicate bank row detection compares against skipped/pending/undone rows instead of only currently posted rows.
-- Unreadable bank statement rows are silently dropped; `01/Nov/26`, `01.11.2026`, Excel date cells, and newest-first ordering need handling.
-- Non-AI suggestions for bank charges, interest, cash withdrawal/deposit are missing.
-
-### Fix 4 (Pending) — Data safety (C8, C9, S3, S4, S5, S14, S15)
+### Fix 4 (In Progress) — Data safety (C8, C9, S3, S4, S5, S14, S15)
 - Backup Restore does not yet validate SQLite magic/schema tables, make a timestamped safety copy first, or store relative upload paths.
 - No owner login/password protecting pages and API routes yet.
 - Impossible dates (e.g. `2026-02-31`) are not rejected at API level; default dates/ageing use UTC instead of `Asia/Kolkata`.

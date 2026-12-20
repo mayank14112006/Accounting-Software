@@ -123,6 +123,13 @@ function scorePartyFuzzy(narrationNorm: string, partyName: string): number {
   return 0;
 }
 
+export interface BuiltinLedgerSuggestions {
+  bankChargesAccountId?: string;
+  interestPaidAccountId?: string;
+  interestReceivedAccountId?: string;
+  cashAccountId?: string;
+}
+
 export function matchBankRow(input: {
   bankAccountId: string;
   narration: string;
@@ -132,6 +139,7 @@ export function matchBankRow(input: {
   rules: readonly BankRuleCandidate[];
   parties: readonly PartyCandidate[];
   suspenseAccountId: string;
+  builtinAccounts?: BuiltinLedgerSuggestions;
 }): BankRowMatchResult {
   const defaultVoucherType: "receipt" | "payment" =
     input.creditPaise > 0 ? "receipt" : "payment";
@@ -178,7 +186,91 @@ export function matchBankRow(input: {
     };
   }
 
-  // 3. Fallback to Suspense A/c (never silently guess)
+  // 3. Built-in obvious ledger suggestions (NO AI): bank charges, interest, cash withdrawal/deposit
+  const text = `${input.narration} ${input.referenceNo ?? ""}`;
+  const b = input.builtinAccounts;
+  if (b) {
+    if (
+      input.debitPaise > 0 &&
+      b.bankChargesAccountId &&
+      /bank\s*charg|sms\s*ch(?:a)?rg|annual\s*fee|ledger\s*folio|min(?:imum)?\s*bal(?:ance)?\s*charg|service\s*charg|card\s*fee|amc\s*charg|neft\s*charg|rtgs\s*charg|imps\s*charg|cheque\s*return\s*charg|chq\s*ret\s*charg|gst\s*on\s*charg/i.test(
+        text
+      )
+    ) {
+      return {
+        matchSource: "rule",
+        matchedRuleId: null,
+        suggestedAccountId: b.bankChargesAccountId,
+        suggestedPartyId: null,
+        suggestedVoucherType: "payment",
+        confidenceBps: 8400,
+      };
+    }
+
+    if (
+      input.creditPaise > 0 &&
+      b.interestReceivedAccountId &&
+      /\bint(?:erest)?\b|\bint\.?\s*cr\b/i.test(text)
+    ) {
+      return {
+        matchSource: "rule",
+        matchedRuleId: null,
+        suggestedAccountId: b.interestReceivedAccountId,
+        suggestedPartyId: null,
+        suggestedVoucherType: "receipt",
+        confidenceBps: 8200,
+      };
+    }
+
+    if (
+      input.debitPaise > 0 &&
+      b.interestPaidAccountId &&
+      /\bint(?:erest)?\b|\bod\s*int|\bloan\s*int|\bint\.?\s*dr\b/i.test(text)
+    ) {
+      return {
+        matchSource: "rule",
+        matchedRuleId: null,
+        suggestedAccountId: b.interestPaidAccountId,
+        suggestedPartyId: null,
+        suggestedVoucherType: "payment",
+        confidenceBps: 8200,
+      };
+    }
+
+    if (
+      input.debitPaise > 0 &&
+      b.cashAccountId &&
+      /cash\s*w\/?d|cash\s*withdr|atm\s*(?:cash|w\/?d|wdl|withdr)|self\s*(?:chq|cheque|cash)|cwdr/i.test(
+        text
+      )
+    ) {
+      return {
+        matchSource: "rule",
+        matchedRuleId: null,
+        suggestedAccountId: b.cashAccountId,
+        suggestedPartyId: null,
+        suggestedVoucherType: "contra",
+        confidenceBps: 8500,
+      };
+    }
+
+    if (
+      input.creditPaise > 0 &&
+      b.cashAccountId &&
+      /cash\s*dep|cdm\s*dep|by\s*cash|cash\s*cr\b/i.test(text)
+    ) {
+      return {
+        matchSource: "rule",
+        matchedRuleId: null,
+        suggestedAccountId: b.cashAccountId,
+        suggestedPartyId: null,
+        suggestedVoucherType: "contra",
+        confidenceBps: 8500,
+      };
+    }
+  }
+
+  // 4. Fallback to Suspense A/c (never silently guess)
   return {
     matchSource: "suspense",
     matchedRuleId: null,

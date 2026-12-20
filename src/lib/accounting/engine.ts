@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, eq, gte, lte, or } from "drizzle-orm";
+import { and, asc, eq, gte, lte, ne, or } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import {
   auditLogs,
@@ -492,12 +492,17 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
 
-    // Idempotency return if already posted
+    // Idempotency return if already posted (cancelled vouchers never satisfy an idempotency key)
     if (input.idempotencyKey) {
       const existingByKey = tdb
         .select()
         .from(vouchers)
-        .where(eq(vouchers.idempotencyKey, input.idempotencyKey))
+        .where(
+          and(
+            eq(vouchers.idempotencyKey, input.idempotencyKey),
+            ne(vouchers.status, "cancelled")
+          )
+        )
         .get();
       if (existingByKey) return existingByKey;
     }
@@ -692,6 +697,8 @@ export function cancelVoucher(
       .update(vouchers)
       .set({
         status: "cancelled",
+        // Release the unique idempotency key so re-posting after undo/cancel creates a live voucher
+        idempotencyKey: null,
         cancelledBy: input.actorName ?? "Owner",
         cancelledAt: now,
         cancelReason: input.reason ?? null,
@@ -706,7 +713,11 @@ export function cancelVoucher(
       entityId: voucher.id,
       action: "cancel",
       actorName: input.actorName ?? "Owner",
-      oldValue: { status: voucher.status, voucherNumber: voucher.voucherNumber },
+      oldValue: {
+        status: voucher.status,
+        voucherNumber: voucher.voucherNumber,
+        idempotencyKey: voucher.idempotencyKey,
+      },
       newValue: { status: "cancelled", voucherNumber: voucher.voucherNumber },
       reason: input.reason ?? null,
     });

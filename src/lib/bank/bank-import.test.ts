@@ -194,7 +194,8 @@ describe("Phase 3 bank statement parsing (SBI/HDFC/ICICI/Axis/Kotak + Excel), ru
       expect(posted.postedCount).toBe(2);
       expect(getTrialBalance(db, { businessId: DEFAULT_BUSINESS_ID }).isBalanced).toBe(true);
 
-      // Re-uploading exact same file must flag ALL 3 rows as duplicates
+      // Re-uploading exact same file must flag ONLY the 2 currently posted rows as duplicates
+      // (pending/unposted rows are NOT flagged as duplicates).
       const batch2 = await uploadAndProcessBankStatement(db, {
         businessId: DEFAULT_BUSINESS_ID,
         bankAccountId: bank.id,
@@ -202,7 +203,8 @@ describe("Phase 3 bank statement parsing (SBI/HDFC/ICICI/Axis/Kotak + Excel), ru
         mimeType: "text/csv",
         buffer: buf,
       });
-      expect(batch2.rows.every((r) => r.isDuplicate)).toBe(true);
+      expect(batch2.rows.filter((r) => r.isDuplicate).length).toBe(2);
+      expect(batch2.rows.filter((r) => !r.isDuplicate).length).toBe(1);
 
       // Undo batch1 -> cancels vouchers, restores TB to 0 & balanced
       const undone = undoBankBatchImport(db, DEFAULT_BUSINESS_ID, batch1.batch.id);

@@ -30,8 +30,17 @@ export interface ParsedBankRow {
   rawJson: string;
 }
 
+export interface UnreadableBankRow {
+  rowNumber: number; // 1-based row number in the spreadsheet
+  rawText: string;
+  reason: string;
+  rawCells: string[];
+}
+
 export interface ParsedStatementResult {
   rows: ParsedBankRow[];
+  unreadableRows: UnreadableBankRow[];
+  wasReversedOrder: boolean;
   openingBalancePaise: number | null;
   closingBalancePaise: number | null;
   computedClosingPaise: number | null;
@@ -85,8 +94,32 @@ export async function readSpreadsheetGrid(
           const mm = String(val.getUTCMonth() + 1).padStart(2, "0");
           const yyyy = val.getUTCFullYear();
           str = `${dd}/${mm}/${yyyy}`;
+        } else if (
+          typeof val === "number" &&
+          val > 25000 &&
+          val < 80000 &&
+          typeof cell.numFmt === "string" &&
+          /[dmy]/i.test(cell.numFmt)
+        ) {
+          // Excel serial date (epoch 1899-12-30)
+          const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(val) * 86400000);
+          const dd = String(dt.getUTCDate()).padStart(2, "0");
+          const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+          const yyyy = dt.getUTCFullYear();
+          str = `${dd}/${mm}/${yyyy}`;
+        } else if (val && typeof val === "object" && "richText" in val) {
+          const parts = (val as { richText?: Array<{ text?: string }> }).richText ?? [];
+          str = parts.map((p) => p.text ?? "").join("");
         } else if (val && typeof val === "object" && "result" in val) {
-          str = String((val as { result?: unknown }).result ?? "");
+          const res = (val as { result?: unknown }).result;
+          if (res instanceof Date) {
+            const dd = String(res.getUTCDate()).padStart(2, "0");
+            const mm = String(res.getUTCMonth() + 1).padStart(2, "0");
+            const yyyy = res.getUTCFullYear();
+            str = `${dd}/${mm}/${yyyy}`;
+          } else {
+            str = String(res ?? "");
+          }
         } else if (val && typeof val === "object" && "text" in val) {
           str = String((val as { text?: unknown }).text ?? "");
         } else if (val !== null && val !== undefined) {
@@ -123,20 +156,38 @@ const MONTH_MAP: Record<string, string> = {
   dec: "12",
 };
 
+function isValidCalendarDate(yearStr: string, monthStr: string, dayStr: string): boolean {
+  const y = Number.parseInt(yearStr, 10);
+  const m = Number.parseInt(monthStr, 10);
+  const d = Number.parseInt(dayStr, 10);
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
 /**
  * Parses common Indian bank statement dates into ISO YYYY-MM-DD:
- * - DD/MM/YYYY, DD-MM-YYYY, DD/MM/YY, DD-MM-YY
- * - DD MMM YYYY (e.g. "03 Nov 2026" for SBI)
+ * - DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY, DD-MM-YY, DD.MM.YY
+ * - DD MMM YYYY, DD/Nov/26, DD-Nov-2026
  * - YYYY-MM-DD
+ * Rejects impossible calendar dates (e.g. 31/02/2026).
  */
 export function parseBankDate(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
 
   const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  if (isoMatch) {
+    return isValidCalendarDate(isoMatch[1]!, isoMatch[2]!, isoMatch[3]!)
+      ? `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`
+      : null;
+  }
 
-  const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  const dmyMatch = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (dmyMatch) {
     const day = dmyMatch[1]!.padStart(2, "0");
     const month = dmyMatch[2]!.padStart(2, "0");
@@ -145,21 +196,20 @@ export function parseBankDate(raw: string): string | null {
       const n = Number.parseInt(year, 10);
       year = String(n >= 70 ? 1900 + n : 2000 + n);
     }
-    const mNum = Number.parseInt(month, 10);
-    const dNum = Number.parseInt(day, 10);
-    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
-      return `${year}-${month}-${day}`;
-    }
+    return isValidCalendarDate(year, month, day) ? `${year}-${month}-${day}` : null;
   }
 
-  const dMonYMatch = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  const dMonYMatch = s.match(/^(\d{1,2})[\s\-\/\.]([A-Za-z]{3,9})[\s\-\/\.](\d{2,4})$/);
   if (dMonYMatch) {
     const day = dMonYMatch[1]!.padStart(2, "0");
     const monKey = dMonYMatch[2]!.slice(0, 3).toLowerCase();
     const month = MONTH_MAP[monKey];
     let year = dMonYMatch[3]!;
-    if (year.length === 2) year = `20${year}`;
-    if (month) return `${year}-${month}-${day}`;
+    if (year.length === 2) {
+      const n = Number.parseInt(year, 10);
+      year = String(n >= 70 ? 1900 + n : 2000 + n);
+    }
+    if (month && isValidCalendarDate(year, month, day)) return `${year}-${month}-${day}`;
   }
 
   return null;
@@ -310,29 +360,48 @@ export function parseBankStatementGrid(
   }
 
   const rows: ParsedBankRow[] = [];
-  let openingBalancePaise: number | null = null;
-  let lastBalancePaise: number | null = null;
+  const unreadableRows: UnreadableBankRow[] = [];
+  let explicitOpeningBalancePaise: number | null = null;
+  let explicitClosingBalancePaise: number | null = null;
   let totalDebitPaise = 0;
   let totalCreditPaise = 0;
 
   for (let i = mapping.headerRowIndex + 1; i < grid.length; i++) {
     const rawRow = grid[i]!;
+    if (rawRow.every((c) => c.trim() === "")) continue;
+
     const rawDate = rawRow[dateIdx] ?? "";
     const narration = (rawRow[narrIdx] ?? "").trim();
     const balanceRaw = balIdx >= 0 ? rawRow[balIdx] : undefined;
     const balancePaise = balanceRaw && balanceRaw.trim() !== "" ? parseBankAmountPaise(balanceRaw) : null;
+    const rawText = rawRow.filter((c) => c.trim() !== "").join(" | ");
 
     // Detect explicit Opening Balance row (HDFC, SBI, Axis)
     if (/opening\s*balance|b\/f|brought\s*forward/i.test(narration)) {
       if (balancePaise !== null) {
-        openingBalancePaise = balancePaise;
-        lastBalancePaise = balancePaise;
+        explicitOpeningBalancePaise = balancePaise;
+      }
+      continue;
+    }
+
+    // Detect explicit Closing Balance / statement summary row
+    if (/^closing\s*balance\b|^c\/f\b|^carried\s*forward\b|^statement\s*summary\b|^grand\s*total\b/i.test(narration)) {
+      if (balancePaise !== null) {
+        explicitClosingBalancePaise = balancePaise;
       }
       continue;
     }
 
     const txnDate = parseBankDate(rawDate);
-    if (!txnDate) continue;
+    if (!txnDate) {
+      unreadableRows.push({
+        rowNumber: i + 1,
+        rawText,
+        reason: rawDate.trim() ? `Could not read date "${rawDate.trim()}"` : "Missing transaction date",
+        rawCells: [...rawRow],
+      });
+      continue;
+    }
 
     let debitPaise = 0;
     let creditPaise = 0;
@@ -352,17 +421,19 @@ export function parseBankStatementGrid(
       }
     }
 
-    if (debitPaise === 0 && creditPaise === 0) continue;
-
-    // Infer opening balance from first row if no explicit opening row existed
-    if (openingBalancePaise === null && balancePaise !== null && rows.length === 0) {
-      openingBalancePaise = balancePaise - creditPaise + debitPaise;
+    if (debitPaise === 0 && creditPaise === 0) {
+      unreadableRows.push({
+        rowNumber: i + 1,
+        rawText,
+        reason: "Could not read a valid debit or credit amount",
+        rawCells: [...rawRow],
+      });
+      continue;
     }
 
     const referenceNo = refIdx >= 0 ? ((rawRow[refIdx] ?? "").trim() || null) : null;
     totalDebitPaise += debitPaise;
     totalCreditPaise += creditPaise;
-    if (balancePaise !== null) lastBalancePaise = balancePaise;
 
     rows.push({
       rowIndex: rows.length,
@@ -384,6 +455,45 @@ export function parseBankStatementGrid(
     });
   }
 
+  // Detect newest-first statements and normalize to chronological order BEFORE balance check
+  let wasReversedOrder = false;
+  if (rows.length >= 2) {
+    let ascPairs = 0;
+    let descPairs = 0;
+    for (let i = 1; i < rows.length; i++) {
+      const prev = rows[i - 1]!.txnDate;
+      const cur = rows[i]!.txnDate;
+      if (cur > prev) ascPairs += 1;
+      else if (cur < prev) descPairs += 1;
+    }
+    if (descPairs > ascPairs || (descPairs > 0 && rows[0]!.txnDate > rows[rows.length - 1]!.txnDate)) {
+      rows.reverse();
+      rows.forEach((r, idx) => {
+        r.rowIndex = idx;
+      });
+      wasReversedOrder = true;
+    }
+  }
+
+  // Infer opening balance from first chronological row if no explicit opening row existed
+  const firstWithBal = rows.find((r) => r.balancePaise !== null);
+  const openingBalancePaise =
+    explicitOpeningBalancePaise !== null
+      ? explicitOpeningBalancePaise
+      : firstWithBal && firstWithBal.balancePaise !== null
+        ? firstWithBal.balancePaise - firstWithBal.creditPaise + firstWithBal.debitPaise
+        : null;
+
+  let lastBalancePaise: number | null = explicitClosingBalancePaise;
+  if (lastBalancePaise === null) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i]!.balancePaise !== null) {
+        lastBalancePaise = rows[i]!.balancePaise;
+        break;
+      }
+    }
+  }
+
   const computedClosingPaise =
     openingBalancePaise !== null ? openingBalancePaise + totalCreditPaise - totalDebitPaise : null;
   const closingBalancePaise = lastBalancePaise;
@@ -394,6 +504,8 @@ export function parseBankStatementGrid(
 
   return {
     rows,
+    unreadableRows,
+    wasReversedOrder,
     openingBalancePaise,
     closingBalancePaise,
     computedClosingPaise,

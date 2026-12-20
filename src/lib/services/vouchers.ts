@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
 import {
@@ -211,12 +211,17 @@ export function createItemVoucher(
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
 
-    // Idempotency check
+    // Idempotency check (cancelled vouchers never satisfy an idempotency key)
     if (input.idempotencyKey) {
       const existing = tdb
         .select()
         .from(vouchers)
-        .where(eq(vouchers.idempotencyKey, input.idempotencyKey))
+        .where(
+          and(
+            eq(vouchers.idempotencyKey, input.idempotencyKey),
+            ne(vouchers.status, "cancelled")
+          )
+        )
         .get();
       if (existing) return { voucher: existing, warnings: [] };
     }
@@ -1017,7 +1022,12 @@ export function createReceiptOrPayment(
       const existing = tdb
         .select()
         .from(vouchers)
-        .where(eq(vouchers.idempotencyKey, input.idempotencyKey))
+        .where(
+          and(
+            eq(vouchers.idempotencyKey, input.idempotencyKey),
+            ne(vouchers.status, "cancelled")
+          )
+        )
         .get();
       if (existing) return existing;
     }

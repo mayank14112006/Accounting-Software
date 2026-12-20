@@ -4,7 +4,7 @@ import path from "node:path";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { attachments } from "@/db/schema/core.ts";
-import { accountGroups, accounts, parties } from "@/db/schema/accounting.ts";
+import { accountGroups, accounts, parties, vouchers } from "@/db/schema/accounting.ts";
 import {
   bankAccounts,
   bankColumnMappings,
@@ -24,6 +24,7 @@ import {
   parseBankStatementGrid,
   readSpreadsheetGrid,
   type ColumnMappingSpec,
+  type UnreadableBankRow,
 } from "../bank/parser.ts";
 import {
   matchBankRow,
@@ -247,16 +248,61 @@ export function deleteBankRule(db: AppDb, businessId: string, ruleId: string) {
   return { ok: true };
 }
 
+function unreadableSidecarPath(storagePath: string): string {
+  return `${storagePath}.unreadable.json`;
+}
+
+function saveUnreadableRows(storagePath: string, rows: readonly UnreadableBankRow[]): void {
+  try {
+    const file = unreadableSidecarPath(storagePath);
+    if (rows.length === 0) {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    } else {
+      fs.writeFileSync(file, JSON.stringify(rows), "utf8");
+    }
+  } catch {
+    // Non-fatal sidecar persistence failure
+  }
+}
+
+function loadUnreadableRows(storagePath: string): UnreadableBankRow[] {
+  try {
+    const file = unreadableSidecarPath(storagePath);
+    if (!fs.existsSync(file)) return [];
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(parsed) ? (parsed as UnreadableBankRow[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function populateBatchRows(
   db: AppDb,
   businessId: string,
   batchId: string,
   bankAccountId: string,
   grid: readonly string[][],
-  mapping: ColumnMappingSpec
+  mapping: ColumnMappingSpec,
+  attachmentStoragePath?: string
 ) {
   const parsed = parseBankStatementGrid(grid, mapping);
+  if (attachmentStoragePath) {
+    saveUnreadableRows(attachmentStoragePath, parsed.unreadableRows);
+  }
   const suspenseAcc = getAccountByCode(db, businessId, "SUSPENSE");
+  const safeGetAccId = (code: string): string | undefined => {
+    try {
+      return getAccountByCode(db, businessId, code).id;
+    } catch {
+      return undefined;
+    }
+  };
+  const builtinAccounts = {
+    bankChargesAccountId: safeGetAccId("BANK_CHARGES"),
+    interestPaidAccountId: safeGetAccId("INTEREST_PAID"),
+    interestReceivedAccountId: safeGetAccId("INTEREST_RECEIVED"),
+    cashAccountId: safeGetAccId("CASH"),
+  };
 
   const activeRules: BankRuleCandidate[] = db
     .select()
@@ -293,15 +339,19 @@ function populateBatchRows(
       type: p.type as PartyCandidate["type"],
     }));
 
-  // Existing fingerprints for duplicate detection across prior batches of same bank account
+  // Existing fingerprints for duplicate detection: ONLY compare against currently POSTED rows
+  // with a LIVE (non-cancelled) voucher — never skipped, pending, confirmed, or undone batches.
   const existingFingerprints = new Set(
     db
       .select({ fp: bankRows.rowFingerprint })
       .from(bankRows)
+      .innerJoin(vouchers, eq(bankRows.postedVoucherId, vouchers.id))
       .where(
         and(
           eq(bankRows.businessId, businessId),
-          eq(bankRows.bankAccountId, bankAccountId)
+          eq(bankRows.bankAccountId, bankAccountId),
+          eq(bankRows.reviewStatus, "posted"),
+          eq(vouchers.status, "posted")
         )
       )
       .all()
@@ -329,6 +379,7 @@ function populateBatchRows(
       rules: activeRules,
       parties: partyList,
       suspenseAccountId: suspenseAcc.id,
+      builtinAccounts,
     });
 
     if (match.matchSource !== "suspense") {
@@ -490,7 +541,7 @@ export async function uploadAndProcessBankStatement(
       : detected.mapping;
 
     if (mapping) {
-      populateBatchRows(db, input.businessId, batchId, bank.id, grid, mapping);
+      populateBatchRows(db, input.businessId, batchId, bank.id, grid, mapping, storagePath);
     }
 
     writeAuditLog(db, {
@@ -595,7 +646,7 @@ export async function applyManualMappingAndParse(
     }
   }
 
-  populateBatchRows(db, businessId, batchId, batch.bankAccountId, grid, mapping);
+  populateBatchRows(db, businessId, batchId, batch.bankAccountId, grid, mapping, att.storagePath);
   return getUploadBatchDetail(db, businessId, batchId);
 }
 
@@ -680,6 +731,8 @@ export async function getUploadBatchDetail(
     totalCreditPaise += r.creditPaise;
   }
 
+  const unreadableRows = loadUnreadableRows(att.storagePath);
+
   return {
     batch: {
       ...batch,
@@ -689,6 +742,7 @@ export async function getUploadBatchDetail(
     },
     bankAccount: bank,
     rows,
+    unreadableRows,
     mappingPreview,
   };
 }
