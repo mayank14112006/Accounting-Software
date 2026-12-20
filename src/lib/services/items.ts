@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { financialYears } from "@/db/schema/core.ts";
 import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inventory.ts";
@@ -50,20 +50,19 @@ export interface ItemWithUnit {
 }
 
 function getExactStockValuesByItem(db: AppDb, businessId: string): Map<string, number> {
-  const movs = db
+  const rows = db
     .select({
       itemId: stockMovements.itemId,
-      qtyMilli: stockMovements.qtyMilli,
-      valuePaise: stockMovements.valuePaise,
+      val: sql<number>`COALESCE(SUM(CASE WHEN ${stockMovements.qtyMilli} >= 0 THEN ${stockMovements.valuePaise} ELSE -${stockMovements.valuePaise} END), 0)`,
     })
     .from(stockMovements)
     .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.isReversed, 0)))
+    .groupBy(stockMovements.itemId)
     .all();
 
   const totals = new Map<string, number>();
-  for (const m of movs) {
-    const signed = m.qtyMilli >= 0 ? m.valuePaise : -m.valuePaise;
-    totals.set(m.itemId, (totals.get(m.itemId) ?? 0) + signed);
+  for (const r of rows) {
+    totals.set(r.itemId, Number(r.val));
   }
   return totals;
 }
@@ -80,78 +79,167 @@ export function listUnits(db: AppDb, businessId: string) {
 export function listItems(
   db: AppDb,
   businessId: string,
-  filters?: { search?: string; lowStockOnly?: boolean; itemType?: "goods" | "service"; includeInactive?: boolean }
+  filters?: {
+    search?: string;
+    lowStockOnly?: boolean;
+    itemType?: "goods" | "service";
+    includeInactive?: boolean;
+    limit?: number;
+  }
 ): ItemWithUnit[] {
-  const rows = db
-    .select({
-      item: items,
-      unitCode: units.code,
-      unitName: units.name,
-    })
-    .from(items)
-    .innerJoin(units, eq(items.baseUnitId, units.id))
-    .where(eq(items.businessId, businessId))
-    .orderBy(asc(items.name))
-    .all();
+  return listItemsPaged(db, businessId, {
+    search: filters?.search,
+    lowStockOnly: filters?.lowStockOnly,
+    itemType: filters?.itemType,
+    includeInactive: filters?.includeInactive,
+    page: 1,
+    pageSize: filters?.limit ?? 10_000,
+  }).rows;
+}
 
-  const stockValues = getExactStockValuesByItem(db, businessId);
+export function listItemsPaged(
+  db: AppDb,
+  businessId: string,
+  filters?: {
+    search?: string;
+    lowStockOnly?: boolean;
+    itemType?: "goods" | "service";
+    includeInactive?: boolean;
+    page?: number;
+    pageSize?: number;
+    sort?: "name_asc" | "name_desc" | "qty_asc" | "qty_desc" | "value_desc";
+  }
+): {
+  rows: ItemWithUnit[];
+  totalCount: number;
+  totalStockValuePaise: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+} {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const page = Math.max(1, filters?.page ?? 1);
+  const pageSize = Math.max(1, Math.min(10_000, filters?.pageSize ?? 50));
+  const offset = (page - 1) * pageSize;
+
+  const whereParts: string[] = ["i.business_id = ?"];
+  const params: unknown[] = [businessId];
+
+  if (!filters?.includeInactive) whereParts.push("i.is_active = 1");
+  if (filters?.itemType) {
+    whereParts.push("i.item_type = ?");
+    params.push(filters.itemType);
+  }
+  if (filters?.lowStockOnly) {
+    whereParts.push("i.item_type = 'goods' AND i.low_stock_milli > 0 AND i.current_qty_milli <= i.low_stock_milli");
+  }
   const query = filters?.search?.trim().toLowerCase() ?? "";
+  if (query) {
+    const like = `%${query}%`;
+    whereParts.push(
+      "(LOWER(i.name) LIKE ? OR LOWER(COALESCE(i.sku, '')) LIKE ? OR LOWER(COALESCE(i.hsn_sac, '')) LIKE ?)"
+    );
+    params.push(like, like, like);
+  }
 
-  return rows
-    .filter(({ item }) => {
-      if (!filters?.includeInactive && item.isActive === 0) return false;
-      if (filters?.itemType && item.itemType !== filters.itemType) return false;
-      const isLow =
-        item.itemType === "goods" &&
-        item.lowStockMilli > 0 &&
-        item.currentQtyMilli <= item.lowStockMilli;
-      if (filters?.lowStockOnly && !isLow) return false;
-      if (query) {
-        const hay = `${item.name} ${item.sku ?? ""} ${item.hsnSac ?? ""}`.toLowerCase();
-        if (!hay.includes(query)) return false;
-      }
-      return true;
-    })
-    .map(({ item, unitCode, unitName }) => {
-      const stockValuePaise =
-        item.itemType === "goods" ? (stockValues.get(item.id) ?? 0) : 0;
-      const isLowStock =
-        item.itemType === "goods" &&
-        item.lowStockMilli > 0 &&
-        item.currentQtyMilli <= item.lowStockMilli;
+  const whereSql = whereParts.join(" AND ");
+  const aggRow = sqlite
+    .prepare(
+      `
+      SELECT
+        COUNT(*) AS cnt,
+        COALESCE(SUM(CASE WHEN i.item_type = 'goods' THEN COALESCE(sv.stock_val, 0) ELSE 0 END), 0) AS total_val
+      FROM items i
+      LEFT JOIN (
+        SELECT item_id, SUM(CASE WHEN qty_milli >= 0 THEN value_paise ELSE -value_paise END) AS stock_val
+        FROM stock_movements
+        WHERE business_id = ? AND is_reversed = 0
+        GROUP BY item_id
+      ) sv ON sv.item_id = i.id
+      WHERE ${whereSql}
+      `
+    )
+    .get(businessId, ...params) as { cnt: number; total_val: number };
 
-      return {
-        id: item.id,
-        businessId: item.businessId,
-        sku: item.sku,
-        name: item.name,
-        description: item.description,
-        hsnSac: item.hsnSac,
-        itemType: item.itemType as "goods" | "service",
-        taxability: item.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst",
-        gstRateBps: item.gstRateBps,
-        cessRateBps: item.cessRateBps,
-        baseUnitId: item.baseUnitId,
-        unitCode,
-        unitName,
-        saleRateTenK: item.saleRateTenK,
-        purchaseRateTenK: item.purchaseRateTenK,
-        isTaxInclusiveSale: item.isTaxInclusiveSale === 1,
-        isTaxInclusivePurchase: item.isTaxInclusivePurchase === 1,
-        openingQtyMilli: item.openingQtyMilli,
-        openingRateTenK: item.openingRateTenK,
-        openingValuePaise: item.openingValuePaise,
-        currentQtyMilli: item.currentQtyMilli,
-        avgCostTenK: item.avgCostTenK,
-        stockValuePaise,
-        lowStockMilli: item.lowStockMilli,
-        isLowStock,
-        isActive: item.isActive === 1,
-        isDemo: item.isDemo === 1,
-        createdAt: item.createdAt,
-        updatedAt: item.updatedAt,
-      };
-    });
+  const totalCount = Number(aggRow?.cnt ?? 0);
+  const totalStockValuePaise = Number(aggRow?.total_val ?? 0);
+
+  let orderSql = "i.name COLLATE NOCASE ASC";
+  if (filters?.sort === "name_desc") orderSql = "i.name COLLATE NOCASE DESC";
+  else if (filters?.sort === "qty_asc") orderSql = "i.current_qty_milli ASC, i.name COLLATE NOCASE ASC";
+  else if (filters?.sort === "qty_desc") orderSql = "i.current_qty_milli DESC, i.name COLLATE NOCASE ASC";
+  else if (filters?.sort === "value_desc") orderSql = "COALESCE(sv.stock_val, 0) DESC, i.name COLLATE NOCASE ASC";
+
+  const rows = sqlite
+    .prepare(
+      `
+      SELECT
+        i.*,
+        u.code AS unit_code,
+        u.name AS unit_name,
+        COALESCE(sv.stock_val, 0) AS stock_val
+      FROM items i
+      INNER JOIN units u ON u.id = i.base_unit_id
+      LEFT JOIN (
+        SELECT item_id, SUM(CASE WHEN qty_milli >= 0 THEN value_paise ELSE -value_paise END) AS stock_val
+        FROM stock_movements
+        WHERE business_id = ? AND is_reversed = 0
+        GROUP BY item_id
+      ) sv ON sv.item_id = i.id
+      WHERE ${whereSql}
+      ORDER BY ${orderSql}
+      LIMIT ? OFFSET ?
+      `
+    )
+    .all(businessId, ...params, pageSize, offset) as Array<Record<string, unknown>>;
+
+  void getExactStockValuesByItem;
+
+  const mapped: ItemWithUnit[] = rows.map((r) => {
+    const itemType = r.item_type as "goods" | "service";
+    const lowStockMilli = Number(r.low_stock_milli ?? 0);
+    const currentQtyMilli = Number(r.current_qty_milli ?? 0);
+    return {
+      id: String(r.id),
+      businessId: String(r.business_id),
+      sku: (r.sku as string | null) ?? null,
+      name: String(r.name),
+      description: (r.description as string | null) ?? null,
+      hsnSac: (r.hsn_sac as string | null) ?? null,
+      itemType,
+      taxability: r.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst",
+      gstRateBps: Number(r.gst_rate_bps ?? 0),
+      cessRateBps: Number(r.cess_rate_bps ?? 0),
+      baseUnitId: String(r.base_unit_id),
+      unitCode: String(r.unit_code),
+      unitName: String(r.unit_name),
+      saleRateTenK: Number(r.sale_rate_ten_k ?? 0),
+      purchaseRateTenK: Number(r.purchase_rate_ten_k ?? 0),
+      isTaxInclusiveSale: Number(r.is_tax_inclusive_sale) === 1,
+      isTaxInclusivePurchase: Number(r.is_tax_inclusive_purchase) === 1,
+      openingQtyMilli: Number(r.opening_qty_milli ?? 0),
+      openingRateTenK: Number(r.opening_rate_ten_k ?? 0),
+      openingValuePaise: Number(r.opening_value_paise ?? 0),
+      currentQtyMilli,
+      avgCostTenK: Number(r.avg_cost_ten_k ?? 0),
+      stockValuePaise: itemType === "goods" ? Number(r.stock_val ?? 0) : 0,
+      lowStockMilli,
+      isLowStock: itemType === "goods" && lowStockMilli > 0 && currentQtyMilli <= lowStockMilli,
+      isActive: Number(r.is_active) === 1,
+      isDemo: Number(r.is_demo) === 1,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  });
+
+  return {
+    rows: mapped,
+    totalCount,
+    totalStockValuePaise,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+  };
 }
 
 export function getItemById(db: AppDb, businessId: string, itemId: string): ItemWithUnit {
@@ -553,8 +641,10 @@ export function recordStockAdjustment(
       })
       .run();
 
-    const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId);
-    syncStockJournalLinesForItem(tdb, businessId, itemId);
+    const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
+      fromDate: input.adjustmentDate,
+    });
+    syncStockJournalLinesForItem(tdb, businessId, itemId, recalc.changedVoucherIds);
 
     writeAuditLog(tdb, {
       businessId,

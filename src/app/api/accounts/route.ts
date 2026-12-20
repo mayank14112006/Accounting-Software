@@ -20,7 +20,13 @@ export async function GET(req: NextRequest) {
     if (req.nextUrl.searchParams.get("all") === "true") {
       return NextResponse.json({ accounts: listAllLedgers(db, businessId) });
     }
-    return NextResponse.json({ accounts: listAccountsForPicker(db, businessId) });
+    const search = req.nextUrl.searchParams.get("search") ?? undefined;
+    const limitRaw = req.nextUrl.searchParams.get("limit");
+    const limit = limitRaw ? Math.max(1, Math.min(200, Number(limitRaw) || 30)) : undefined;
+    const onlyNonParty = req.nextUrl.searchParams.get("onlyNonParty") === "true";
+    return NextResponse.json({
+      accounts: listAccountsForPicker(db, businessId, { search, limit, onlyNonParty }),
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

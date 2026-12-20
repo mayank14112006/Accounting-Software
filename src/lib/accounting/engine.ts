@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, eq, gte, lte, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import {
   auditLogs,
@@ -689,9 +689,16 @@ export function cancelVoucher(
         .run();
 
       const itemIds = new Set(affectedMovements.map((m) => m.itemId));
+      const minDateByItem = new Map<string, string>();
+      for (const m of affectedMovements) {
+        const cur = minDateByItem.get(m.itemId);
+        if (!cur || m.movementDate < cur) minDateByItem.set(m.itemId, m.movementDate);
+      }
       for (const itemId of itemIds) {
-        recalculateAndPersistItemStock(tdb, input.businessId, itemId);
-        syncStockJournalLinesForItem(tdb, input.businessId, itemId);
+        const recalc = recalculateAndPersistItemStock(tdb, input.businessId, itemId, {
+          fromDate: minDateByItem.get(itemId),
+        });
+        syncStockJournalLinesForItem(tdb, input.businessId, itemId, recalc.changedVoucherIds);
       }
     }
 
@@ -729,8 +736,9 @@ export function cancelVoucher(
 }
 
 /**
- * Replays an item's entire stock movement history in deterministic order,
- * persists updated running snapshots and item current qty / avg cost.
+ * Replays an item's stock movement history in deterministic order (incrementally from
+ * `options.fromDate` when supplied), persists ONLY changed rows, and returns the
+ * voucher IDs whose computed value or COGS actually changed.
  *
  * For `sales_return` movements whose voucher does NOT reference a specific sale
  * invoice, `unitRateTenK` is passed as `0` so the return always re-enters at the
@@ -739,17 +747,69 @@ export function cancelVoucher(
 export function recalculateAndPersistItemStock(
   db: AppDb,
   businessId: string,
-  itemId: string
+  itemId: string,
+  options?: { fromDate?: string }
 ): {
   finalQtyMilli: number;
   finalValuePaise: number;
   finalAvgCostTenK: number;
   hasNegativeStock: boolean;
+  changedVoucherIds: string[];
 } {
+  let initialState:
+    | {
+        runningQtyMilli: number;
+        runningValuePaise: number;
+        runningAvgCostTenK: number;
+        hasNegativeStock: boolean;
+      }
+    | undefined;
+
+  if (options?.fromDate) {
+    const prev = db
+      .select({
+        runningQtyMilli: stockMovements.runningQtyMilli,
+        runningValuePaise: stockMovements.runningValuePaise,
+        runningAvgCostTenK: stockMovements.runningAvgCostTenK,
+      })
+      .from(stockMovements)
+      .where(
+        and(
+          eq(stockMovements.businessId, businessId),
+          eq(stockMovements.itemId, itemId),
+          lt(stockMovements.movementDate, options.fromDate)
+        )
+      )
+      .orderBy(
+        desc(stockMovements.movementDate),
+        desc(stockMovements.movementSeq),
+        desc(stockMovements.id)
+      )
+      .limit(1)
+      .get();
+
+    if (prev) {
+      initialState = {
+        runningQtyMilli: prev.runningQtyMilli,
+        runningValuePaise: prev.runningValuePaise,
+        runningAvgCostTenK: prev.runningAvgCostTenK,
+        hasNegativeStock: prev.runningQtyMilli < 0,
+      };
+    }
+  }
+
   const rows = db
     .select()
     .from(stockMovements)
-    .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId)))
+    .where(
+      options?.fromDate
+        ? and(
+            eq(stockMovements.businessId, businessId),
+            eq(stockMovements.itemId, itemId),
+            gte(stockMovements.movementDate, options.fromDate)
+          )
+        : and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId))
+    )
     .orderBy(
       asc(stockMovements.movementDate),
       asc(stockMovements.movementSeq),
@@ -757,6 +817,7 @@ export function recalculateAndPersistItemStock(
     )
     .all();
 
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const refVoucherById = new Map<string, string | null>();
   for (const r of rows) {
     if (r.movementType === "sales_return" && r.voucherId && !refVoucherById.has(r.voucherId)) {
@@ -784,10 +845,34 @@ export function recalculateAndPersistItemStock(
         hasRefCost,
         isReversed: r.isReversed === 1,
       };
-    })
+    }),
+    initialState
   );
 
+  const changedVoucherIdSet = new Set<string>();
   for (const snap of recalc.timeline) {
+    const prev = rowById.get(snap.id);
+    if (
+      prev &&
+      prev.unitRateTenK === snap.unitRateTenK &&
+      prev.valuePaise === snap.valuePaise &&
+      prev.runningQtyMilli === snap.runningQtyMilli &&
+      prev.runningValuePaise === snap.runningValuePaise &&
+      prev.runningAvgCostTenK === snap.runningAvgCostTenK &&
+      prev.cogsPaise === snap.cogsPaise
+    ) {
+      continue;
+    }
+
+    if (
+      prev &&
+      prev.voucherId &&
+      prev.isReversed === 0 &&
+      (prev.cogsPaise !== snap.cogsPaise || prev.valuePaise !== snap.valuePaise)
+    ) {
+      changedVoucherIdSet.add(prev.voucherId);
+    }
+
     db.update(stockMovements)
       .set({
         unitRateTenK: snap.unitRateTenK,
@@ -815,41 +900,50 @@ export function recalculateAndPersistItemStock(
     finalValuePaise: recalc.finalValuePaise,
     finalAvgCostTenK: recalc.finalAvgCostTenK,
     hasNegativeStock: recalc.hasNegativeStock,
+    changedVoucherIds: [...changedVoucherIdSet],
   };
 }
 
 /**
- * Synchronizes COGS / Stock-in-Hand journal lines for ALL live (posted) vouchers
+ * Synchronizes COGS / Stock-in-Hand journal lines for live (posted) vouchers
  * touched by an item's stock movements (`sales`, `credit_note`, `adjustment_out`)
  * whenever a back-dated entry or cancellation changes weighted-average cost.
  *
- * Guarantees Invariant 2 (Stock-in-Hand ledger === Stock Summary value)
- * and C6 (cancelled back-dated purchase re-syncs later sales' COGS journals).
+ * When `onlyVoucherIds` is provided, only those vouchers are inspected and updated
+ * (O(changed) instead of O(history)).
  */
 export function syncStockJournalLinesForItem(
   db: AppDb,
   businessId: string,
-  itemId: string
+  itemId: string,
+  onlyVoucherIds?: readonly string[]
 ): void {
+  let voucherIds: string[];
+  if (onlyVoucherIds !== undefined) {
+    voucherIds = [...new Set(onlyVoucherIds.filter(Boolean))];
+    if (voucherIds.length === 0) return;
+  } else {
+    const activeMovs = db
+      .select({ voucherId: stockMovements.voucherId })
+      .from(stockMovements)
+      .where(
+        and(
+          eq(stockMovements.businessId, businessId),
+          eq(stockMovements.itemId, itemId),
+          eq(stockMovements.isReversed, 0)
+        )
+      )
+      .all();
+
+    voucherIds = [
+      ...new Set(activeMovs.map((m) => m.voucherId).filter((id): id is string => Boolean(id))),
+    ];
+    if (voucherIds.length === 0) return;
+  }
+
   const cogsAcc = getAccountByCode(db, businessId, "COGS");
   const stockAcc = getAccountByCode(db, businessId, "STOCK");
   const adjAcc = getAccountByCode(db, businessId, "STOCK_ADJ");
-
-  const activeMovs = db
-    .select()
-    .from(stockMovements)
-    .where(
-      and(
-        eq(stockMovements.businessId, businessId),
-        eq(stockMovements.itemId, itemId),
-        eq(stockMovements.isReversed, 0)
-      )
-    )
-    .all();
-
-  const voucherIds = [
-    ...new Set(activeMovs.map((m) => m.voucherId).filter((id): id is string => Boolean(id))),
-  ];
 
   for (const vId of voucherIds) {
     const voucher = db
@@ -1038,12 +1132,15 @@ export interface AccountLedgerResult {
   totalCreditPaise: number;
   closingBalancePaise: number;
   closingBalanceSide: "dr" | "cr";
+  totalCount: number;
+  page: number;
+  pageSize: number;
   entries: LedgerEntryRow[];
 }
 
 /**
- * Computes a complete Tally-style ledger for any account (including party and bank ledgers)
- * with opening balance brought forward, running balance, and explicit Dr/Cr indicators.
+ * Computes a Tally-style ledger for any account (including party and bank ledgers)
+ * using SQL aggregates for opening and period totals, with optional server-side paging.
  */
 export function getAccountLedger(
   db: AppDb,
@@ -1052,6 +1149,8 @@ export function getAccountLedger(
     accountId: string;
     fromDate?: string;
     toDate?: string;
+    page?: number;
+    pageSize?: number;
   }
 ): AccountLedgerResult {
   const account = db
@@ -1063,14 +1162,76 @@ export function getAccountLedger(
     throw new NotFoundError("Account ledger not found");
   }
 
-  // Base opening balance signed (Dr - Cr)
   let openingSigned = toSignedDrMinusCr(
     account.openingBalancePaise,
     account.openingBalanceSide as "dr" | "cr"
   );
 
-  // Pull all journal lines joined with voucher header
-  const allRows = db
+  // SQL sum of all transactions strictly before fromDate
+  if (input.fromDate) {
+    const preSum = db
+      .select({
+        net: sql<number>`COALESCE(SUM(${journalLines.debitPaise} - ${journalLines.creditPaise}), 0)`,
+      })
+      .from(journalLines)
+      .where(
+        and(
+          eq(journalLines.businessId, input.businessId),
+          eq(journalLines.accountId, input.accountId),
+          lt(journalLines.lineDate, input.fromDate)
+        )
+      )
+      .get();
+    openingSigned += Number(preSum?.net ?? 0);
+  }
+
+  const periodWhere = [
+    eq(journalLines.businessId, input.businessId),
+    eq(journalLines.accountId, input.accountId),
+  ];
+  if (input.fromDate) periodWhere.push(gte(journalLines.lineDate, input.fromDate));
+  if (input.toDate) periodWhere.push(lte(journalLines.lineDate, input.toDate));
+
+  // SQL aggregate for total debit, credit, and row count in period
+  const periodAgg = db
+    .select({
+      cnt: sql<number>`COUNT(*)`,
+      dr: sql<number>`COALESCE(SUM(${journalLines.debitPaise}), 0)`,
+      cr: sql<number>`COALESCE(SUM(${journalLines.creditPaise}), 0)`,
+    })
+    .from(journalLines)
+    .where(and(...periodWhere))
+    .get();
+
+  const totalCount = Number(periodAgg?.cnt ?? 0);
+  const periodDebit = Number(periodAgg?.dr ?? 0);
+  const periodCredit = Number(periodAgg?.cr ?? 0);
+  const closingSigned = openingSigned + periodDebit - periodCredit;
+
+  const pageSize = input.pageSize ? Math.max(1, Math.min(200, input.pageSize)) : totalCount || 1;
+  const page = input.page ? Math.max(1, input.page) : 1;
+  const offset = input.pageSize ? (page - 1) * pageSize : 0;
+
+  let runningSigned = openingSigned;
+  if (offset > 0 && totalCount > 0) {
+    // Sum net debit - credit for rows strictly before the requested page slice
+    const prePageRows = db
+      .select({
+        debitPaise: journalLines.debitPaise,
+        creditPaise: journalLines.creditPaise,
+      })
+      .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucherId, vouchers.id))
+      .where(and(...periodWhere))
+      .orderBy(asc(journalLines.lineDate), asc(vouchers.createdAt), asc(journalLines.id))
+      .limit(offset)
+      .all();
+    for (const r of prePageRows) {
+      runningSigned += r.debitPaise - r.creditPaise;
+    }
+  }
+
+  const pageQuery = db
     .select({
       id: journalLines.id,
       lineDate: journalLines.lineDate,
@@ -1083,40 +1244,20 @@ export function getAccountLedger(
       voucherNumber: vouchers.voucherNumber,
       voucherStatus: vouchers.status,
       voucherNarration: vouchers.narration,
-      createdAt: journalLines.createdAt,
     })
     .from(journalLines)
     .innerJoin(vouchers, eq(journalLines.voucherId, vouchers.id))
-    .where(
-      and(
-        eq(journalLines.businessId, input.businessId),
-        eq(journalLines.accountId, input.accountId)
-      )
-    )
-    .orderBy(asc(journalLines.lineDate), asc(vouchers.createdAt), asc(journalLines.id))
-    .all();
+    .where(and(...periodWhere))
+    .orderBy(asc(journalLines.lineDate), asc(vouchers.createdAt), asc(journalLines.id));
 
-  const entries: LedgerEntryRow[] = [];
-  let periodDebit = 0;
-  let periodCredit = 0;
-  let runningSigned = openingSigned;
+  const rows = input.pageSize
+    ? pageQuery.limit(pageSize).offset(offset).all()
+    : pageQuery.all();
 
-  for (const row of allRows) {
-    if (input.fromDate && row.lineDate < input.fromDate) {
-      openingSigned += row.debitPaise - row.creditPaise;
-      runningSigned = openingSigned;
-      continue;
-    }
-    if (input.toDate && row.lineDate > input.toDate) {
-      continue;
-    }
-
+  const entries: LedgerEntryRow[] = rows.map((row) => {
     runningSigned += row.debitPaise - row.creditPaise;
-    periodDebit += row.debitPaise;
-    periodCredit += row.creditPaise;
     const split = splitDrCr(runningSigned);
-
-    entries.push({
+    return {
       id: row.id,
       date: row.lineDate,
       voucherId: row.voucherId,
@@ -1129,11 +1270,11 @@ export function getAccountLedger(
       runningBalancePaise: split.amountPaise,
       runningBalanceSide: split.side,
       isReversal: row.isReversal === 1,
-    });
-  }
+    };
+  });
 
   const openingSplit = splitDrCr(openingSigned);
-  const closingSplit = splitDrCr(runningSigned);
+  const closingSplit = splitDrCr(closingSigned);
 
   return {
     accountId: account.id,
@@ -1145,6 +1286,9 @@ export function getAccountLedger(
     totalCreditPaise: periodCredit,
     closingBalancePaise: closingSplit.amountPaise,
     closingBalanceSide: closingSplit.side,
+    totalCount,
+    page,
+    pageSize: input.pageSize ? pageSize : totalCount,
     entries,
   };
 }
@@ -1160,9 +1304,7 @@ export interface TrialBalanceRow {
 }
 
 /**
- * Computes Trial Balance across all accounts.
- * Note: transaction journal lines are guaranteed balanced. If opening balances were
- * entered unequally by a user, `differencePaise` surfaces the exact imbalance.
+ * Computes Trial Balance across all accounts using a single SQL GROUP BY sum.
  */
 export function getTrialBalance(
   db: AppDb,
@@ -1190,12 +1332,10 @@ export function getTrialBalance(
     .orderBy(asc(accountGroups.sortOrder), asc(accounts.name))
     .all();
 
-  const lines = db
+  const sums = db
     .select({
       accountId: journalLines.accountId,
-      debitPaise: journalLines.debitPaise,
-      creditPaise: journalLines.creditPaise,
-      lineDate: journalLines.lineDate,
+      net: sql<number>`COALESCE(SUM(${journalLines.debitPaise} - ${journalLines.creditPaise}), 0)`,
     })
     .from(journalLines)
     .where(
@@ -1206,17 +1346,12 @@ export function getTrialBalance(
           )
         : eq(journalLines.businessId, input.businessId)
     )
+    .groupBy(journalLines.accountId)
     .all();
 
   const netByAccount = new Map<string, number>();
-  for (const acc of allAccounts) {
-    netByAccount.set(
-      acc.id,
-      toSignedDrMinusCr(acc.openingBalancePaise, acc.openingBalanceSide as "dr" | "cr")
-    );
-  }
-  for (const l of lines) {
-    netByAccount.set(l.accountId, (netByAccount.get(l.accountId) ?? 0) + l.debitPaise - l.creditPaise);
+  for (const s of sums) {
+    netByAccount.set(s.accountId, Number(s.net));
   }
 
   const rows: TrialBalanceRow[] = [];
@@ -1224,7 +1359,11 @@ export function getTrialBalance(
   let totalCreditPaise = 0;
 
   for (const acc of allAccounts) {
-    const net = netByAccount.get(acc.id) ?? 0;
+    const opening = toSignedDrMinusCr(
+      acc.openingBalancePaise,
+      acc.openingBalanceSide as "dr" | "cr"
+    );
+    const net = opening + (netByAccount.get(acc.id) ?? 0);
     if (net === 0) continue;
     const debitPaise = net > 0 ? net : 0;
     const creditPaise = net < 0 ? -net : 0;

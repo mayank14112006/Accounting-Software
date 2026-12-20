@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { SearchCombobox, type ComboboxOption } from "@/components/ui/search-combobox";
 import { en } from "@/lib/i18n/en";
 import { DEFAULT_ACTIVE_GST_RATE_BPS, INDIAN_STATES, LEGACY_GST_RATE_BPS } from "@/lib/constants/gst";
 import {
@@ -275,6 +276,84 @@ export function VoucherEntryClient({
   const [warnings, setWarnings] = React.useState<Array<{ code: string; message: string }>>([]);
   const [confirmWarningsOpen, setConfirmWarningsOpen] = React.useState(false);
 
+  // Server-backed caches so type-to-search picks keep labels & defaults even outside initial 25 rows
+  const partyCacheRef = React.useRef<Map<string, PartyOption>>(
+    new Map(parties.map((p) => [p.id, p]))
+  );
+  const itemCacheRef = React.useRef<Map<string, ItemOption>>(
+    new Map(items.map((i) => [i.id, i]))
+  );
+  const accountCacheRef = React.useRef<Map<string, AccountOption>>(
+    new Map(accounts.map((a) => [a.id, a]))
+  );
+
+  const initialPartyOptions = React.useMemo<ComboboxOption[]>(
+    () => parties.slice(0, 25).map((p) => ({ value: p.id, label: p.name, sublabel: p.type })),
+    [parties]
+  );
+  const initialItemOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      items.slice(0, 25).map((it) => ({
+        value: it.id,
+        label: `${it.name} (${it.unitCode})`,
+        sublabel: it.hsnSac ? `HSN ${it.hsnSac}` : undefined,
+      })),
+    [items]
+  );
+  const initialNonPartyAccountOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      accounts
+        .filter((a) => a.isPartyLedger === 0)
+        .slice(0, 25)
+        .map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName })),
+    [accounts]
+  );
+  const initialAccountOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      accounts
+        .slice(0, 25)
+        .map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName })),
+    [accounts]
+  );
+
+  const searchParties = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/parties?limit=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { parties: PartyOption[] };
+    for (const p of data.parties) partyCacheRef.current.set(p.id, p);
+    return data.parties.map((p) => ({ value: p.id, label: p.name, sublabel: p.type }));
+  }, []);
+
+  const searchItems = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/items?limit=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items: ItemOption[] };
+    for (const it of data.items) itemCacheRef.current.set(it.id, it);
+    return data.items.map((it) => ({
+      value: it.id,
+      label: `${it.name} (${it.unitCode})`,
+      sublabel: it.hsnSac ? `HSN ${it.hsnSac}` : undefined,
+    }));
+  }, []);
+
+  const searchNonPartyAccounts = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(
+      `/api/accounts?onlyNonParty=true&limit=20&search=${encodeURIComponent(q)}`
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { accounts: AccountOption[] };
+    for (const a of data.accounts) accountCacheRef.current.set(a.id, a);
+    return data.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
+  }, []);
+
+  const searchAllAccounts = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/accounts?limit=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { accounts: AccountOption[] };
+    for (const a of data.accounts) accountCacheRef.current.set(a.id, a);
+    return data.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
+  }, []);
+
   const isItemMode =
     voucherType === "sales" ||
     voucherType === "bill_of_supply" ||
@@ -287,7 +366,7 @@ export function VoucherEntryClient({
 
   // Auto-set place of supply when party changes + fetch open bills for Receipt/Payment or Credit/Debit Note
   React.useEffect(() => {
-    const p = parties.find((x) => x.id === partyId);
+    const p = partyCacheRef.current.get(partyId) ?? parties.find((x) => x.id === partyId);
     if (p) {
       setPlaceOfSupply(p.stateCode);
     }
@@ -366,7 +445,7 @@ export function VoucherEntryClient({
   }, [journalDrafts]);
 
   const handleItemSelect = (lineKey: string, itemId: string) => {
-    const it = items.find((i) => i.id === itemId);
+    const it = itemCacheRef.current.get(itemId) ?? items.find((i) => i.id === itemId);
     setLines((prev) =>
       prev.map((l) => {
         if (l.key !== lineKey) return l;
@@ -655,18 +734,15 @@ export function VoucherEntryClient({
               <>
                 <div className="space-y-1">
                   <Label htmlFor="vch-party">{en.vouchers.form.party}</Label>
-                  <Select
+                  <SearchCombobox
                     id="vch-party"
                     value={partyId}
-                    onChange={(e) => setPartyId(e.target.value)}
-                  >
-                    <option value="">{en.vouchers.form.selectParty}</option>
-                    {parties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </Select>
+                    selectedLabel={partyCacheRef.current.get(partyId)?.name}
+                    placeholder={en.vouchers.form.selectParty}
+                    initialOptions={initialPartyOptions}
+                    onSearch={searchParties}
+                    onSelect={(val) => setPartyId(val)}
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -796,19 +872,22 @@ export function VoucherEntryClient({
                       const res = computedLineResults[idx]!;
                       return (
                         <tr key={line.key} className="border-b border-[var(--color-border)] last:border-0">
-                          <td className="p-1.5 min-w-[200px]">
-                            <Select
-                              className="h-8 text-xs"
+                          <td className="p-1.5 min-w-[220px]">
+                            <SearchCombobox
                               value={line.itemId}
-                              onChange={(e) => handleItemSelect(line.key, e.target.value)}
-                            >
-                              <option value="">{en.vouchers.form.description}...</option>
-                              {items.map((it) => (
-                                <option key={it.id} value={it.id}>
-                                  {it.name} ({it.unitCode})
-                                </option>
-                              ))}
-                            </Select>
+                              selectedLabel={
+                                line.itemId
+                                  ? itemCacheRef.current.get(line.itemId)
+                                    ? `${itemCacheRef.current.get(line.itemId)!.name} (${itemCacheRef.current.get(line.itemId)!.unitCode})`
+                                    : line.description
+                                  : ""
+                              }
+                              placeholder={en.vouchers.form.description + "..."}
+                              inputClassName="h-8 text-xs"
+                              initialOptions={initialItemOptions}
+                              onSearch={searchItems}
+                              onSelect={(val) => handleItemSelect(line.key, val)}
+                            />
                             {!line.itemId && (
                               <div className="space-y-1 mt-1">
                                 <Input
@@ -824,26 +903,23 @@ export function VoucherEntryClient({
                                   }
                                 />
                                 <div className="flex gap-1">
-                                  <Select
-                                    className="h-7 text-[11px] flex-1"
-                                    value={line.accountId}
-                                    onChange={(e) =>
-                                      setLines((p) =>
-                                        p.map((x) =>
-                                          x.key === line.key ? { ...x, accountId: e.target.value } : x
+                                  <div className="flex-1 min-w-0">
+                                    <SearchCombobox
+                                      value={line.accountId}
+                                      selectedLabel={accountCacheRef.current.get(line.accountId)?.name}
+                                      placeholder="Default ledger"
+                                      inputClassName="h-7 text-[11px]"
+                                      initialOptions={initialNonPartyAccountOptions}
+                                      onSearch={searchNonPartyAccounts}
+                                      onSelect={(val) =>
+                                        setLines((p) =>
+                                          p.map((x) =>
+                                            x.key === line.key ? { ...x, accountId: val } : x
+                                          )
                                         )
-                                      )
-                                    }
-                                  >
-                                    <option value="">Default ledger</option>
-                                    {accounts
-                                      .filter((a) => a.isPartyLedger === 0)
-                                      .map((a) => (
-                                        <option key={a.id} value={a.id}>
-                                          {a.name}
-                                        </option>
-                                      ))}
-                                  </Select>
+                                      }
+                                    />
+                                  </div>
                                   <Select
                                     className="h-7 text-[11px] w-24"
                                     value={line.taxability}
@@ -1055,18 +1131,15 @@ export function VoucherEntryClient({
                 <div className="space-y-3">
                   <div className="w-full sm:w-80 space-y-1">
                     <Label htmlFor="rp-party">{en.vouchers.form.party}</Label>
-                    <Select
+                    <SearchCombobox
                       id="rp-party"
                       value={partyId}
-                      onChange={(e) => setPartyId(e.target.value)}
-                    >
-                      <option value="">{en.vouchers.form.selectParty}</option>
-                      {parties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </Select>
+                      selectedLabel={partyCacheRef.current.get(partyId)?.name}
+                      placeholder={en.vouchers.form.selectParty}
+                      initialOptions={initialPartyOptions}
+                      onSearch={searchParties}
+                      onSelect={(val) => setPartyId(val)}
+                    />
                   </div>
 
                   {partyId && (
@@ -1134,18 +1207,15 @@ export function VoucherEntryClient({
               ) : (
                 <div className="w-full sm:w-80 space-y-1">
                   <Label htmlFor="rp-ledger">{en.vouchers.form.selectLedger}</Label>
-                  <Select
+                  <SearchCombobox
                     id="rp-ledger"
                     value={counterAccountId}
-                    onChange={(e) => setCounterAccountId(e.target.value)}
-                  >
-                    <option value="">{en.vouchers.form.selectLedger}</option>
-                    {pickerAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.groupName})
-                      </option>
-                    ))}
-                  </Select>
+                    selectedLabel={accountCacheRef.current.get(counterAccountId)?.name}
+                    placeholder={en.vouchers.form.selectLedger}
+                    initialOptions={initialAccountOptions}
+                    onSearch={searchAllAccounts}
+                    onSelect={(val) => setCounterAccountId(val)}
+                  />
                 </div>
               )}
             </div>
@@ -1168,46 +1238,47 @@ export function VoucherEntryClient({
                   <tbody>
                     {journalDrafts.map((j) => (
                       <tr key={j.key} className="border-b border-[var(--color-border)] last:border-0">
-                        <td className="p-1.5">
-                          <Select
-                            className="h-8 text-xs"
+                        <td className="p-1.5 min-w-[220px]">
+                          <SearchCombobox
                             value={j.accountId}
-                            onChange={(e) =>
+                            selectedLabel={accountCacheRef.current.get(j.accountId)?.name}
+                            placeholder={en.vouchers.form.selectLedger}
+                            inputClassName="h-8 text-xs"
+                            initialOptions={
+                              voucherType === "contra"
+                                ? cashBankAccounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }))
+                                : initialAccountOptions
+                            }
+                            onSearch={
+                              voucherType === "contra"
+                                ? async (q) =>
+                                    cashBankAccounts
+                                      .filter((a) => a.name.toLowerCase().includes(q.toLowerCase()))
+                                      .map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }))
+                                : searchAllAccounts
+                            }
+                            onSelect={(val) =>
                               setJournalDrafts((p) =>
-                                p.map((x) =>
-                                  x.key === j.key ? { ...x, accountId: e.target.value } : x
-                                )
+                                p.map((x) => (x.key === j.key ? { ...x, accountId: val } : x))
                               )
                             }
-                          >
-                            <option value="">{en.vouchers.form.selectLedger}</option>
-                            {pickerAccounts.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name}
-                              </option>
-                            ))}
-                          </Select>
+                          />
                         </td>
                         {voucherType === "journal" && (
-                          <td className="p-1.5">
-                            <Select
-                              className="h-8 text-xs"
+                          <td className="p-1.5 min-w-[190px]">
+                            <SearchCombobox
                               value={j.partyId}
-                              onChange={(e) =>
+                              selectedLabel={partyCacheRef.current.get(j.partyId)?.name}
+                              placeholder="None"
+                              inputClassName="h-8 text-xs"
+                              initialOptions={initialPartyOptions}
+                              onSearch={searchParties}
+                              onSelect={(val) =>
                                 setJournalDrafts((p) =>
-                                  p.map((x) =>
-                                    x.key === j.key ? { ...x, partyId: e.target.value } : x
-                                  )
+                                  p.map((x) => (x.key === j.key ? { ...x, partyId: val } : x))
                                 )
                               }
-                            >
-                              <option value="">None</option>
-                              {parties.map((pt) => (
-                                <option key={pt.id} value={pt.id}>
-                                  {pt.name}
-                                </option>
-                              ))}
-                            </Select>
+                            />
                           </td>
                         )}
                         <td className="p-1.5">

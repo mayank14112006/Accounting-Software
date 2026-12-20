@@ -16,7 +16,8 @@ import { parties } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getDashboardSummary } from "@/lib/services/dashboard.ts";
 import { getMonthSalesAndPurchases } from "@/lib/services/vouchers.ts";
-import { getOutstandingAging, getRecentUploadsForDashboard } from "@/lib/services/reports.ts";
+import { getOutstandingAgingPaged, getRecentUploadsForDashboard } from "@/lib/services/reports.ts";
+import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { formatDateDDMMYYYY, formatINR, splitDrCr } from "@/lib/accounting/money.ts";
 import { DemoControls } from "@/components/dashboard/demo-controls";
 import { en } from "@/lib/i18n/en";
@@ -27,13 +28,13 @@ export default function HomePage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   const summary = getDashboardSummary(db, businessId);
-  const currentYm = new Date().toISOString().slice(0, 7);
+  const currentYm = getTodayIST().slice(0, 7);
   const monthStats = getMonthSalesAndPurchases(db, businessId, currentYm);
-  const receivables = getOutstandingAging(db, businessId, "receivable");
-  const topOverdue = receivables.rows
-    .filter((r) => r.overdueDays > 0)
-    .sort((a, b) => b.overdueDays - a.overdueDays)
-    .slice(0, 5);
+  const receivables = getOutstandingAgingPaged(db, businessId, "receivable", getTodayIST(), {
+    page: 1,
+    pageSize: 5,
+  });
+  const topOverdue = receivables.rows.filter((r) => r.overdueDays > 0);
   const recentUploads = getRecentUploadsForDashboard(db, businessId, 5);
   const hasDemo = Boolean(
     db

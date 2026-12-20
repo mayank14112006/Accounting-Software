@@ -1,6 +1,6 @@
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
-import { listItems, listUnits } from "@/lib/services/items.ts";
+import { listItemsPaged, listUnits } from "@/lib/services/items.ts";
 import { ItemsClient } from "@/components/items/items-client";
 
 export const dynamic = "force-dynamic";
@@ -13,14 +13,22 @@ export default async function ItemsPage({
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  const items = listItems(db, businessId);
+  const lowStockOnly = sp.lowStockOnly === "true";
+  const paged = listItemsPaged(db, businessId, {
+    lowStockOnly,
+    page: 1,
+    pageSize: 50,
+    sort: "name_asc",
+  });
   const units = listUnits(db, businessId);
 
   return (
     <ItemsClient
-      initialItems={items}
+      initialItems={paged.rows}
+      initialTotalCount={paged.totalCount}
+      initialTotalPages={paged.totalPages}
       units={units}
-      defaultLowStockOnly={sp.lowStockOnly === "true"}
+      defaultLowStockOnly={lowStockOnly}
     />
   );
 }

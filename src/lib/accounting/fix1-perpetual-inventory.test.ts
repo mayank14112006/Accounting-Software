@@ -84,7 +84,8 @@ function assertInvariants124(db: AppDb, fromDate: string, toDate: string) {
       fromDate,
       toDate,
     });
-    return -toSignedDrMinusCr(l.closingBalancePaise, l.closingBalanceSide);
+    const net = -toSignedDrMinusCr(l.closingBalancePaise, l.closingBalanceSide);
+    return net === 0 ? 0 : net;
   };
   const ledgerNetDr = (accId: string) => {
     const l = getAccountLedger(db, {

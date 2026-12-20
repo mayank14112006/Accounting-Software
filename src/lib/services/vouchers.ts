@@ -539,9 +539,16 @@ export function createItemVoucher(
       }
     }
 
-    // Recalculate stock for all touched items deterministically
+    // Recalculate stock incrementally from this voucher's date forward for all touched items
+    const changedByItem = new Map<string, string[]>();
     for (const itemId of affectedItemIds) {
-      recalculateAndPersistItemStock(tdb, input.businessId, itemId);
+      const recalc = recalculateAndPersistItemStock(tdb, input.businessId, itemId, {
+        fromDate: input.voucherDate,
+      });
+      changedByItem.set(
+        itemId,
+        recalc.changedVoucherIds.filter((id) => id !== voucherId)
+      );
     }
 
     // Gather COGS for sales / sales returns created by THIS voucher
@@ -875,9 +882,10 @@ export function createItemVoucher(
         .run();
     }
 
-    // Sync COGS / Stock-in-Hand journal lines for any OTHER vouchers affected by a back-dated purchase/return
+    // Sync COGS / Stock-in-Hand journal lines ONLY for OTHER vouchers whose cost changed
     for (const itemId of affectedItemIds) {
-      syncStockJournalLinesForItem(tdb, input.businessId, itemId);
+      const changedIds = changedByItem.get(itemId) ?? [];
+      syncStockJournalLinesForItem(tdb, input.businessId, itemId, changedIds);
     }
 
     // Create Tally-style Bill Reference (new_ref) for Sales / BOS / Purchase
@@ -1389,39 +1397,170 @@ export function listVouchers(
     toDate?: string;
     search?: string;
     status?: "draft" | "posted" | "cancelled";
+    limit?: number;
   }
 ) {
-  const rows = db
-    .select({
-      voucher: vouchers,
-      partyName: parties.name,
-    })
-    .from(vouchers)
-    .leftJoin(parties, eq(vouchers.partyId, parties.id))
-    .where(eq(vouchers.businessId, businessId))
-    .orderBy(desc(vouchers.voucherDate), desc(vouchers.createdAt))
-    .all();
+  return listVouchersPaged(db, businessId, {
+    ...filters,
+    page: 1,
+    pageSize: filters?.limit ?? 10_000,
+  }).rows;
+}
 
+export function listVouchersPaged(
+  db: AppDb,
+  businessId: string,
+  filters?: {
+    types?: VoucherType[];
+    fromDate?: string;
+    toDate?: string;
+    search?: string;
+    status?: "draft" | "posted" | "cancelled";
+    page?: number;
+    pageSize?: number;
+    sort?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc" | "number_asc" | "number_desc";
+  }
+) {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const page = Math.max(1, filters?.page ?? 1);
+  const pageSize = Math.max(1, Math.min(10_000, filters?.pageSize ?? 50));
+  const offset = (page - 1) * pageSize;
+
+  const whereParts: string[] = ["v.business_id = ?"];
+  const params: unknown[] = [businessId];
+
+  if (filters?.types && filters.types.length > 0) {
+    whereParts.push(`v.voucher_type IN (${filters.types.map(() => "?").join(", ")})`);
+    params.push(...filters.types);
+  }
+  if (filters?.status) {
+    whereParts.push("v.status = ?");
+    params.push(filters.status);
+  }
+  if (filters?.fromDate) {
+    whereParts.push("v.voucher_date >= ?");
+    params.push(filters.fromDate);
+  }
+  if (filters?.toDate) {
+    whereParts.push("v.voucher_date <= ?");
+    params.push(filters.toDate);
+  }
   const q = filters?.search?.trim().toLowerCase() ?? "";
+  if (q) {
+    const like = `%${q}%`;
+    whereParts.push(
+      "(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(v.narration, '')) LIKE ? OR LOWER(COALESCE(v.party_bill_no, '')) LIKE ?)"
+    );
+    params.push(like, like, like, like);
+  }
 
-  return rows
-    .filter(({ voucher, partyName }) => {
-      if (filters?.types && filters.types.length > 0 && !filters.types.includes(voucher.voucherType as VoucherType)) {
-        return false;
-      }
-      if (filters?.status && voucher.status !== filters.status) return false;
-      if (filters?.fromDate && voucher.voucherDate < filters.fromDate) return false;
-      if (filters?.toDate && voucher.voucherDate > filters.toDate) return false;
-      if (q) {
-        const hay = `${voucher.voucherNumber} ${partyName ?? ""} ${voucher.narration ?? ""} ${voucher.partyBillNo ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    })
-    .map(({ voucher, partyName }) => ({
-      ...voucher,
-      partyName: partyName ?? null,
-    }));
+  const whereSql = whereParts.join(" AND ");
+  const countRow = sqlite
+    .prepare(
+      `
+      SELECT COUNT(*) AS cnt
+      FROM vouchers v
+      LEFT JOIN parties p ON p.id = v.party_id
+      WHERE ${whereSql}
+      `
+    )
+    .get(...params) as { cnt: number };
+  const totalCount = Number(countRow?.cnt ?? 0);
+
+  let orderSql = "v.voucher_date DESC, v.created_at DESC";
+  if (filters?.sort === "date_asc") orderSql = "v.voucher_date ASC, v.created_at ASC";
+  else if (filters?.sort === "amount_desc") orderSql = "v.grand_total_paise DESC, v.voucher_date DESC";
+  else if (filters?.sort === "amount_asc") orderSql = "v.grand_total_paise ASC, v.voucher_date DESC";
+  else if (filters?.sort === "number_asc") orderSql = "v.voucher_number ASC";
+  else if (filters?.sort === "number_desc") orderSql = "v.voucher_number DESC";
+
+  const rows = sqlite
+    .prepare(
+      `
+      SELECT
+        v.id,
+        v.business_id AS businessId,
+        v.financial_year_id AS financialYearId,
+        v.series_id AS seriesId,
+        v.voucher_type AS voucherType,
+        v.voucher_number AS voucherNumber,
+        v.voucher_date AS voucherDate,
+        v.due_date AS dueDate,
+        v.party_id AS partyId,
+        v.place_of_supply_state_code AS placeOfSupplyStateCode,
+        v.is_interstate AS isInterstate,
+        v.is_reverse_charge AS isReverseCharge,
+        v.supply_type AS supplyType,
+        v.party_bill_no AS partyBillNo,
+        v.party_bill_date AS partyBillDate,
+        v.reference_voucher_id AS referenceVoucherId,
+        v.subtotal_paise AS subtotalPaise,
+        v.discount_total_paise AS discountTotalPaise,
+        v.taxable_total_paise AS taxableTotalPaise,
+        v.cgst_total_paise AS cgstTotalPaise,
+        v.sgst_total_paise AS sgstTotalPaise,
+        v.igst_total_paise AS igstTotalPaise,
+        v.cess_total_paise AS cessTotalPaise,
+        v.round_off_paise AS roundOffPaise,
+        v.grand_total_paise AS grandTotalPaise,
+        v.status,
+        v.narration,
+        v.source_type AS sourceType,
+        v.is_demo AS isDemo,
+        v.created_at AS createdAt,
+        v.updated_at AS updatedAt,
+        p.name AS partyName
+      FROM vouchers v
+      LEFT JOIN parties p ON p.id = v.party_id
+      WHERE ${whereSql}
+      ORDER BY ${orderSql}
+      LIMIT ? OFFSET ?
+      `
+    )
+    .all(...params, pageSize, offset) as Array<{
+    id: string;
+    businessId: string;
+    financialYearId: string;
+    seriesId: string | null;
+    voucherType: string;
+    voucherNumber: string;
+    voucherDate: string;
+    dueDate: string | null;
+    partyId: string | null;
+    placeOfSupplyStateCode: string | null;
+    isInterstate: number;
+    isReverseCharge: number;
+    supplyType: string;
+    partyBillNo: string | null;
+    partyBillDate: string | null;
+    referenceVoucherId: string | null;
+    subtotalPaise: number;
+    discountTotalPaise: number;
+    taxableTotalPaise: number;
+    cgstTotalPaise: number;
+    sgstTotalPaise: number;
+    igstTotalPaise: number;
+    cessTotalPaise: number;
+    roundOffPaise: number;
+    grandTotalPaise: number;
+    status: string;
+    narration: string | null;
+    sourceType: string;
+    isDemo: number;
+    createdAt: string;
+    updatedAt: string;
+    partyName: string | null;
+  }>;
+
+  void desc;
+
+  return {
+    rows: rows.map((r) => ({ ...r, partyName: r.partyName ?? null })),
+    totalCount,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+  };
 }
 
 export function getVoucherDetail(db: AppDb, businessId: string, voucherId: string) {
@@ -1471,23 +1610,55 @@ export function getVoucherDetail(db: AppDb, businessId: string, voucherId: strin
   return { voucher, business, party, lines, journalLines: jl, allocations };
 }
 
-export function listAccountsForPicker(db: AppDb, businessId: string) {
-  return db
-    .select({
-      id: accounts.id,
-      code: accounts.code,
-      name: accounts.name,
-      groupCode: accountGroups.code,
-      groupName: accountGroups.name,
-      nature: accountGroups.nature,
-      isPartyLedger: accounts.isPartyLedger,
-      isBankAccount: accounts.isBankAccount,
-    })
-    .from(accounts)
-    .innerJoin(accountGroups, eq(accounts.groupId, accountGroups.id))
-    .where(and(eq(accounts.businessId, businessId), eq(accounts.isActive, 1)))
-    .orderBy(asc(accountGroups.sortOrder), asc(accounts.name))
-    .all();
+export function listAccountsForPicker(
+  db: AppDb,
+  businessId: string,
+  options?: { search?: string; limit?: number; onlyNonParty?: boolean }
+) {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const whereParts = ["a.business_id = ?", "a.is_active = 1"];
+  const params: unknown[] = [businessId];
+  if (options?.onlyNonParty) {
+    whereParts.push("a.is_party_ledger = 0");
+  }
+  const q = options?.search?.trim().toLowerCase() ?? "";
+  if (q) {
+    const like = `%${q}%`;
+    whereParts.push("(LOWER(a.name) LIKE ? OR LOWER(a.code) LIKE ? OR LOWER(g.name) LIKE ?)");
+    params.push(like, like, like);
+  }
+  const limitSql = options?.limit ? `LIMIT ?` : "";
+  if (options?.limit) params.push(Math.max(1, Math.min(500, options.limit)));
+
+  return sqlite
+    .prepare(
+      `
+      SELECT
+        a.id,
+        a.code,
+        a.name,
+        g.code AS groupCode,
+        g.name AS groupName,
+        g.nature,
+        a.is_party_ledger AS isPartyLedger,
+        a.is_bank_account AS isBankAccount
+      FROM accounts a
+      INNER JOIN account_groups g ON g.id = a.group_id
+      WHERE ${whereParts.join(" AND ")}
+      ORDER BY g.sort_order ASC, a.name COLLATE NOCASE ASC
+      ${limitSql}
+      `
+    )
+    .all(...params) as Array<{
+    id: string;
+    code: string;
+    name: string;
+    groupCode: string;
+    groupName: string;
+    nature: string;
+    isPartyLedger: number;
+    isBankAccount: number;
+  }>;
 }
 
 /**
@@ -1871,8 +2042,16 @@ export function editPostedVoucher(
         }
       }
 
+      const editMinDate = existing.voucherDate < input.voucherDate ? existing.voucherDate : input.voucherDate;
+      const editChangedByItem = new Map<string, string[]>();
       for (const itemId of affectedItemIds) {
-        recalculateAndPersistItemStock(tdb, businessId, itemId);
+        const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
+          fromDate: editMinDate,
+        });
+        editChangedByItem.set(
+          itemId,
+          recalc.changedVoucherIds.filter((id) => id !== voucherId)
+        );
       }
 
       const thisMovs = tdb.select().from(stockMovements).where(and(eq(stockMovements.voucherId, voucherId), eq(stockMovements.isReversed, 0))).all();
@@ -1990,7 +2169,7 @@ export function editPostedVoucher(
       }
 
       for (const itemId of affectedItemIds) {
-        syncStockJournalLinesForItem(tdb, businessId, itemId);
+        syncStockJournalLinesForItem(tdb, businessId, itemId, editChangedByItem.get(itemId) ?? []);
       }
 
       if (vType === "sales" || vType === "bill_of_supply" || vType === "purchase") {
@@ -2186,60 +2365,44 @@ export function getMonthSalesAndPurchases(
   businessId: string,
   yearMonth: string // "YYYY-MM"
 ): { monthSalesPaise: number; monthPurchasesPaise: number; overdueCustomerCount: number } {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
   const from = `${yearMonth}-01`;
   const to = `${yearMonth}-31`;
 
-  const monthRows = db
-    .select({
-      voucherType: vouchers.voucherType,
-      grandTotalPaise: vouchers.grandTotalPaise,
-      status: vouchers.status,
-    })
-    .from(vouchers)
-    .where(
-      and(
-        eq(vouchers.businessId, businessId),
-        gte(vouchers.voucherDate, from),
-        lte(vouchers.voucherDate, to),
-        eq(vouchers.status, "posted")
-      )
+  const row = sqlite
+    .prepare(
+      `
+      SELECT
+        COALESCE(SUM(CASE
+          WHEN voucher_type IN ('sales', 'bill_of_supply') THEN grand_total_paise
+          WHEN voucher_type = 'credit_note' THEN -grand_total_paise
+          ELSE 0
+        END), 0) AS month_sales,
+        COALESCE(SUM(CASE
+          WHEN voucher_type = 'purchase' THEN grand_total_paise
+          WHEN voucher_type = 'debit_note' THEN -grand_total_paise
+          ELSE 0
+        END), 0) AS month_purchases
+      FROM vouchers
+      WHERE business_id = ? AND status = 'posted' AND voucher_date >= ? AND voucher_date <= ?
+      `
     )
-    .all();
-
-  let monthSalesPaise = 0;
-  let monthPurchasesPaise = 0;
-  for (const r of monthRows) {
-    if (r.voucherType === "sales" || r.voucherType === "bill_of_supply") {
-      monthSalesPaise += r.grandTotalPaise;
-    } else if (r.voucherType === "credit_note") {
-      monthSalesPaise -= r.grandTotalPaise;
-    } else if (r.voucherType === "purchase") {
-      monthPurchasesPaise += r.grandTotalPaise;
-    } else if (r.voucherType === "debit_note") {
-      monthPurchasesPaise -= r.grandTotalPaise;
-    }
-  }
+    .get(businessId, from, to) as { month_sales: number; month_purchases: number };
 
   const today = getTodayIST();
-  const overduePartyIds = new Set(
-    db
-      .select({ partyId: billReferences.partyId, dueDate: billReferences.dueDate })
-      .from(billReferences)
-      .where(
-        and(
-          eq(billReferences.businessId, businessId),
-          eq(billReferences.direction, "receivable"),
-          inArray(billReferences.status, ["open", "partial"])
-        )
-      )
-      .all()
-      .filter((b) => b.dueDate < today)
-      .map((b) => b.partyId)
-  );
+  const overdueRow = sqlite
+    .prepare(
+      `
+      SELECT COUNT(DISTINCT party_id) AS cnt
+      FROM bill_references
+      WHERE business_id = ? AND direction = 'receivable' AND status IN ('open', 'partial') AND due_date < ?
+      `
+    )
+    .get(businessId, today) as { cnt: number };
 
   return {
-    monthSalesPaise,
-    monthPurchasesPaise,
-    overdueCustomerCount: overduePartyIds.size,
+    monthSalesPaise: Number(row?.month_sales ?? 0),
+    monthPurchasesPaise: Number(row?.month_purchases ?? 0),
+    overdueCustomerCount: Number(overdueRow?.cnt ?? 0),
   };
 }

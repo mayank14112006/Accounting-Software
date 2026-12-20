@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import {
   Table,
   TableBody,
@@ -42,6 +43,8 @@ import type { PartyWithBalance } from "@/lib/services/parties";
 
 interface PartiesClientProps {
   initialParties: PartyWithBalance[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
   defaultTypeFilter?: "all" | "customer" | "supplier";
 }
 
@@ -91,9 +94,21 @@ const STATE_NAME_BY_CODE = new Map(INDIAN_STATES.map((s) => [s.code, s.name]));
 
 export function PartiesClient({
   initialParties,
+  initialTotalCount,
+  initialTotalPages,
   defaultTypeFilter = "all",
 }: PartiesClientProps) {
+  const PAGE_SIZE = 50;
   const [parties, setParties] = React.useState<PartyWithBalance[]>(initialParties);
+  const [totalCount, setTotalCount] = React.useState(initialTotalCount ?? initialParties.length);
+  const [totalPages, setTotalPages] = React.useState(
+    initialTotalPages ?? Math.max(1, Math.ceil(initialParties.length / PAGE_SIZE))
+  );
+  const [page, setPage] = React.useState(1);
+  const [sort, setSort] = React.useState<"name_asc" | "name_desc" | "balance_desc" | "balance_asc">("name_asc");
+  const [loading, setLoading] = React.useState(false);
+  const didMount = React.useRef(false);
+  const reqRef = React.useRef(0);
   const [typeFilter, setTypeFilter] = React.useState<"all" | "customer" | "supplier">(
     defaultTypeFilter
   );
@@ -122,19 +137,50 @@ export function PartiesClient({
     );
   }, [form.name, parties, editingId]);
 
-  const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return parties.filter((p) => {
-      if (typeFilter !== "all" && p.type !== typeFilter && p.type !== "both") {
-        return false;
+  const fetchPartiesPage = React.useCallback(
+    async (
+      nextPage: number,
+      nextType: "all" | "customer" | "supplier",
+      nextSearch: string,
+      nextSort: string
+    ) => {
+      const id = ++reqRef.current;
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set("page", String(nextPage));
+        params.set("pageSize", String(PAGE_SIZE));
+        params.set("sort", nextSort);
+        if (nextType !== "all") params.set("type", nextType);
+        if (nextSearch.trim()) params.set("search", nextSearch.trim());
+        const res = await fetch(`/api/parties?${params.toString()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (reqRef.current === id) {
+          setParties(data.parties);
+          setTotalCount(data.totalCount ?? data.parties.length);
+          setTotalPages(data.totalPages ?? 1);
+          setPage(data.page ?? nextPage);
+        }
+      } finally {
+        if (reqRef.current === id) setLoading(false);
       }
-      if (q) {
-        const hay = `${p.name} ${p.tradeName ?? ""} ${p.gstin ?? ""} ${p.phone ?? ""} ${p.city ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [parties, typeFilter, search]);
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchPartiesPage(1, typeFilter, search, sort);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [typeFilter, search, sort, fetchPartiesPage]);
+
+  const filtered = parties;
 
   const openCreate = () => {
     setEditingId(null);
@@ -170,11 +216,7 @@ export function PartiesClient({
   };
 
   const refreshParties = async () => {
-    const res = await fetch("/api/parties", { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      setParties(data.parties);
-    }
+    await fetchPartiesPage(page, typeFilter, search, sort);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -229,11 +271,11 @@ export function PartiesClient({
     () => [
       {
         accessorKey: "name",
-        header: ({ column }) => (
+        header: () => (
           <button
             type="button"
             className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--color-foreground)]"
-            onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
+            onClick={() => setSort((s) => (s === "name_asc" ? "name_desc" : "name_asc"))}
           >
             <span>{en.parties.columns.name}</span>
             <ArrowUpDown className="h-3 w-3" />
@@ -294,11 +336,11 @@ export function PartiesClient({
       {
         id: "balance",
         accessorFn: (row) => (row.balanceSide === "dr" ? row.balancePaise : -row.balancePaise),
-        header: ({ column }) => (
+        header: () => (
           <button
             type="button"
             className="w-full inline-flex items-center justify-end gap-1 cursor-pointer hover:text-[var(--color-foreground)]"
-            onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
+            onClick={() => setSort((s) => (s === "balance_desc" ? "balance_asc" : "balance_desc"))}
           >
             <span>{en.parties.columns.balance}</span>
             <ArrowUpDown className="h-3 w-3" />
@@ -385,7 +427,7 @@ export function PartiesClient({
       </div>
 
       {/* Table or Empty State */}
-      {filtered.length === 0 ? (
+      {filtered.length === 0 && !loading ? (
         <Card className="p-10 text-center space-y-3">
           <h2 className="text-sm font-semibold">{en.parties.emptyTitle}</h2>
           <p className="text-sm text-[var(--color-muted-foreground)] max-w-md mx-auto">
@@ -426,6 +468,15 @@ export function PartiesClient({
               ))}
             </TableBody>
           </Table>
+          <PaginationBar
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalCount={totalCount}
+            totalPages={totalPages}
+            onPageChange={(nextPage) => {
+              void fetchPartiesPage(nextPage, typeFilter, search, sort);
+            }}
+          />
         </Card>
       )}
 

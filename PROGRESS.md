@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 5: Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13)** — Complete (verified by unit tests, 76/76 passing tests, typecheck, build across 74 routes, and live browser checks on isolated temp DB `localhost:3020`). Next: **Fix 6: Speed**.
+- **Fix 6: Speed** — Complete (verified on a 10,000-voucher / 500-party / 300-item DB: 18/18 test files, 79/79 tests passed, typecheck, build across 74 routes, and live browser checks on port `3020`). Next: **Fix 7: Interface clean-up**.
+- **Fix 5 (`4afddbf`):** Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13) — Complete.
 - **Fix 4 (`f95ea4c`):** Data safety (C8, C9, S3, S4, S5, S14, S15) — Complete.
 - **Fix 3 (`0a7967a`):** Import safety (C5, S7, S8) — Complete.
 
@@ -68,6 +69,17 @@ Project build status across phases.
   - Added `src/lib/services/fix5-everyday-accounting.test.ts` (5/5 passing tests covering S1, S2, S9, S10, S11).
   - Live browser verification on isolated migrated temp DB (`http://localhost:3020`): verified GST Rates settings, Masters CRUD (created `CTN`/`Carton`), duplicate party name warning, pre-post warning confirmation dialog, Purchase per-line ledger/taxability, editing `INV/0024`, and printing `INV/0024` (Place of Supply + Taxable + Tax Amt). Caught and fixed a duplicate `Party (optional)` `<td>` cell in the Journal table (`voucher-entry-client.tsx`); rebuilt and re-verified `/vouchers/new?type=journal` (5 `<th>` headers = 5 `<td>` cells) and `/vouchers/new?type=contra` (4 `<th>` headers = 4 `<td>` cells).
   - Checks: `76/76` Vitest tests passed across 16 test files, `tsc --noEmit` 0 errors, `next build` clean across 74 routes (+ `Middleware 34.1 kB`).
+- **Fix 6: Speed (10,000 vouchers / 500 parties / 300 items):**
+  - Added standalone benchmark seed script `scripts/seed-10k.ts` (seeds 500 parties, 300 items, 10,000 valid double-entry vouchers in ~1.3s into a temp DB) and timing tests (`src/lib/services/fix6-bench.test.ts`, `src/lib/services/fix6-speed.test.ts`).
+  - Added idempotent covering SQLite indexes (`ensurePerformanceIndexes` in `src/db/index.ts`, called on server boot and in `seed10k`).
+  - Replaced full-table JS scans with SQL aggregates (`SUM` / `GROUP BY` / `COUNT`) in `getTrialBalance`, `getAccountLedger`, `listParties`, `listItems`, `getProfitAndLoss`, `getCashBankBookPaged`, `getOutstandingAgingPaged`, `getGstSummary`, `getMonthSalesAndPurchases`, and `getDashboardSummary`.
+  - Optimized `recalculateAndPersistItemStock` to accept `fromDate` (seeded from the single preceding snapshot), skip unchanged row updates, and return `changedVoucherIds` so `syncStockJournalLinesForItem` updates only affected vouchers (wired into `createItemVoucher`, `editPostedVoucher`, `cancelVoucher`, and `adjustStock`).
+  - Added server-side paging (50 rows max per screen), sorting, and search (`PaginationBar`) across `/vouchers`, `/sales`, `/purchases`, `/parties`, `/items`, `/parties/[id]`, `/reports/ledger/[accountId]`, `/reports/day-book`, `/reports/cash-bank`, `/reports/sales-register`, `/reports/purchase-register`, `/reports/outstanding-receivable`, `/reports/outstanding-payable`, and `/reports/stock-summary`.
+  - Added reusable server-backed `SearchCombobox` (`role="combobox"`, 100ms debounce, Arrow/Enter/Esc keyboard support) and replaced party, item, and ledger `<select>` dropdowns in `VoucherEntryClient` (SSR sends only initial 25 rows plus referenced entities in edit mode).
+  - Before → After (standalone 10,000-voucher benchmark): `getTrialBalance` `87.9 ms → 11.2 ms`, `getDashboardSummary` `96.0 ms → 16.7 ms`, `listParties` `64.2 ms → 10.6 ms`, `listItems` `18.7 ms → 7.3 ms`, `listVouchers` `178.7 ms (10,000 rows) → 6.6 ms (50 rows)`, `search 'INV/04'` `148.8 ms → 27.0 ms`, `getGstSummary` `52.1 ms → 16.4 ms`, `createItemVoucher (10k)` `34.9 ms → 22.4 ms`.
+  - Live browser verification caught an RSC error (`PaginationBar` received a function `buildHref` prop from Server Components); replaced with serializable `basePath` + `query` props, rebuilt, and re-verified all 4 SSR pages HTTP 200 with zero errors.
+  - Live browser results on 10,000-voucher DB (`localhost:3020`): `/vouchers` `346 ms` (50/10,000), `/parties` `289 ms` (50/500), `/items` `261 ms` (50/300), `/reports/trial-balance` Balanced (`₹1,57,56,632.00`), `/parties/pty_b10k_2` (27/27), `/reports/day-book` (50/10,000, Page 2 verified), `/reports/outstanding-receivable` (50/4,700), `/reports/ledger/acc_biz_default_STOCK` (50/7,180, Closing `₹82,16,000.00 Dr`), `/vouchers/new?type=sales` `SearchCombobox` picked `Customer Trader 250` & `Product Item 299` (`₹570.00`).
+  - Checks: `79/79` Vitest tests passed across 18 test files (`fix1` fixed `-0 === +0` normalization in `ledgerNetCr`), `tsc --noEmit` 0 errors, `next build` clean across 74 routes.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -79,12 +91,6 @@ Project build status across phases.
 
 ### Security note from Fix 4 verification
 - Edge `middleware.ts` checks `acc_session` cookie presence (Edge runtime cannot read SQLite), while `RootLayout` verifies the full HMAC signature server-side. Individual `/api/*` handlers do not yet re-verify the HMAC signature if a browser presents a stale or forged non-empty cookie.
-
-### Fix 6 (Pending) — Speed
-- Lists (`Vouchers`, `Sales`, `Purchases`, `Day Book`, registers, aging, parties, items) lack server-side paging/sorting/search (max 50 rows).
-- Balance calculations load full journal lines instead of SQL sums with indexes.
-- Stock recalculation replays from the beginning instead of from the changed date forward.
-- Party, item, and ledger pickers are full drop-downs instead of server-backed type-to-search boxes.
 
 ### Fix 7 (Pending) — Interface clean-up
 - Floating bottom-right `Upload` button slightly overlaps `Clear demo data` on `/`, `Save & Post (Ctrl+S)` on `/vouchers/new` at 1280×800, and bottom-right table cells when not scrolled past.

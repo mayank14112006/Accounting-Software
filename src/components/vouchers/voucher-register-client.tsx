@@ -2,11 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Eye, Plus, Printer, Search } from "lucide-react";
+import { ArrowUpDown, Eye, Plus, Printer, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import {
   Table,
   TableBody,
@@ -37,34 +38,95 @@ interface RegisterRow {
 interface VoucherRegisterClientProps {
   title: string;
   initialVouchers: RegisterRow[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
   defaultNewType?: VoucherType;
   allowedTypes?: VoucherType[];
 }
 
 const PRINTABLE_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
+const PAGE_SIZE = 50;
 
 export function VoucherRegisterClient({
   title,
   initialVouchers,
+  initialTotalCount,
+  initialTotalPages,
   defaultNewType = "sales",
   allowedTypes,
 }: VoucherRegisterClientProps) {
+  const [rows, setRows] = React.useState<RegisterRow[]>(initialVouchers);
+  const [totalCount, setTotalCount] = React.useState(initialTotalCount ?? initialVouchers.length);
+  const [totalPages, setTotalPages] = React.useState(
+    initialTotalPages ?? Math.max(1, Math.ceil(initialVouchers.length / PAGE_SIZE))
+  );
+  const [page, setPage] = React.useState(1);
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "posted" | "cancelled">("all");
   const [typeFilter, setTypeFilter] = React.useState<string>("all");
+  const [sort, setSort] = React.useState<
+    "date_desc" | "date_asc" | "amount_desc" | "amount_asc" | "number_asc" | "number_desc"
+  >("date_desc");
+  const [loading, setLoading] = React.useState(false);
+  const didMount = React.useRef(false);
+  const reqRef = React.useRef(0);
 
-  const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return initialVouchers.filter((v) => {
-      if (statusFilter !== "all" && v.status !== statusFilter) return false;
-      if (typeFilter !== "all" && v.voucherType !== typeFilter) return false;
-      if (q) {
-        const hay = `${v.voucherNumber} ${v.partyName ?? ""} ${v.narration ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const fetchPage = React.useCallback(
+    async (nextPage: number, nextSearch: string, nextStatus: string, nextType: string, nextSort: string) => {
+      const id = ++reqRef.current;
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set("page", String(nextPage));
+        params.set("pageSize", String(PAGE_SIZE));
+        params.set("sort", nextSort);
+        if (nextStatus !== "all") params.set("status", nextStatus);
+        if (nextType !== "all") {
+          params.set("types", nextType);
+        } else if (allowedTypes && allowedTypes.length > 0) {
+          params.set("types", allowedTypes.join(","));
+        }
+        if (nextSearch.trim()) params.set("search", nextSearch.trim());
+
+        const res = await fetch(`/api/vouchers?${params.toString()}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          vouchers: RegisterRow[];
+          totalCount: number;
+          totalPages: number;
+          page: number;
+        };
+        if (reqRef.current === id) {
+          setRows(data.vouchers);
+          setTotalCount(data.totalCount);
+          setTotalPages(data.totalPages);
+          setPage(data.page);
+        }
+      } finally {
+        if (reqRef.current === id) setLoading(false);
       }
-      return true;
+    },
+    [allowedTypes]
+  );
+
+  React.useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchPage(1, search, statusFilter, typeFilter, sort);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [search, statusFilter, typeFilter, sort, fetchPage]);
+
+  const toggleSort = (field: "date" | "amount" | "number") => {
+    setSort((prev) => {
+      if (field === "date") return prev === "date_desc" ? "date_asc" : "date_desc";
+      if (field === "amount") return prev === "amount_desc" ? "amount_asc" : "amount_desc";
+      return prev === "number_asc" ? "number_desc" : "number_asc";
     });
-  }, [initialVouchers, search, statusFilter, typeFilter]);
+  };
 
   return (
     <div className="space-y-4">
@@ -121,7 +183,7 @@ export function VoucherRegisterClient({
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {rows.length === 0 && !loading ? (
         <Card className="p-10 text-center space-y-3">
           <h2 className="text-sm font-semibold">{en.vouchers.emptyTitle}</h2>
           <p className="text-sm text-[var(--color-muted-foreground)] max-w-md mx-auto">
@@ -137,22 +199,49 @@ export function VoucherRegisterClient({
           </div>
         </Card>
       ) : (
-        <Card className="overflow-hidden">
+        <Card className={`overflow-hidden ${loading ? "opacity-75 transition-opacity" : ""}`}>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{en.vouchers.columns.date}</TableHead>
-                <TableHead>{en.vouchers.columns.voucherNo}</TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("date")}
+                    className="inline-flex items-center gap-1 hover:text-[var(--color-foreground)]"
+                  >
+                    <span>{en.vouchers.columns.date}</span>
+                    <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("number")}
+                    className="inline-flex items-center gap-1 hover:text-[var(--color-foreground)]"
+                  >
+                    <span>{en.vouchers.columns.voucherNo}</span>
+                    <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </TableHead>
                 <TableHead>{en.vouchers.columns.type}</TableHead>
                 <TableHead>{en.vouchers.columns.party}</TableHead>
                 <TableHead className="text-right">{en.vouchers.columns.tax}</TableHead>
-                <TableHead className="text-right">{en.vouchers.columns.total}</TableHead>
+                <TableHead className="text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("amount")}
+                    className="inline-flex items-center gap-1 hover:text-[var(--color-foreground)] ml-auto"
+                  >
+                    <span>{en.vouchers.columns.total}</span>
+                    <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </TableHead>
                 <TableHead>{en.vouchers.columns.status}</TableHead>
                 <TableHead className="text-right">{en.common.actions}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((v) => {
+              {rows.map((v) => {
                 const tax = v.cgstTotalPaise + v.sgstTotalPaise + v.igstTotalPaise + v.cessTotalPaise;
                 const typeLabel =
                   en.vouchers.types[v.voucherType as keyof typeof en.vouchers.types] ??
@@ -212,6 +301,15 @@ export function VoucherRegisterClient({
               })}
             </TableBody>
           </Table>
+          <PaginationBar
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalCount={totalCount}
+            totalPages={totalPages}
+            onPageChange={(nextPage) => {
+              void fetchPage(nextPage, search, statusFilter, typeFilter, sort);
+            }}
+          />
         </Card>
       )}
     </div>

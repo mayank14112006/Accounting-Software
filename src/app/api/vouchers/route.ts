@@ -11,7 +11,7 @@ import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import {
   createItemVoucher,
   createReceiptOrPayment,
-  listVouchers,
+  listVouchersPaged,
   previewItemVoucherWarnings,
 } from "@/lib/services/vouchers.ts";
 import { apiErrorResponse } from "@/lib/api-utils.ts";
@@ -100,14 +100,39 @@ export async function GET(req: NextRequest) {
         ? statusParam
         : undefined;
 
-    const list = listVouchers(db, businessId, {
+    const pageParam = Number(req.nextUrl.searchParams.get("page") ?? "1");
+    const pageSizeParam = Number(req.nextUrl.searchParams.get("pageSize") ?? "50");
+    const sortParam = req.nextUrl.searchParams.get("sort");
+    const sort =
+      sortParam === "date_desc" ||
+      sortParam === "date_asc" ||
+      sortParam === "amount_desc" ||
+      sortParam === "amount_asc" ||
+      sortParam === "number_asc" ||
+      sortParam === "number_desc"
+        ? sortParam
+        : undefined;
+
+    const paged = listVouchersPaged(db, businessId, {
       types,
       status,
       fromDate: req.nextUrl.searchParams.get("fromDate") ?? undefined,
       toDate: req.nextUrl.searchParams.get("toDate") ?? undefined,
       search: req.nextUrl.searchParams.get("search") ?? undefined,
+      page: Number.isFinite(pageParam) && pageParam > 0 ? Math.floor(pageParam) : 1,
+      pageSize:
+        Number.isFinite(pageSizeParam) && pageSizeParam > 0
+          ? Math.min(200, Math.floor(pageSizeParam))
+          : 50,
+      sort,
     });
-    return NextResponse.json({ vouchers: list });
+    return NextResponse.json({
+      vouchers: paged.rows,
+      totalCount: paged.totalCount,
+      page: paged.page,
+      pageSize: paged.pageSize,
+      totalPages: paged.totalPages,
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

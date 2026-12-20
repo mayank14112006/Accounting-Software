@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { financialYears } from "@/db/schema/core.ts";
 import {
@@ -214,85 +214,153 @@ export function syncPartyOpeningBalanceAndBill(
     .run();
 }
 
+export interface PagedResult<T> {
+  rows: T[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
 export function listParties(
   db: AppDb,
   businessId: string,
-  filters?: { type?: "customer" | "supplier" | "both"; search?: string; includeInactive?: boolean }
+  filters?: {
+    type?: "customer" | "supplier" | "both";
+    search?: string;
+    includeInactive?: boolean;
+    limit?: number;
+  }
 ): PartyWithBalance[] {
-  const rows = db
-    .select()
-    .from(parties)
-    .where(eq(parties.businessId, businessId))
-    .orderBy(asc(parties.name))
-    .all();
+  const res = listPartiesPaged(db, businessId, {
+    type: filters?.type,
+    search: filters?.search,
+    includeInactive: filters?.includeInactive,
+    page: 1,
+    pageSize: filters?.limit ?? 10_000,
+  });
+  return res.rows;
+}
 
-  // Compute live ledger balance map in one query (using account opening balance to avoid double-counting journal-posted openings)
-  const accRows = db
-    .select({
-      id: accounts.id,
-      openingBalancePaise: accounts.openingBalancePaise,
-      openingBalanceSide: accounts.openingBalanceSide,
-    })
-    .from(accounts)
-    .where(eq(accounts.businessId, businessId))
-    .all();
-  const accById = new Map(accRows.map((a) => [a.id, a]));
+export function listPartiesPaged(
+  db: AppDb,
+  businessId: string,
+  filters?: {
+    type?: "customer" | "supplier" | "both";
+    search?: string;
+    includeInactive?: boolean;
+    page?: number;
+    pageSize?: number;
+    sort?: "name_asc" | "name_desc" | "balance_desc" | "balance_asc";
+  }
+): PagedResult<PartyWithBalance> {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const page = Math.max(1, filters?.page ?? 1);
+  const pageSize = Math.max(1, Math.min(10_000, filters?.pageSize ?? 50));
+  const offset = (page - 1) * pageSize;
 
-  const allJournal = db
-    .select({
-      accountId: journalLines.accountId,
-      debitPaise: journalLines.debitPaise,
-      creditPaise: journalLines.creditPaise,
-    })
-    .from(journalLines)
-    .where(eq(journalLines.businessId, businessId))
-    .all();
+  const whereParts: string[] = ["p.business_id = ?"];
+  const params: unknown[] = [businessId];
 
-  const txnNetByAccount = new Map<string, number>();
-  for (const jl of allJournal) {
-    txnNetByAccount.set(
-      jl.accountId,
-      (txnNetByAccount.get(jl.accountId) ?? 0) + jl.debitPaise - jl.creditPaise
+  if (!filters?.includeInactive) {
+    whereParts.push("p.is_active = 1");
+  }
+  if (filters?.type && filters.type !== "both") {
+    whereParts.push("p.type IN (?, 'both')");
+    params.push(filters.type);
+  }
+  const query = filters?.search?.trim().toLowerCase() ?? "";
+  if (query) {
+    const like = `%${query}%`;
+    whereParts.push(
+      "(LOWER(p.name) LIKE ? OR LOWER(COALESCE(p.trade_name, '')) LIKE ? OR LOWER(COALESCE(p.gstin, '')) LIKE ? OR LOWER(COALESCE(p.phone, '')) LIKE ? OR LOWER(COALESCE(p.city, '')) LIKE ?)"
     );
+    params.push(like, like, like, like, like);
   }
 
-  const query = filters?.search?.trim().toLowerCase() ?? "";
+  const whereSql = whereParts.join(" AND ");
+  const countRow = sqlite
+    .prepare(`SELECT COUNT(*) AS cnt FROM parties p WHERE ${whereSql}`)
+    .get(...params) as { cnt: number };
+  const totalCount = Number(countRow?.cnt ?? 0);
 
-  return rows
-    .filter((p) => {
-      if (!filters?.includeInactive && p.isActive === 0) return false;
-      if (filters?.type && filters.type !== "both") {
-        if (p.type !== filters.type && p.type !== "both") return false;
-      }
-      if (query) {
-        const hay = `${p.name} ${p.tradeName ?? ""} ${p.gstin ?? ""} ${p.phone ?? ""} ${p.city ?? ""}`.toLowerCase();
-        if (!hay.includes(query)) return false;
-      }
-      return true;
-    })
-    .map((p) => {
-      const acc = accById.get(p.accountId);
-      const signed =
-        toSignedDrMinusCr(
-          acc?.openingBalancePaise ?? 0,
-          (acc?.openingBalanceSide ?? "dr") as "dr" | "cr"
-        ) + (txnNetByAccount.get(p.accountId) ?? 0);
-      const bal = splitDrCr(signed);
-      return {
-        ...p,
-        type: p.type as "customer" | "supplier" | "both",
-        gstRegistrationType: p.gstRegistrationType as
-          | "regular"
-          | "composition"
-          | "unregistered"
-          | "consumer",
-        openingBalanceSide: p.openingBalanceSide as "dr" | "cr",
-        balancePaise: bal.amountPaise,
-        balanceSide: bal.side,
-        isActive: p.isActive === 1,
-        isDemo: p.isDemo === 1,
-      };
-    });
+  let orderSql = "p.name COLLATE NOCASE ASC";
+  if (filters?.sort === "name_desc") orderSql = "p.name COLLATE NOCASE DESC";
+  else if (filters?.sort === "balance_desc") orderSql = "ABS(net_paise) DESC, p.name COLLATE NOCASE ASC";
+  else if (filters?.sort === "balance_asc") orderSql = "ABS(net_paise) ASC, p.name COLLATE NOCASE ASC";
+
+  const rows = sqlite
+    .prepare(
+      `
+      SELECT
+        p.*,
+        (CASE WHEN a.opening_balance_side = 'dr' THEN a.opening_balance_paise ELSE -a.opening_balance_paise END)
+          + COALESCE(jl.net_paise, 0) AS net_paise
+      FROM parties p
+      INNER JOIN accounts a ON a.id = p.account_id
+      LEFT JOIN (
+        SELECT account_id, SUM(debit_paise - credit_paise) AS net_paise
+        FROM journal_lines
+        WHERE business_id = ?
+        GROUP BY account_id
+      ) jl ON jl.account_id = p.account_id
+      WHERE ${whereSql}
+      ORDER BY ${orderSql}
+      LIMIT ? OFFSET ?
+      `
+    )
+    .all(businessId, ...params, pageSize, offset) as Array<Record<string, unknown>>;
+
+  const mapped: PartyWithBalance[] = rows.map((r) => {
+    const bal = splitDrCr(Number(r.net_paise ?? 0));
+    return {
+      id: String(r.id),
+      businessId: String(r.business_id),
+      accountId: String(r.account_id),
+      type: r.type as "customer" | "supplier" | "both",
+      name: String(r.name),
+      tradeName: (r.trade_name as string | null) ?? null,
+      gstin: (r.gstin as string | null) ?? null,
+      pan: (r.pan as string | null) ?? null,
+      gstRegistrationType: r.gst_registration_type as
+        | "regular"
+        | "composition"
+        | "unregistered"
+        | "consumer",
+      stateCode: String(r.state_code),
+      phone: (r.phone as string | null) ?? null,
+      email: (r.email as string | null) ?? null,
+      billingAddress: (r.billing_address as string | null) ?? null,
+      shippingAddress: (r.shipping_address as string | null) ?? null,
+      city: (r.city as string | null) ?? null,
+      pincode: (r.pincode as string | null) ?? null,
+      creditLimitPaise: Number(r.credit_limit_paise ?? 0),
+      creditDays: Number(r.credit_days ?? 0),
+      openingBalancePaise: Number(r.opening_balance_paise ?? 0),
+      openingBalanceSide: r.opening_balance_side as "dr" | "cr",
+      balancePaise: bal.amountPaise,
+      balanceSide: bal.side,
+      notes: (r.notes as string | null) ?? null,
+      isActive: Number(r.is_active) === 1,
+      isDemo: Number(r.is_demo) === 1,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  });
+
+  void asc;
+  void desc;
+  void sql;
+  void journalLines;
+  void toSignedDrMinusCr;
+
+  return {
+    rows: mapped,
+    totalCount,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+  };
 }
 
 export function getPartyById(
@@ -308,7 +376,7 @@ export function getPartyById(
   if (!row) {
     throw new NotFoundError("Party not found");
   }
-  const ledger = getAccountLedger(db, { businessId, accountId: row.accountId });
+  const ledger = getAccountLedger(db, { businessId, accountId: row.accountId, page: 1, pageSize: 1 });
   return {
     ...row,
     type: row.type as "customer" | "supplier" | "both",
@@ -528,7 +596,7 @@ export function getPartyLedger(
   db: AppDb,
   businessId: string,
   partyId: string,
-  range?: { fromDate?: string; toDate?: string }
+  range?: { fromDate?: string; toDate?: string; page?: number; pageSize?: number }
 ): { party: PartyWithBalance; ledger: AccountLedgerResult } {
   const party = getPartyById(db, businessId, partyId);
   const ledger = getAccountLedger(db, {
@@ -536,6 +604,8 @@ export function getPartyLedger(
     accountId: party.accountId,
     fromDate: range?.fromDate,
     toDate: range?.toDate,
+    page: range?.page,
+    pageSize: range?.pageSize,
   });
   return { party, ledger };
 }

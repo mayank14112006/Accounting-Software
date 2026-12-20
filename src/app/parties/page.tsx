@@ -1,6 +1,6 @@
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
-import { listParties } from "@/lib/services/parties.ts";
+import { listPartiesPaged } from "@/lib/services/parties.ts";
 import { PartiesClient } from "@/components/parties/parties-client";
 
 export const dynamic = "force-dynamic";
@@ -13,13 +13,20 @@ export default async function PartiesPage({
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  const parties = listParties(db, businessId);
   const defaultTypeFilter =
     sp.type === "customer" || sp.type === "supplier" ? sp.type : "all";
+  const paged = listPartiesPaged(db, businessId, {
+    type: defaultTypeFilter === "all" ? undefined : defaultTypeFilter,
+    page: 1,
+    pageSize: 50,
+    sort: "name_asc",
+  });
 
   return (
     <PartiesClient
-      initialParties={parties}
+      initialParties={paged.rows}
+      initialTotalCount={paged.totalCount}
+      initialTotalPages={paged.totalPages}
       defaultTypeFilter={defaultTypeFilter}
     />
   );

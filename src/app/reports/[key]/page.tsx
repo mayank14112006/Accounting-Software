@@ -4,16 +4,17 @@ import { ArrowLeft, Download } from "lucide-react";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, getTrialBalance } from "@/lib/accounting/engine.ts";
 import { formatDateDDMMYYYY, formatINR, formatQty, formatRate, splitDrCr } from "@/lib/accounting/money.ts";
-import { listItems } from "@/lib/services/items.ts";
+import { listItemsPaged } from "@/lib/services/items.ts";
 import {
   getBalanceSheet,
-  getCashBankBook,
-  getDayBook,
+  getCashBankBookPaged,
+  getDayBookPaged,
   getGstSummary,
-  getOutstandingAging,
+  getOutstandingAgingPaged,
   getProfitAndLoss,
-  getSalesPurchaseRegister,
+  getSalesPurchaseRegisterPaged,
 } from "@/lib/services/reports.ts";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,7 +50,7 @@ export default async function ReportViewerPage({
   searchParams,
 }: {
   params: Promise<{ key: string }>;
-  searchParams: Promise<{ fromDate?: string; toDate?: string }>;
+  searchParams: Promise<{ fromDate?: string; toDate?: string; page?: string; search?: string }>;
 }) {
   const { key } = await params;
   const sp = await searchParams;
@@ -58,6 +59,15 @@ export default async function ReportViewerPage({
 
   const fromDate = sp.fromDate || "2026-04-01";
   const toDate = sp.toDate || "2027-03-31";
+  const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
+  const search = sp.search?.trim() ?? "";
+  const pageSize = 50;
+  const pageBasePath = `/reports/${key}`;
+  const pageQuery: Record<string, string> = {
+    fromDate,
+    toDate,
+    ...(search ? { search } : {}),
+  };
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
 
@@ -99,6 +109,17 @@ export default async function ReportViewerPage({
           <label className="text-xs text-[var(--color-muted-foreground)]" htmlFor="toDate">To</label>
           <Input id="toDate" name="toDate" type="date" defaultValue={toDate} className="w-40" />
         </div>
+        {(key === "day-book" ||
+          key === "sales-register" ||
+          key === "purchase-register" ||
+          key === "outstanding-receivable" ||
+          key === "outstanding-payable" ||
+          key === "stock-summary") && (
+          <div className="space-y-1">
+            <label className="text-xs text-[var(--color-muted-foreground)]" htmlFor="search">Search</label>
+            <Input id="search" name="search" defaultValue={search} placeholder="Search..." className="w-48" />
+          </div>
+        )}
         <Button type="submit" size="sm" variant="outline">Apply</Button>
       </form>
 
@@ -151,7 +172,7 @@ export default async function ReportViewerPage({
       })()}
 
       {key === "day-book" && (() => {
-        const rows = getDayBook(db, businessId, fromDate, toDate);
+        const paged = getDayBookPaged(db, businessId, fromDate, toDate, { page, pageSize, search });
         return (
           <Card className="overflow-hidden">
             <Table>
@@ -166,7 +187,7 @@ export default async function ReportViewerPage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((r) => (
+                {paged.rows.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell>{formatDateDDMMYYYY(r.date)}</TableCell>
                     <TableCell className="font-mono text-xs">
@@ -180,12 +201,13 @@ export default async function ReportViewerPage({
                 ))}
               </TableBody>
             </Table>
+            <PaginationBar page={paged.page} pageSize={paged.pageSize} totalCount={paged.totalCount} totalPages={paged.totalPages} basePath={pageBasePath} query={pageQuery} />
           </Card>
         );
       })()}
 
       {key === "cash-bank" && (() => {
-        const cb = getCashBankBook(db, businessId, fromDate, toDate);
+        const cb = getCashBankBookPaged(db, businessId, fromDate, toDate, { page, pageSize });
         const openSplit = splitDrCr(cb.openingPaise ?? 0);
         const closeSplit = splitDrCr(cb.closingPaise ?? 0);
         return (
@@ -221,6 +243,7 @@ export default async function ReportViewerPage({
                   ))}
                 </TableBody>
               </Table>
+              <PaginationBar page={cb.page} pageSize={cb.pageSize} totalCount={cb.totalCount} totalPages={cb.totalPages} basePath={pageBasePath} query={pageQuery} />
             </Card>
           </div>
         );
@@ -322,7 +345,7 @@ export default async function ReportViewerPage({
 
       {(key === "outstanding-receivable" || key === "outstanding-payable") && (() => {
         const dir = key === "outstanding-receivable" ? "receivable" : "payable";
-        const data = getOutstandingAging(db, businessId, dir, toDate);
+        const data = getOutstandingAgingPaged(db, businessId, dir, toDate, { page, pageSize, search });
         return (
           <div className="space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
@@ -356,13 +379,14 @@ export default async function ReportViewerPage({
                   ))}
                 </TableBody>
               </Table>
+              <PaginationBar page={data.page} pageSize={data.pageSize} totalCount={data.totalCount} totalPages={data.totalPages} basePath={pageBasePath} query={pageQuery} />
             </Card>
           </div>
         );
       })()}
 
       {(key === "sales-register" || key === "purchase-register") && (() => {
-        const rows = getSalesPurchaseRegister(db, businessId, key === "sales-register" ? "sales" : "purchase", fromDate, toDate);
+        const paged = getSalesPurchaseRegisterPaged(db, businessId, key === "sales-register" ? "sales" : "purchase", fromDate, toDate, { page, pageSize, search });
         return (
           <Card className="overflow-hidden">
             <Table>
@@ -379,7 +403,7 @@ export default async function ReportViewerPage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((r) => (
+                {paged.rows.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell>{formatDateDDMMYYYY(r.date)}</TableCell>
                     <TableCell className="font-mono text-xs"><Link href={`/vouchers/${r.id}`} className="hover:text-[var(--color-primary)]">{r.voucherNumber}</Link></TableCell>
@@ -393,13 +417,13 @@ export default async function ReportViewerPage({
                 ))}
               </TableBody>
             </Table>
+            <PaginationBar page={paged.page} pageSize={paged.pageSize} totalCount={paged.totalCount} totalPages={paged.totalPages} basePath={pageBasePath} query={pageQuery} />
           </Card>
         );
       })()}
 
       {key === "stock-summary" && (() => {
-        const goods = listItems(db, businessId).filter((i) => i.itemType === "goods");
-        const totalVal = goods.reduce((s, i) => s + i.stockValuePaise, 0);
+        const paged = listItemsPaged(db, businessId, { itemType: "goods", search, page, pageSize, sort: "name_asc" });
         return (
           <Card className="overflow-hidden">
             <Table>
@@ -413,7 +437,7 @@ export default async function ReportViewerPage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {goods.map((i) => (
+                {paged.rows.map((i) => (
                   <TableRow key={i.id}>
                     <TableCell><Link href={`/items/${i.id}`} className="font-medium hover:text-[var(--color-primary)]">{i.name}</Link></TableCell>
                     <TableCell className="font-mono text-xs">{i.hsnSac ?? "—"}</TableCell>
@@ -424,10 +448,11 @@ export default async function ReportViewerPage({
                 ))}
                 <TableRow className="bg-[var(--color-surface-muted)]/50 font-semibold">
                   <TableCell colSpan={4}>Total Inventory Valuation</TableCell>
-                  <TableCell className="tabular-nums-money">{formatINR(totalVal)}</TableCell>
+                  <TableCell className="tabular-nums-money">{formatINR(paged.totalStockValuePaise)}</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
+            <PaginationBar page={paged.page} pageSize={paged.pageSize} totalCount={paged.totalCount} totalPages={paged.totalPages} basePath={pageBasePath} query={pageQuery} />
           </Card>
         );
       })()}

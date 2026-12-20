@@ -5,6 +5,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, getAccountLedger } from "@/lib/accounting/engine.ts";
 import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money.ts";
 import { Card } from "@/components/ui/card";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import {
   Table,
   TableBody,
@@ -21,10 +22,12 @@ export default async function AccountLedgerDrilldownPage({
   searchParams,
 }: {
   params: Promise<{ accountId: string }>;
-  searchParams: Promise<{ fromDate?: string; toDate?: string }>;
+  searchParams: Promise<{ fromDate?: string; toDate?: string; page?: string }>;
 }) {
   const { accountId } = await params;
   const sp = await searchParams;
+  const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
+  const pageSize = 50;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
 
@@ -35,10 +38,17 @@ export default async function AccountLedgerDrilldownPage({
       accountId,
       fromDate: sp.fromDate || undefined,
       toDate: sp.toDate || undefined,
+      page,
+      pageSize,
     });
   } catch {
     notFound();
   }
+  const pageBasePath = `/reports/ledger/${accountId}`;
+  const pageQuery: Record<string, string> = {
+    ...(sp.fromDate ? { fromDate: sp.fromDate } : {}),
+    ...(sp.toDate ? { toDate: sp.toDate } : {}),
+  };
 
   return (
     <div className="space-y-4">
@@ -87,6 +97,14 @@ export default async function AccountLedgerDrilldownPage({
             ))}
           </TableBody>
         </Table>
+        <PaginationBar
+          page={ledger.page}
+          pageSize={ledger.pageSize}
+          totalCount={ledger.totalCount}
+          totalPages={Math.max(1, Math.ceil(ledger.totalCount / Math.max(1, ledger.pageSize)))}
+          basePath={pageBasePath}
+          query={pageQuery}
+        />
       </Card>
     </div>
   );

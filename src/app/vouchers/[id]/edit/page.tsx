@@ -1,8 +1,8 @@
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, type VoucherType } from "@/lib/accounting/engine.ts";
-import { listParties } from "@/lib/services/parties.ts";
-import { listItems } from "@/lib/services/items.ts";
+import { getPartyById, listParties } from "@/lib/services/parties.ts";
+import { getItemById, listItems } from "@/lib/services/items.ts";
 import { getVoucherDetail, listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
 import { VoucherEntryClient } from "@/components/vouchers/voucher-entry-client";
@@ -29,16 +29,60 @@ export default async function EditVoucherPage({
   }
 
   const gstRates = getGstRateSettings(db, businessId);
-  const parties = listParties(db, businessId);
-  const items = listItems(db, businessId);
-  const accounts = listAccountsForPicker(db, businessId);
+
+  // Include initial slice plus any entities referenced by this voucher so labels show immediately
+  const partiesBase = listParties(db, businessId, { limit: 25 });
+  const partyIds = new Set(partiesBase.map((p) => p.id));
+  const extraPartyIds = new Set<string>();
+  if (detail.voucher.partyId && !partyIds.has(detail.voucher.partyId)) {
+    extraPartyIds.add(detail.voucher.partyId);
+  }
+  for (const j of detail.journalLines) {
+    if (j.partyId && !partyIds.has(j.partyId)) extraPartyIds.add(j.partyId);
+  }
+  for (const pid of extraPartyIds) {
+    try {
+      partiesBase.push(getPartyById(db, businessId, pid));
+    } catch {
+      // skip missing
+    }
+  }
+
+  const itemsBase = listItems(db, businessId, { limit: 25 });
+  const itemIds = new Set(itemsBase.map((i) => i.id));
+  for (const l of detail.lines) {
+    if (l.itemId && !itemIds.has(l.itemId)) {
+      itemIds.add(l.itemId);
+      try {
+        itemsBase.push(getItemById(db, businessId, l.itemId));
+      } catch {
+        // skip missing
+      }
+    }
+  }
+
+  const allAccounts = listAccountsForPicker(db, businessId);
+  const usedAccIds = new Set<string>();
+  for (const l of detail.lines) if (l.accountId) usedAccIds.add(l.accountId);
+  for (const j of detail.journalLines) usedAccIds.add(j.accountId);
+  const mustHaveAccounts = allAccounts.filter(
+    (a) =>
+      a.groupCode === "CASH_IN_HAND" ||
+      a.groupCode === "BANK_ACCOUNTS" ||
+      usedAccIds.has(a.id)
+  );
+  const mustHaveIds = new Set(mustHaveAccounts.map((a) => a.id));
+  const accounts = [
+    ...mustHaveAccounts,
+    ...allAccounts.filter((a) => !mustHaveIds.has(a.id)).slice(0, 25),
+  ];
 
   return (
     <VoucherEntryClient
       initialType={detail.voucher.voucherType as VoucherType}
       businessStateCode={stateCode}
-      parties={parties}
-      items={items}
+      parties={partiesBase}
+      items={itemsBase}
       accounts={accounts}
       gstRateConfig={gstRates}
       editVoucher={{

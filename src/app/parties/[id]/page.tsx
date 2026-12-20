@@ -6,6 +6,7 @@ import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { buildWhatsAppReminderUrl, getPartyLedger } from "@/lib/services/parties.ts";
 import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money.ts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,10 +27,12 @@ export default async function PartyLedgerPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ fromDate?: string; toDate?: string }>;
+  searchParams: Promise<{ fromDate?: string; toDate?: string; page?: string }>;
 }) {
   const { id } = await params;
   const sp = await searchParams;
+  const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
+  const pageSize = 50;
   const db = getDb();
   const { businessId, businessName } = ensureDefaultWorkspace(db);
 
@@ -38,10 +41,17 @@ export default async function PartyLedgerPage({
     data = getPartyLedger(db, businessId, id, {
       fromDate: sp.fromDate || undefined,
       toDate: sp.toDate || undefined,
+      page,
+      pageSize,
     });
   } catch {
     notFound();
   }
+  const pageBasePath = `/parties/${id}`;
+  const pageQuery: Record<string, string> = {
+    ...(sp.fromDate ? { fromDate: sp.fromDate } : {}),
+    ...(sp.toDate ? { toDate: sp.toDate } : {}),
+  };
 
   const { party, ledger } = data;
   const reminderMsg = `Hello ${party.name}, this is a gentle reminder from ${businessName}. Your current balance is ${formatINR(
@@ -208,6 +218,14 @@ export default async function PartyLedgerPage({
             )}
           </TableBody>
         </Table>
+        <PaginationBar
+          page={ledger.page}
+          pageSize={ledger.pageSize}
+          totalCount={ledger.totalCount}
+          totalPages={Math.max(1, Math.ceil(ledger.totalCount / Math.max(1, ledger.pageSize)))}
+          basePath={pageBasePath}
+          query={pageQuery}
+        />
       </Card>
     </div>
   );

@@ -89,7 +89,13 @@ export function compareStockMovements(a: StockTimelineInput, b: StockTimelineInp
  * - Reversed movements (cancelled vouchers) are skipped so cancellations undo exactly.
  */
 export function recalculateStockTimeline(
-  movements: readonly StockTimelineInput[]
+  movements: readonly StockTimelineInput[],
+  initialState?: {
+    runningQtyMilli: number;
+    runningValuePaise: number;
+    runningAvgCostTenK: number;
+    hasNegativeStock?: boolean;
+  }
 ): {
   timeline: StockTimelineOutput[];
   finalQtyMilli: number;
@@ -99,10 +105,10 @@ export function recalculateStockTimeline(
 } {
   const sorted = [...movements].sort(compareStockMovements);
 
-  let runningQtyMilli = 0;
-  let runningValuePaise = 0;
-  let runningAvgCostTenK = 0;
-  let hasNegativeStock = false;
+  let runningQtyMilli = initialState?.runningQtyMilli ?? 0;
+  let runningValuePaise = initialState?.runningValuePaise ?? 0;
+  let runningAvgCostTenK = initialState?.runningAvgCostTenK ?? 0;
+  let hasNegativeStock = initialState?.hasNegativeStock ?? false;
 
   const timeline: StockTimelineOutput[] = [];
 

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { itemInputSchema } from "@/lib/accounting/validators.ts";
-import { createItem, listItems } from "@/lib/services/items.ts";
+import { createItem, listItemsPaged } from "@/lib/services/items.ts";
 import { apiErrorResponse } from "@/lib/api-utils.ts";
 
 export async function GET(req: NextRequest) {
@@ -15,13 +15,39 @@ export async function GET(req: NextRequest) {
     const typeParam = req.nextUrl.searchParams.get("itemType");
     const itemType = typeParam === "goods" || typeParam === "service" ? typeParam : undefined;
 
-    const items = listItems(db, businessId, {
+    const pageParam = Number(req.nextUrl.searchParams.get("page") ?? "1");
+    const limitParam = req.nextUrl.searchParams.get("limit");
+    const pageSizeParam = Number(req.nextUrl.searchParams.get("pageSize") ?? limitParam ?? "50");
+    const sortParam = req.nextUrl.searchParams.get("sort");
+    const sort =
+      sortParam === "name_asc" ||
+      sortParam === "name_desc" ||
+      sortParam === "qty_asc" ||
+      sortParam === "qty_desc" ||
+      sortParam === "value_desc"
+        ? sortParam
+        : undefined;
+
+    const paged = listItemsPaged(db, businessId, {
       search,
       lowStockOnly,
       itemType,
       includeInactive,
+      page: Number.isFinite(pageParam) && pageParam > 0 ? Math.floor(pageParam) : 1,
+      pageSize:
+        Number.isFinite(pageSizeParam) && pageSizeParam > 0
+          ? Math.min(200, Math.floor(pageSizeParam))
+          : 50,
+      sort,
     });
-    return NextResponse.json({ items });
+    return NextResponse.json({
+      items: paged.rows,
+      totalCount: paged.totalCount,
+      totalStockValuePaise: paged.totalStockValuePaise,
+      page: paged.page,
+      pageSize: paged.pageSize,
+      totalPages: paged.totalPages,
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

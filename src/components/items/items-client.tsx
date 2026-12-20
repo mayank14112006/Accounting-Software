@@ -17,6 +17,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import {
   Table,
   TableBody,
@@ -46,6 +47,8 @@ interface UnitOption {
 
 interface ItemsClientProps {
   initialItems: ItemWithUnit[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
   units: UnitOption[];
   defaultLowStockOnly?: boolean;
 }
@@ -90,11 +93,23 @@ function makeEmptyForm(defaultUnitId: string): ItemFormState {
 
 export function ItemsClient({
   initialItems,
+  initialTotalCount,
+  initialTotalPages,
   units,
   defaultLowStockOnly = false,
 }: ItemsClientProps) {
+  const PAGE_SIZE = 50;
   const defaultUnitId = units.find((u) => u.code === "PCS")?.id ?? units[0]?.id ?? "";
   const [items, setItems] = React.useState<ItemWithUnit[]>(initialItems);
+  const [totalCount, setTotalCount] = React.useState(initialTotalCount ?? initialItems.length);
+  const [totalPages, setTotalPages] = React.useState(
+    initialTotalPages ?? Math.max(1, Math.ceil(initialItems.length / PAGE_SIZE))
+  );
+  const [page, setPage] = React.useState(1);
+  const [sort, setSort] = React.useState<"name_asc" | "name_desc" | "qty_asc" | "qty_desc" | "value_desc">("name_asc");
+  const [loading, setLoading] = React.useState(false);
+  const didMount = React.useRef(false);
+  const reqRef = React.useRef(0);
   const [search, setSearch] = React.useState("");
   const [lowStockOnly, setLowStockOnly] = React.useState(defaultLowStockOnly);
   const [sorting, setSorting] = React.useState<SortingState>([]);
@@ -104,17 +119,45 @@ export function ItemsClient({
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
 
-  const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (lowStockOnly && !item.isLowStock) return false;
-      if (q) {
-        const hay = `${item.name} ${item.sku ?? ""} ${item.hsnSac ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const fetchItemsPage = React.useCallback(
+    async (nextPage: number, nextSearch: string, nextLow: boolean, nextSort: string) => {
+      const id = ++reqRef.current;
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set("page", String(nextPage));
+        params.set("pageSize", String(PAGE_SIZE));
+        params.set("sort", nextSort);
+        if (nextLow) params.set("lowStockOnly", "true");
+        if (nextSearch.trim()) params.set("search", nextSearch.trim());
+        const res = await fetch(`/api/items?${params.toString()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (reqRef.current === id) {
+          setItems(data.items);
+          setTotalCount(data.totalCount ?? data.items.length);
+          setTotalPages(data.totalPages ?? 1);
+          setPage(data.page ?? nextPage);
+        }
+      } finally {
+        if (reqRef.current === id) setLoading(false);
       }
-      return true;
-    });
-  }, [items, search, lowStockOnly]);
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchItemsPage(1, search, lowStockOnly, sort);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [search, lowStockOnly, sort, fetchItemsPage]);
+
+  const filtered = items;
 
   const openCreate = () => {
     setEditingId(null);
@@ -147,11 +190,7 @@ export function ItemsClient({
   };
 
   const refreshItems = async () => {
-    const res = await fetch("/api/items", { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      setItems(data.items);
-    }
+    await fetchItemsPage(page, search, lowStockOnly, sort);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -203,11 +242,11 @@ export function ItemsClient({
     () => [
       {
         accessorKey: "name",
-        header: ({ column }) => (
+        header: () => (
           <button
             type="button"
             className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--color-foreground)]"
-            onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
+            onClick={() => setSort((s) => (s === "name_asc" ? "name_desc" : "name_asc"))}
           >
             <span>{en.items.columns.name}</span>
             <ArrowUpDown className="h-3 w-3" />
@@ -355,7 +394,7 @@ export function ItemsClient({
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {filtered.length === 0 && !loading ? (
         <Card className="p-10 text-center space-y-3">
           <h2 className="text-sm font-semibold">{en.items.emptyTitle}</h2>
           <p className="text-sm text-[var(--color-muted-foreground)] max-w-md mx-auto">
@@ -396,6 +435,15 @@ export function ItemsClient({
               ))}
             </TableBody>
           </Table>
+          <PaginationBar
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalCount={totalCount}
+            totalPages={totalPages}
+            onPageChange={(nextPage) => {
+              void fetchItemsPage(nextPage, search, lowStockOnly, sort);
+            }}
+          />
         </Card>
       )}
 
