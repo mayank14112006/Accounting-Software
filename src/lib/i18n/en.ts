@@ -6,7 +6,6 @@ export const en = {
   app: {
     name: "Upload & Done",
     subtitle: "Accounting, Billing & Stock",
-    localFirstBadge: "Local-first",
     defaultBusinessName: "My Business",
     defaultFyLabel: "FY 2026-27",
   },
@@ -61,7 +60,6 @@ export const en = {
     addExpense: "Add Expense",
     addParty: "Add Party",
     addItem: "Add Item",
-    comingInPhase: "Scheduled for upcoming phase",
   },
   demo: {
     load: "Load demo data",
@@ -71,8 +69,7 @@ export const en = {
   },
   home: {
     title: "Business Overview",
-    description:
-      "Live balances from your local SQLite books. Vouchers, GST billing, stock/COGS, bill-wise settlement, and print templates are active.",
+    description: "Live balances, sales, purchases, stock value, and overdue bills.",
     tiles: {
       toCollect: "Money to collect",
       toPay: "Money to pay",
@@ -87,22 +84,12 @@ export const en = {
     },
     emptyValue: "₹0.00",
     emptyCount: "0",
-    comingSoonLabel: "Coming soon",
-    phaseStatusTitle: "Workspace Modules",
-    phaseStatusItems: [
-      { label: "Accounting engine (double-entry, audit log, period lock, GST/rounding/stock math)", active: true },
-      { label: "Parties CRUD & Ledger with Dr/Cr running balance and WhatsApp reminder link", active: true },
-      { label: "Items & Stock CRUD, weighted-average valuation, stock ledger & adjustments", active: true },
-      { label: "Vouchers & GST billing (all 9 types, bill-wise settlement, 3 print templates + UPI QR)", active: true },
-      { label: "Bank statement import & rules engine (CSV/Excel, no AI)", active: true },
-      { label: "Gemini AI bill & PDF reading with review queue", active: true },
-    ],
   },
   uploads: {
     title: "Upload & Review",
-    subtitle: "Import SBI, HDFC, ICICI, Axis, Kotak CSV/Excel bank statements with code-based parsing, rules, duplicate detection, and balance verification.",
+    subtitle: "Upload bank statements (CSV, Excel, PDF) or bill photos (JPG, PNG, PDF) to review and post.",
     dropTitle: "Drag & drop your bank statement CSV or Excel (.xlsx)",
-    dropHint: "Auto-detects columns for SBI, HDFC, ICICI, Axis, Kotak. PDF & bill photo AI arrive in Phase 4.",
+    dropHint: "Auto-detects columns for SBI, HDFC, ICICI, Axis, Kotak. Supports PDF statements and bill photos too.",
     selectFile: "Choose file",
     bankAccount: "Bank account",
     addBankQuick: "+ Add bank",
@@ -385,7 +372,7 @@ export const en = {
       partyBillNo: "Supplier bill no.",
       reverseCharge: "Reverse charge (RCM)",
       narration: "Narration / notes",
-      addLine: "Add line (Ctrl+N)",
+      addLine: "Add line (Alt+N)",
       item: "Item",
       description: "Description",
       hsn: "HSN/SAC",
@@ -425,7 +412,7 @@ export const en = {
       credit: "Credit (₹)",
       balancedLabel: "Balanced",
       unbalancedLabel: "Unbalanced",
-      shortcutHint: "Tab/Enter navigate · Ctrl+S save · Ctrl+N add line · Ctrl+D remove line · Esc back",
+      shortcutHint: "Tab/Enter navigate · Ctrl+S save · Alt+N add line · Ctrl+D remove line · Esc back",
     },
     detail: {
       linesTitle: "Line Items",
@@ -461,9 +448,9 @@ export const en = {
     title: "Keyboard Shortcuts",
     close: "Close",
     items: [
-      { key: "Ctrl+K", desc: "Global search (Phase 6)" },
+      { key: "Ctrl+K", desc: "Global search" },
       { key: "Ctrl+S", desc: "Save & post voucher" },
-      { key: "Ctrl+N", desc: "Add new voucher line" },
+      { key: "Alt+N", desc: "Add new voucher line" },
       { key: "Ctrl+D", desc: "Delete current voucher line" },
       { key: "Alt+S", desc: "Quick Sales Invoice" },
       { key: "Alt+P", desc: "Quick Purchase Invoice" },

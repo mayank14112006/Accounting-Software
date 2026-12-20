@@ -8,7 +8,6 @@ export const hi: { [K in keyof typeof en]: Record<string, unknown> } = {
   app: {
     name: "अपलोड एंड डन",
     subtitle: "अकाउंटिंग, बिलिंग और स्टॉक",
-    localFirstBadge: "लोकल-फर्स्ट",
     defaultBusinessName: "मेरा व्यापार",
     defaultFyLabel: "वित्त वर्ष 2026-27",
   },

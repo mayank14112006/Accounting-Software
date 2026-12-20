@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     const lower = file.name.toLowerCase();
     if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx") && !lower.endsWith(".xls")) {
       return NextResponse.json(
-        { error: "Phase 3 supports CSV and Excel (.xlsx) bank statements. PDF & bill photo AI arrive in Phase 4." },
+        { error: "Please upload a CSV or Excel (.xlsx, .xls) bank statement here." },
         { status: 400 }
       );
     }

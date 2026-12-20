@@ -19,6 +19,11 @@ import {
 } from "@/components/ui/table";
 import { INDIAN_STATES } from "@/lib/constants/gst";
 import { formatDateDDMMYYYY, formatBps } from "@/lib/accounting/money";
+import {
+  formatAuditAction,
+  formatAuditEntity,
+  formatAuditTimestampIST,
+} from "@/lib/accounting/audit-format";
 import { GST_RATE_BPS_OPTIONS } from "@/lib/constants/gst";
 
 interface BusinessData {
@@ -70,7 +75,7 @@ interface UserRow {
   role: string;
 }
 
-type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "gst" | "ai" | "roadmap";
+type TabKey = "profile" | "locks" | "audit" | "opening" | "backup" | "gst" | "ai";
 
 export function SettingsClient({
   initialBusiness,
@@ -84,6 +89,7 @@ export function SettingsClient({
   initialUsers: UserRow[];
 }) {
   const router = useRouter();
+  void initialUsers;
   const [tab, setTab] = React.useState<TabKey>("profile");
   const [biz, setBiz] = React.useState<BusinessData>(initialBusiness);
   const [locks, setLocks] = React.useState(initialLocks);
@@ -334,7 +340,6 @@ export function SettingsClient({
     ["opening", "Opening Balances CSV"],
     ["backup", "Backup & Restore"],
     ["ai", "AI & Security"],
-    ["roadmap", "Roles & Coming Soon"],
   ];
 
   return (
@@ -504,14 +509,14 @@ export function SettingsClient({
       {tab === "audit" && (
         <Card className="overflow-hidden">
           <Table>
-            <TableHeader><TableRow><TableHead>When</TableHead><TableHead>Actor</TableHead><TableHead>Action</TableHead><TableHead>Entity</TableHead><TableHead>Reason</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>When (IST)</TableHead><TableHead>By</TableHead><TableHead>What Happened</TableHead><TableHead>Record</TableHead><TableHead>Notes</TableHead></TableRow></TableHeader>
             <TableBody>
               {initialLogs.map((log) => (
                 <TableRow key={log.id}>
-                  <TableCell className="text-xs">{log.createdAt.slice(0, 19).replace("T", " ")}</TableCell>
+                  <TableCell className="text-xs whitespace-nowrap">{formatAuditTimestampIST(log.createdAt)}</TableCell>
                   <TableCell className="text-xs">{log.actorName}</TableCell>
-                  <TableCell><Badge variant="neutral">{log.action}</Badge></TableCell>
-                  <TableCell className="text-xs font-mono">{log.entityType} · {log.entityId.slice(0, 10)}</TableCell>
+                  <TableCell><Badge variant="neutral">{formatAuditAction(log.action)}</Badge></TableCell>
+                  <TableCell className="text-xs">{formatAuditEntity(log.entityType)}</TableCell>
                   <TableCell className="text-xs text-[var(--color-muted-foreground)]">{log.reason ?? "—"}</TableCell>
                 </TableRow>
               ))}
@@ -527,8 +532,11 @@ export function SettingsClient({
             <p className="text-xs text-[var(--color-muted-foreground)]">
               Expected CSV columns: <code className="font-mono">name,amount,side</code> (where side is <code className="font-mono">dr</code> or <code className="font-mono">cr</code>).
             </p>
-            <form onSubmit={uploadOpeningCsv} className="flex flex-wrap items-center gap-3">
-              <input type="file" accept=".csv" onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)} className="text-xs" />
+            <form onSubmit={uploadOpeningCsv} className="space-y-3">
+              <div className="space-y-1">
+                <Label htmlFor="opening-csv-file">Opening balances CSV file</Label>
+                <input id="opening-csv-file" type="file" accept=".csv" onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)} className="text-xs block" />
+              </div>
               <Button type="submit" size="sm" disabled={busy || !csvFile}>
                 <Upload className="h-3.5 w-3.5" /><span>Import CSV</span>
               </Button>
@@ -543,7 +551,7 @@ export function SettingsClient({
             <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">One-Click Backup (.zip)</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               <p className="text-xs text-[var(--color-muted-foreground)]">
-                Downloads a standard ZIP containing your SQLite database (<code className="font-mono">app.db</code>) and uploaded bills/statements.
+                Downloads a backup ZIP containing your books and all uploaded bills and statements.
               </p>
               <a href="/api/backup">
                 <Button size="sm"><Download className="h-3.5 w-3.5" /><span>Download Backup ZIP</span></Button>
@@ -555,7 +563,10 @@ export function SettingsClient({
             <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Restore from Backup (.zip)</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               <form onSubmit={restoreBackup} className="space-y-3">
-                <input type="file" accept=".zip" onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)} className="text-xs block" />
+                <div className="space-y-1">
+                  <Label htmlFor="backup-zip-file">Backup ZIP file</Label>
+                  <input id="backup-zip-file" type="file" accept=".zip" onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)} className="text-xs block" />
+                </div>
                 <Button type="submit" size="sm" variant="danger" disabled={busy || !backupFile}>
                   Restore Backup
                 </Button>
@@ -636,39 +647,6 @@ export function SettingsClient({
         </div>
       )}
 
-      {tab === "roadmap" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Card>
-            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Users & Roles (Groundwork)</CardTitle></CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              <p className="text-[var(--color-muted-foreground)]">
-                Role fields (<code className="font-mono">owner</code>, <code className="font-mono">staff</code>, <code className="font-mono">accountant</code>) exist in the database. Multi-user login & enforcement ship in V2.
-              </p>
-              {initialUsers.map((u) => (
-                <div key={u.id} className="flex justify-between border-b border-[var(--color-border)] pb-1.5">
-                  <span className="font-medium">{u.name}</span>
-                  <Badge variant="neutral">{u.role}</Badge>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">V2 / V3 — Coming Soon (Not Built Yet)</CardTitle></CardHeader>
-            <CardContent>
-              <ul className="space-y-1.5 text-xs text-[var(--color-muted-foreground)]">
-                <li>• Real e-Invoice (IRN) &amp; e-Way Bill portal integration (fields exist)</li>
-                <li>• Direct GST portal filing</li>
-                <li>• Live bank account feeds</li>
-                <li>• WhatsApp Business API &amp; email sending</li>
-                <li>• Payment gateway integration</li>
-                <li>• Visual print-template designer &amp; Hindi translation</li>
-                <li>• Multi-branch cloud sync</li>
-              </ul>
-            </CardContent>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }

@@ -1,8 +1,6 @@
 import Link from "next/link";
 import { eq, and } from "drizzle-orm";
 import {
-  CheckCircle2,
-  Clock,
   FileUp,
   PlusCircle,
   Receipt,
@@ -229,32 +227,13 @@ export default function HomePage() {
         </Card>
       </div>
 
-      {/* Module Status & Demo Controls */}
+      {/* Sample Data Controls */}
       <Card>
-        <CardHeader>
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <CardTitle className="text-[var(--color-foreground)] font-semibold">
-              {en.home.phaseStatusTitle}
-            </CardTitle>
-            <DemoControls hasDemo={hasDemo} />
+        <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="text-xs text-[var(--color-muted-foreground)]">
+            Need sample transactions to explore reports, registers, and stock valuation?
           </div>
-        </CardHeader>
-        <CardContent>
-          <ul className="space-y-2">
-            {en.home.phaseStatusItems.map((item) => (
-              <li
-                key={item.label}
-                className="flex items-center gap-2.5 text-sm text-[var(--color-muted-foreground)]"
-              >
-                {item.active ? (
-                  <CheckCircle2 className="h-4 w-4 text-[var(--color-success)] shrink-0" />
-                ) : (
-                  <Clock className="h-4 w-4 text-[var(--color-subtle-foreground)] shrink-0" />
-                )}
-                <span>{item.label}</span>
-              </li>
-            ))}
-          </ul>
+          <DemoControls hasDemo={hasDemo} />
         </CardContent>
       </Card>
     </div>

@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 6: Speed** — Complete (verified on a 10,000-voucher / 500-party / 300-item DB: 18/18 test files, 79/79 tests passed, typecheck, build across 74 routes, and live browser checks on port `3020`). Next: **Fix 7: Interface clean-up**.
+- **Fix 7: Interface clean-up** — Complete (all 7 Fix prompts complete; verified by 19/19 test files / 82/82 passing tests, typecheck, build across 75 routes, and live desktop + mobile 390×844 browser checks on `localhost:3020`). Next: **New Features 1–8** (starting with Bank reconciliation statement plan upon approval).
+- **Fix 6 (`d087dfb`):** Speed (10,000 vouchers / 500 parties / 300 items) — Complete.
 - **Fix 5 (`4afddbf`):** Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13) — Complete.
 - **Fix 4 (`f95ea4c`):** Data safety (C8, C9, S3, S4, S5, S14, S15) — Complete.
 - **Fix 3 (`0a7967a`):** Import safety (C5, S7, S8) — Complete.
@@ -80,6 +81,18 @@ Project build status across phases.
   - Live browser verification caught an RSC error (`PaginationBar` received a function `buildHref` prop from Server Components); replaced with serializable `basePath` + `query` props, rebuilt, and re-verified all 4 SSR pages HTTP 200 with zero errors.
   - Live browser results on 10,000-voucher DB (`localhost:3020`): `/vouchers` `346 ms` (50/10,000), `/parties` `289 ms` (50/500), `/items` `261 ms` (50/300), `/reports/trial-balance` Balanced (`₹1,57,56,632.00`), `/parties/pty_b10k_2` (27/27), `/reports/day-book` (50/10,000, Page 2 verified), `/reports/outstanding-receivable` (50/4,700), `/reports/ledger/acc_biz_default_STOCK` (50/7,180, Closing `₹82,16,000.00 Dr`), `/vouchers/new?type=sales` `SearchCombobox` picked `Customer Trader 250` & `Product Item 299` (`₹570.00`).
   - Checks: `79/79` Vitest tests passed across 18 test files (`fix1` fixed `-0 === +0` normalization in `ledgerNetCr`), `tsc --noEmit` 0 errors, `next build` clean across 74 routes.
+- **Fix 7: Interface clean-up:**
+  - Removed the non-functional `Simple / Pro` toggle and hid the incomplete `हिं / EN` language switch in `src/components/layout/app-shell.tsx` (kept `hi.ts` key parity passing in `phase7.test.ts`).
+  - Replaced the floating bottom-right `Upload` button with a top-bar `Upload` button so it never overlaps totals, action buttons, or table rows.
+  - Added a mobile `"More"` drawer in the `390px` bottom bar exposing **Upload & Review, Purchases, Vouchers, Reports, and Settings**.
+  - Updated global search (`Ctrl+K`) so pressing `Enter` navigates directly to the first matching result (with subtle highlight on the first item).
+  - Replaced `Ctrl+N` with `Alt+N` in voucher entry and shortcut sheet/labels; added unsaved-changes confirmation on `Escape` and `Cancel` in `src/components/vouchers/voucher-entry-client.tsx`.
+  - Removed all developer wording (`"Local-first"`, `"SQLite"`, `"app.db"`, `"Phase 3/4/6"`, `"Workspace Modules"`, `"Roles & Coming Soon"` tab) across `en.ts`, `hi.ts`, `src/app/page.tsx`, `src/components/settings/settings-client.tsx`, `src/components/onboarding/onboarding-client.tsx`, and `src/app/api/uploads/route.ts`. Added visible `<label>` elements on Backup & Opening Balances file inputs.
+  - Added `src/lib/accounting/audit-format.ts` formatting Audit Log entries in plain English (`Created`, `Edited`, `Cancelled`, `Voucher`, `Party`, etc.) and Indian Standard Time (`Asia/Kolkata`, `DD/MM/YYYY hh:mm AM/PM`), removing raw internal IDs from the Audit Log table.
+  - Added `src/app/icon.svg` favicon (served cleanly at `/icon.svg`, HTTP 200).
+  - Added `src/lib/accounting/fix7-ui-cleanup.test.ts` (3/3 passing tests).
+  - Live browser verification on isolated migrated temp DB (`http://localhost:3020`): verified `/icon.svg` HTTP 200, no `Local-first` / `Simple/Pro` / `हिं/EN` / floating Upload / `Workspace Modules` / `SQLite` / `Phase` / `Coming Soon`, `Ctrl+K` `"Kaveri"` + `Enter` opened `Kaveri Retail Store`, Audit Log rendered IST timestamps and plain words with 0 raw IDs, Backup file input labeled cleanly, `/vouchers/new?type=sales` showed `Alt+N` and fired `"Discard unsaved changes to this voucher?"` on `Escape`, mobile `390×844` `"More"` drawer exposed all 5 remaining sections.
+  - Checks: `82/82` Vitest tests passed across 19 test files (`phase7.test.ts` re-run green after removing `localFirstBadge` from `hi.ts`), `tsc --noEmit` 0 errors, `next build` clean across 75 routes (including prerendered `/icon.svg`).
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -91,11 +104,3 @@ Project build status across phases.
 
 ### Security note from Fix 4 verification
 - Edge `middleware.ts` checks `acc_session` cookie presence (Edge runtime cannot read SQLite), while `RootLayout` verifies the full HMAC signature server-side. Individual `/api/*` handlers do not yet re-verify the HMAC signature if a browser presents a stale or forged non-empty cookie.
-
-### Fix 7 (Pending) — Interface clean-up
-- Floating bottom-right `Upload` button slightly overlaps `Clear demo data` on `/`, `Save & Post (Ctrl+S)` on `/vouchers/new` at 1280×800, and bottom-right table cells when not scrolled past.
-- Mobile menu needs full access to Reports, Purchases, Upload & Review, and Settings.
-- Unsaved-changes confirmation on `Esc`, replace `Ctrl+N` with `Alt+N`, `Enter` opens first search result.
-- Remove remaining developer wording, dashboard "Workspace Modules" list, "Coming Soon" notes; plain-word audit entries in IST; add favicon.
-- Hindi translation currently covers navigation/core labels only (forms/reports still English).
-- Simple/Pro switch needs complete functional differentiation or removal.

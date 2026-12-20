@@ -199,7 +199,7 @@ export function OnboardingClient({
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-sm text-[var(--color-success)]">
                 <CheckCircle2 className="h-5 w-5" />
-                <span>Your Tally-style Chart of Accounts and SQLite ledger are ready.</span>
+                <span>Your Chart of Accounts and books are ready.</span>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => void finish(false)} disabled={busy}>

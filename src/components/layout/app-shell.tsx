@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   HelpCircle,
   Home,
+  Menu,
   Moon,
   Package,
   Plus,
@@ -31,27 +32,33 @@ interface NavItem {
   href: string;
   key: keyof typeof en.nav;
   icon: React.ComponentType<{ className?: string }>;
-  enabled?: boolean;
 }
 
 const SIDEBAR_ITEMS: NavItem[] = [
-  { href: "/", key: "dashboard", icon: Home, enabled: true },
-  { href: "/uploads", key: "uploads", icon: Upload, enabled: true },
-  { href: "/sales", key: "sales", icon: ReceiptText, enabled: true },
-  { href: "/purchases", key: "purchases", icon: ShoppingCart, enabled: true },
-  { href: "/vouchers", key: "vouchers", icon: FileSpreadsheet, enabled: true },
-  { href: "/parties", key: "parties", icon: Users, enabled: true },
-  { href: "/items", key: "items", icon: Package, enabled: true },
-  { href: "/reports", key: "reports", icon: BarChart3, enabled: true },
-  { href: "/settings", key: "settings", icon: Settings, enabled: true },
+  { href: "/", key: "dashboard", icon: Home },
+  { href: "/uploads", key: "uploads", icon: Upload },
+  { href: "/sales", key: "sales", icon: ReceiptText },
+  { href: "/purchases", key: "purchases", icon: ShoppingCart },
+  { href: "/vouchers", key: "vouchers", icon: FileSpreadsheet },
+  { href: "/parties", key: "parties", icon: Users },
+  { href: "/items", key: "items", icon: Package },
+  { href: "/reports", key: "reports", icon: BarChart3 },
+  { href: "/settings", key: "settings", icon: Settings },
 ];
 
-const MOBILE_NAV_ITEMS: NavItem[] = [
-  SIDEBAR_ITEMS[0]!,
-  SIDEBAR_ITEMS[2]!,
-  SIDEBAR_ITEMS[5]!,
-  SIDEBAR_ITEMS[6]!,
-  SIDEBAR_ITEMS[4]!,
+const MOBILE_PRIMARY_ITEMS: NavItem[] = [
+  SIDEBAR_ITEMS[0]!, // Dashboard
+  SIDEBAR_ITEMS[2]!, // Sales
+  SIDEBAR_ITEMS[5]!, // Parties
+  SIDEBAR_ITEMS[6]!, // Items & Stock
+];
+
+const MOBILE_MORE_ITEMS: NavItem[] = [
+  SIDEBAR_ITEMS[1]!, // Upload & Review
+  SIDEBAR_ITEMS[3]!, // Purchases
+  SIDEBAR_ITEMS[4]!, // Vouchers
+  SIDEBAR_ITEMS[7]!, // Reports
+  SIDEBAR_ITEMS[8]!, // Settings
 ];
 
 const NEW_MENU_ITEMS = [
@@ -79,29 +86,25 @@ export function AppShell({
   children,
   businessName = en.app.defaultBusinessName,
   fyLabel = en.app.defaultFyLabel,
-  initialLocale = "en",
   initialTheme = "light",
-  initialUiMode = "simple",
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const [locale, setLocale] = React.useState<AppLocale>(initialLocale);
+  // Display English consistently until forms and reports are fully translated into Hindi.
+  const locale: AppLocale = "en";
   const [theme, setTheme] = React.useState<"light" | "dark">(initialTheme);
-  const [uiMode, setUiMode] = React.useState<"simple" | "pro">(initialUiMode);
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
 
-  const togglePref = async (patch: { locale?: AppLocale; theme?: "light" | "dark"; uiMode?: "simple" | "pro" }) => {
-    if (patch.locale) setLocale(patch.locale);
-    if (patch.theme) {
-      setTheme(patch.theme);
-      document.documentElement.setAttribute("data-theme", patch.theme);
-    }
-    if (patch.uiMode) setUiMode(patch.uiMode);
+  const toggleTheme = async (next: "light" | "dark") => {
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
     await fetch("/api/preferences", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ theme: next }),
     }).catch(() => {});
   };
+
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [newMenuOpen, setNewMenuOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -123,9 +126,19 @@ export function AppShell({
         .then((r) => r.json())
         .then((d) => setSearchResults(d))
         .catch(() => {});
-    }, 150);
+    }, 120);
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery]);
+
+  const firstSearchHit = React.useMemo(() => {
+    return (
+      searchResults.parties[0] ??
+      searchResults.items[0] ??
+      searchResults.vouchers[0] ??
+      searchResults.accounts[0] ??
+      null
+    );
+  }, [searchResults]);
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -169,17 +182,18 @@ export function AppShell({
         if (searchOpen) setSearchOpen(false);
         if (shortcutsOpen) setShortcutsOpen(false);
         if (newMenuOpen) setNewMenuOpen(false);
+        if (mobileMenuOpen) setMobileMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [searchOpen, shortcutsOpen, newMenuOpen, router]);
+  }, [searchOpen, shortcutsOpen, newMenuOpen, mobileMenuOpen, router]);
 
   return (
     <div className="min-h-screen flex bg-[var(--color-background)] text-[var(--color-foreground)]">
       {/* Desktop Left Sidebar */}
       <aside className="no-print hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 border-r border-[var(--color-border)] bg-[var(--color-surface)]">
-        <div className="h-14 flex items-center justify-between px-4 border-b border-[var(--color-border)]">
+        <div className="h-14 flex items-center px-4 border-b border-[var(--color-border)]">
           <div className="flex flex-col leading-tight">
             <span className="text-sm font-semibold tracking-tight text-[var(--color-foreground)]">
               {getAppString(locale, "name")}
@@ -188,7 +202,6 @@ export function AppShell({
               {getAppString(locale, "subtitle")}
             </span>
           </div>
-          <Badge variant="primary">{getAppString(locale, "localFirstBadge")}</Badge>
         </div>
 
         <nav className="flex-1 overflow-y-auto p-2 space-y-0.5" aria-label={en.nav.dashboard}>
@@ -201,29 +214,16 @@ export function AppShell({
             return (
               <Link
                 key={item.href}
-                href={item.enabled ? item.href : "#"}
-                aria-disabled={!item.enabled}
-                onClick={(e) => {
-                  if (!item.enabled) e.preventDefault();
-                }}
+                href={item.href}
                 className={cn(
-                  "flex items-center justify-between rounded-[6px] px-3 py-2 text-sm transition-colors",
+                  "flex items-center gap-2.5 rounded-[6px] px-3 py-2 text-sm transition-colors",
                   isActive
                     ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-medium"
-                    : item.enabled
-                      ? "text-[var(--color-muted-foreground)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-foreground)]"
-                      : "text-[var(--color-subtle-foreground)]/70 cursor-not-allowed"
+                    : "text-[var(--color-muted-foreground)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-foreground)]"
                 )}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{getNavLabel(locale, item.key)}</span>
-                </span>
-                {!item.enabled && (
-                  <span className="text-[10px] uppercase tracking-wider text-[var(--color-subtle-foreground)]">
-                    {en.home.comingSoonLabel}
-                  </span>
-                )}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{getNavLabel(locale, item.key)}</span>
               </Link>
             );
           })}
@@ -240,26 +240,34 @@ export function AppShell({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col md:pl-60 min-w-0">
         {/* Top Bar */}
-        <header className="no-print sticky top-0 z-20 h-14 flex items-center justify-between gap-4 px-4 md:px-6 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="no-print sticky top-0 z-20 h-14 flex items-center justify-between gap-3 px-4 md:px-6 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-sm font-semibold truncate">{businessName}</span>
-            <Badge variant="neutral">{fyLabel}</Badge>
+            <Badge variant="neutral" className="hidden sm:inline-flex">{fyLabel}</Badge>
           </div>
 
           <div className="flex items-center gap-2 relative">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="hidden sm:flex items-center gap-2 h-8 w-56 lg:w-72 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 text-xs text-[var(--color-subtle-foreground)] hover:border-[var(--color-border-strong)] cursor-pointer"
+              aria-label={en.nav.searchPlaceholder}
+              className="flex items-center gap-2 h-8 sm:w-52 lg:w-64 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-background)] px-2 text-xs text-[var(--color-subtle-foreground)] hover:border-[var(--color-border-strong)] cursor-pointer"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate flex-1 text-left">
+              <span className="hidden sm:inline truncate flex-1 text-left">
                 {en.nav.searchPlaceholder}
               </span>
-              <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1 text-[10px] font-mono">
+              <kbd className="hidden sm:inline rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1 text-[10px] font-mono">
                 {en.nav.searchShortcut}
               </kbd>
             </button>
+
+            <Link href="/uploads" className="hidden sm:inline-flex">
+              <Button size="sm" variant="default">
+                <Upload className="h-3.5 w-3.5" />
+                <span>{en.nav.uploadFab}</span>
+              </Button>
+            </Link>
 
             <div className="relative">
               <Button
@@ -277,7 +285,7 @@ export function AppShell({
                     className="fixed inset-0 z-30"
                     onClick={() => setNewMenuOpen(false)}
                   />
-                  <div className="absolute right-0 mt-1 w-48 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] py-1 z-40">
+                  <div className="absolute right-0 mt-1 w-48 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] py-1 z-40 shadow-md">
                     {NEW_MENU_ITEMS.map((item) => (
                       <Link
                         key={item.href}
@@ -295,30 +303,10 @@ export function AppShell({
 
             <Button
               variant="ghost"
-              size="sm"
-              className="h-8 px-2 text-[11px] hidden sm:inline-flex"
-              onClick={() => void togglePref({ uiMode: uiMode === "simple" ? "pro" : "simple" })}
-              title="Toggle Simple / Pro mode"
-            >
-              {uiMode === "pro" ? "Pro" : "Simple"}
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 px-2 text-[11px]"
-              onClick={() => void togglePref({ locale: locale === "en" ? "hi" : "en" })}
-              title="Switch English / Hindi"
-            >
-              {locale === "en" ? "हिं" : "EN"}
-            </Button>
-
-            <Button
-              variant="ghost"
               size="icon"
               aria-label="Toggle dark mode"
               title="Toggle dark mode"
-              onClick={() => void togglePref({ theme: theme === "light" ? "dark" : "light" })}
+              onClick={() => void toggleTheme(theme === "light" ? "dark" : "light")}
             >
               {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </Button>
@@ -336,30 +324,17 @@ export function AppShell({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-4 md:p-6 pb-24 md:pb-16 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 md:p-6 pb-24 md:pb-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
       </div>
 
-      {/* Floating + Upload action (desktop & mobile) */}
-      <div className="no-print fixed right-4 bottom-20 md:right-6 md:bottom-6 z-30">
-        <Link href="/uploads">
-          <Button
-            size="lg"
-            className="rounded-[8px] border border-[#0b4a59]"
-          >
-            <Upload className="h-4 w-4" />
-            <span>{en.nav.uploadFab}</span>
-          </Button>
-        </Link>
-      </div>
-
-      {/* Mobile Bottom Navigation */}
+      {/* Mobile Bottom Navigation with Full "More" Menu */}
       <nav
-        aria-label={en.nav.dashboard}
+        aria-label="Mobile navigation"
         className="no-print md:hidden fixed bottom-0 inset-x-0 z-20 h-16 border-t border-[var(--color-border)] bg-[var(--color-surface)] grid grid-cols-5"
       >
-        {MOBILE_NAV_ITEMS.map((item) => {
+        {MOBILE_PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive =
             item.href === "/"
@@ -368,11 +343,8 @@ export function AppShell({
           return (
             <Link
               key={item.href}
-              href={item.enabled ? item.href : "#"}
-              aria-disabled={!item.enabled}
-              onClick={(e) => {
-                if (!item.enabled) e.preventDefault();
-              }}
+              href={item.href}
+              onClick={() => setMobileMenuOpen(false)}
               className={cn(
                 "flex flex-col items-center justify-center gap-1 text-[11px]",
                 isActive
@@ -385,7 +357,66 @@ export function AppShell({
             </Link>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((prev) => !prev)}
+          aria-expanded={mobileMenuOpen}
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 text-[11px]",
+            mobileMenuOpen || MOBILE_MORE_ITEMS.some((i) => pathname === i.href || pathname.startsWith(`${i.href}/`))
+              ? "text-[var(--color-primary)] font-medium"
+              : "text-[var(--color-subtle-foreground)]"
+          )}
+        >
+          <Menu className="h-4 w-4" />
+          <span>More</span>
+        </button>
       </nav>
+
+      {/* Mobile "More" Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="no-print md:hidden fixed inset-0 z-40 bg-black/30 flex items-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="More menu"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-full rounded-t-[12px] border-t border-[var(--color-border)] bg-[var(--color-surface)] p-4 pb-6 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-[var(--color-border)]">
+              <span className="text-sm font-semibold">Menu</span>
+              <Button variant="ghost" size="icon" onClick={() => setMobileMenuOpen(false)} aria-label="Close menu">
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-1">
+              {MOBILE_MORE_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={cn(
+                      "flex items-center gap-3 rounded-[6px] px-3 py-2.5 text-sm",
+                      isActive
+                        ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-medium"
+                        : "text-[var(--color-foreground)] hover:bg-[var(--color-surface-muted)]"
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{getNavLabel(locale, item.key)}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Search Modal (Ctrl+K) */}
       {searchOpen && (
@@ -396,7 +427,7 @@ export function AppShell({
           onClick={() => setSearchOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden"
+            className="w-full max-w-lg rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2 px-3 border-b border-[var(--color-border)]">
@@ -405,6 +436,14 @@ export function AppShell({
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && firstSearchHit) {
+                    e.preventDefault();
+                    setSearchOpen(false);
+                    setSearchQuery("");
+                    router.push(firstSearchHit.href);
+                  }
+                }}
                 placeholder={en.nav.searchPlaceholder}
                 className="flex-1 h-11 text-sm bg-transparent outline-none"
               />
@@ -426,22 +465,28 @@ export function AppShell({
                     <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-subtle-foreground)]">
                       {String(label)}
                     </div>
-                    {itemsArr.map((hit) => (
-                      <Link
-                        key={hit.id}
-                        href={hit.href}
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSearchQuery("");
-                        }}
-                        className="flex items-center justify-between px-2 py-1.5 rounded-[6px] hover:bg-[var(--color-surface-muted)]"
-                      >
-                        <span className="font-medium truncate">{hit.name}</span>
-                        <span className="text-xs text-[var(--color-subtle-foreground)] shrink-0 ml-2">
-                          {hit.subtitle}
-                        </span>
-                      </Link>
-                    ))}
+                    {itemsArr.map((hit) => {
+                      const isFirst = firstSearchHit?.id === hit.id && firstSearchHit?.href === hit.href;
+                      return (
+                        <Link
+                          key={hit.id}
+                          href={hit.href}
+                          onClick={() => {
+                            setSearchOpen(false);
+                            setSearchQuery("");
+                          }}
+                          className={cn(
+                            "flex items-center justify-between px-2 py-1.5 rounded-[6px] hover:bg-[var(--color-surface-muted)]",
+                            isFirst && "bg-[var(--color-surface-muted)]"
+                          )}
+                        >
+                          <span className="font-medium truncate">{hit.name}</span>
+                          <span className="text-xs text-[var(--color-subtle-foreground)] shrink-0 ml-2">
+                            {hit.subtitle}
+                          </span>
+                        </Link>
+                      );
+                    })}
                   </div>
                 );
               })}

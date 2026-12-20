@@ -637,25 +637,48 @@ export function VoucherEntryClient({
     router,
   ]);
 
-  // Keyboard-first shortcuts: Ctrl+S save, Ctrl+N add line, Ctrl+D delete line, Esc cancel
+  // Track whether the user has typed or changed anything so Esc/Cancel asks before discarding
+  const hasUnsavedChanges = React.useMemo(() => {
+    if (narration.trim() || partyBillNo.trim()) return true;
+    if (!isEditing) {
+      if (partyId || voucherNumber.trim() || amount.trim()) return true;
+      if (lines.some((l) => l.itemId || l.description.trim() || (l.rate !== "0" && l.rate !== ""))) return true;
+      if (journalDrafts.some((j) => j.accountId || j.debit || j.credit)) return true;
+      return false;
+    }
+    return true;
+  }, [isEditing, narration, partyBillNo, partyId, voucherNumber, amount, lines, journalDrafts]);
+
+  const handleLeave = React.useCallback(() => {
+    if (hasUnsavedChanges && !window.confirm("Discard unsaved changes to this voucher?")) {
+      return;
+    }
+    router.back();
+  }, [hasUnsavedChanges, router]);
+
+  // Keyboard-first shortcuts: Ctrl+S save, Alt+N add line, Ctrl+D delete line, Esc cancel
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void submitVoucher();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         addLine();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
         removeLastOrLine();
       } else if (e.key === "Escape") {
-        router.back();
+        if (confirmWarningsOpen) {
+          setConfirmWarningsOpen(false);
+          return;
+        }
+        handleLeave();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [submitVoucher, addLine, removeLastOrLine, router]);
+  }, [submitVoucher, addLine, removeLastOrLine, confirmWarningsOpen, handleLeave]);
 
   const pickerAccounts =
     voucherType === "contra"
@@ -1354,7 +1377,7 @@ export function VoucherEntryClient({
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--color-border)]">
-            <Button variant="outline" onClick={() => router.back()}>
+            <Button variant="outline" onClick={handleLeave}>
               {en.common.cancel}
             </Button>
             <Button onClick={() => void submitVoucher()} disabled={saving}>
