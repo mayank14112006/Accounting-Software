@@ -326,7 +326,13 @@ export function getOutstandingAgingPaged(
   const pageSize = Math.max(1, Math.min(50_000, options?.pageSize ?? 50));
   const offset = (page - 1) * pageSize;
 
-  const whereParts = ["b.business_id = ?", "b.direction = ?", "b.status IN ('open', 'partial')"];
+  const whereParts = [
+    "b.business_id = ?",
+    "b.direction = ?",
+    "b.status IN ('open', 'partial')",
+    "b.original_amount_paise > 0",
+    "(b.original_amount_paise - b.settled_amount_paise) > 0",
+  ];
   const params: unknown[] = [businessId, direction];
   const q = options?.search?.trim().toLowerCase() ?? "";
   if (q) {
@@ -414,6 +420,7 @@ export function getOutstandingAgingPaged(
   const unallocWhere = [
     "ba.business_id = ?",
     "ba.allocation_type IN ('advance', 'on_account')",
+    "ba.amount_paise > 0",
     "v.status = 'posted'",
     "ba.direction = ?",
     `p.type IN (${partyTypes.map(() => "?").join(", ")})`,

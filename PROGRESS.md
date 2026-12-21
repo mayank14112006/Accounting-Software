@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **R1: Close retest gaps (N1 to N13)** — Complete (verified by 20/20 test files / 89/89 passing tests, typecheck, build across 76 routes, live forged-cookie HTTP 401 probe, and live browser checks on `localhost:3020`). Next: **R2: Bill reading screen (N6)**.
+- **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`). Next: **Stage 1: Customisation core**.
+- **R1 (`caf077f`):** Close retest gaps (N1 to N13) — Complete.
 - **Fix 7 (`8f91f5d`):** Interface clean-up — Complete.
 - **Fix 6 (`d087dfb`):** Speed (10,000 vouchers / 500 parties / 300 items) — Complete.
 
@@ -105,6 +106,32 @@ Project build status across phases.
   - Added `src/lib/services/r1-retest-fixes.test.ts` (7/7 failed before fixes; 7/7 pass after). Updated `vouchers.test.ts` line 278 to assert the N8 `₹200` on-account credit row.
   - Live browser verification on isolated temp DB (`localhost:3020`): Dashboard `Clear demo data` opened in-app `ConfirmDialog`; Trial Balance (`₹21,80,993.34` balanced) & Balance Sheet (`₹19,74,161.70` balanced) grouped & expanded `Sundry Debtors (12)`; Receivables Ageing defaulted to `2026-12-21` with exact `₹1,14,082.00`; duplicate `"Apex Enterprises"` returned `409 Conflict` and opened `"Create anyway"` dialog; `Settings > AI & Security` showed Change Password form.
   - Checks: `89/89` Vitest tests passed across 20 test files, `tsc --noEmit` 0 errors, `next build` clean across 76 routes.
+- **Stage 0: Repairs (P1–P12, N6):**
+  - Updated `AGENTS.md` with Round 4 Part A (gate rules, settings-driven design, wording/errors).
+  - **P1:** Bank-imported party receipts/payments now go through `createReceiptOrPayment`; any unallocated remainder on party receipts/payments (manual or bank import, create or edit) creates an `on_account` allocation so Invariant 3 holds per every party. Added `scripts/repair-party-allocations.ts` (checked `./data/app.db`: `0` unallocated party receipts/payments found; ran cleanly on temp DB).
+  - **P2:** Refused wrong-direction settlements (`receipt` against payable or `payment` against receivable) in `createReceiptOrPayment` and `editPostedVoucher`; filtered `/api/parties/[id]/open-bills` by `direction` & `excludeCredits` in receipt/payment/note forms.
+  - **P3:** Removed hard-coded `2027-03-31` / `2026-04-01` fallbacks from `/api/reports/[key]/export`, `/reports/[key]`, and `/reports` (using `getCurrentFyDatesIST()` and `getTodayIST()` for ageing).
+  - **P4:** FY-scoped voucher numbering (`resetPolicy = "fy"`) queries the max sequence in `(businessId, voucherType, financialYearId)` so FY 2027-28 restarts at `INV/0001`.
+  - **P5:** Added `booksBeginFrom` setting in Settings > Business Profile; blocks earlier dates and requires explicit confirmation (`DATE_CONFIRM_REQUIRED` HTTP 409) for dates outside the current FY or >60 days ahead of today (UI `ConfirmDialog`).
+  - **P6:** Stock adjustments enforce `negativeStockPolicy` (`block`, `warn` with `ConfirmDialog` + `confirmNegativeStock`, `allow`).
+  - **P7:** Changing an item's base unit after stock movements exist is blocked unless a positive `unitConversionFactor` is provided to scale history and voucher lines atomically (UI input shown on edit when changing unit).
+  - **P8:** Print preferences (template, show/hide toggles, header/footer/watermark) persist per voucher type via `/api/settings/print-prefs`.
+  - **P9:** Replaced ledger `<select>` in Bank Review (`bank-review-client.tsx`) with `SearchCombobox`; filtered bill dropdown to same-direction open bills only and showed credits separately as `"Available credit: ..."`.
+  - **P10:** Sign-in lockout tracks attempts per source IP (`locksBySource`) so existing sessions and other sources are unaffected; added `npm run reset-password` (`scripts/reset-password.ts`, documented in `README.md`).
+  - **P11:** Added `src/lib/accounting/limits.ts` with plain-rupee max limits (`₹99,99,99,999` / qty `1,00,00,000`) and replaced `"JS safe integer"` wording in `money.ts`.
+  - **P12:** Zero-value bills skip `bill_references` / `new_ref` creation and are filtered out of open bills and ageing.
+  - **N6:** Rebuilt `src/components/uploads/bill-review-client.tsx` (headed line table, add/delete line, `SearchCombobox` pickers for party/item/ledger, inline Create Supplier & Create Item modals, zoom/rotate/pan image viewer with highlight boxes, confidence outlines, Next/Previous queue, removed `"code-recomputed total"`, and refused repeated supplier bill numbers per party).
+  - Added `src/lib/services/stage0-repairs.test.ts` (11/11 failed before fixes; 12/12 pass after including P3 source check and 500-operation mixed invariant check across all 5 invariants per party).
+  - Test & build checks: 15/21 files passed in parallel run (including `stage0-repairs.test.ts` 12/12); after adding `confirmNegativeStock: true` to the random adj in `fix1-perpetual-inventory.test.ts`, the remaining 6 files passed sequentially (`29/29`), `tsc --noEmit` exit `0`, `next build` exit `0` across **77 routes**.
+  - Live browser verification on production build (`localhost:3020`, isolated temp DB):
+    - Login (`/login`), Load demo data (`Goyal Trading Company`, Money to collect `₹1,14,082.00 Dr`), Settings `Books Begin From` saved `2026-04-01`.
+    - P5: `2099-01-01` sales invoice blocked with HTTP 409 `"Confirm unusual date"` dialog; cancelled without saving.
+    - P8: Print preferences (`A4 Modern`, HSN unchecked) persisted across reload (`PUT /api/settings/print-prefs` HTTP 200) and restored cleanly.
+    - P3: Receivables ageing defaulted to `2026-04-01` – `2026-12-21` (not `2027-03-31`).
+    - P2: Payment form for `Kaveri Retail Store` requested `direction=payable&excludeCredits=true` and hid sales invoices.
+    - N6: Image viewer Zoom (`100%→125%`), Rotate (`90°`), Reset, queue Next/Previous (`bill2.svg` 1/2 ↔ `bill1.svg` 2/2), inline Create Supplier (`Bharat Hardware Supply`), manual 6-line bill (`₹1,500.00` taxable + `₹270.00` GST = `₹1,770.00` posted as `PUR/0016`), duplicate `BHS/2026/001` refused with HTTP 400 plain message; `"code-recomputed total"` absent.
+    - Mobile `390×844`: `/uploads/bills/ubt_s0_2` and `/` rendered cleanly with no overlapping controls; `"More"` menu drawer opened and closed cleanly.
+  - **Not tested in browser (covered by Vitest only):** P10 multi-IP header lockout, individual browser clicks for P1 bank receipt import, P4 FY 2027-28 numbering rollover, P6 negative-stock adjustment warning dialog, P7 base unit conversion UI, P11 oversized-amount error UI, P12 zero-value bill UI, and Excel file download cell comparison for P3.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -113,8 +140,11 @@ Project build status across phases.
 ### Minor polish from Fix 2 verification
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
-### Pending in Round 3
-- **R2 (N6):** Rebuild `bill-review-client.tsx` (headed line table, add/delete lines, image viewer zoom/rotate/pan, inline supplier/item creation, Next/Previous queue).
-- **R3:** Customisable bill layer (column settings, custom fields + calculated qty, bill-level charges, print template designer, voucher behaviour & F11 switches).
-- **R4:** Interface pass (sticky grand total, DD-MM-YYYY typed date, Save & New/Print toast, dashboard 12-month trend, column chooser/density/saved filters, mobile line cards).
-- **R5+:** Tally/Busy modules behind feature switches.
+### Pending in Round 4
+- **Stage 1:** Customisation core (configurable entry columns, custom fields + calculated qty, bill-level charges, voucher behaviour & series, F11 feature switches).
+- **Stage 2:** Print designer (named templates, live preview, branding, blocks, paper sizes, copy labels, party default).
+- **Stage 3+:** Bill/statement learning & GSTR-2B matching, sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
+
+### Minor notes
+- N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
+- `bill-review-client.tsx` currently uses a fixed 10-column line table; reading column settings from customisation arrives in Stage 1.

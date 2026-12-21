@@ -4,7 +4,7 @@ import { ArrowLeft, Download } from "lucide-react";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, getTrialBalance } from "@/lib/accounting/engine.ts";
 import { formatDateDDMMYYYY, formatINR, formatQty, formatRate, splitDrCr } from "@/lib/accounting/money.ts";
-import { getTodayIST } from "@/lib/accounting/dates.ts";
+import { getCurrentFyDatesIST, getTodayIST } from "@/lib/accounting/dates.ts";
 import { listItemsPaged } from "@/lib/services/items.ts";
 import {
   getBalanceSheet,
@@ -63,8 +63,9 @@ export default async function ReportViewerPage({
   if (!title) notFound();
 
   const isAgingReport = key === "outstanding-receivable" || key === "outstanding-payable";
-  const fromDate = sp.fromDate || "2026-04-01";
-  const toDate = sp.toDate || (isAgingReport ? getTodayIST() : "2027-03-31");
+  const fy = getCurrentFyDatesIST();
+  const fromDate = sp.fromDate || fy.startDate;
+  const toDate = sp.toDate || (isAgingReport ? getTodayIST() : fy.endDate);
   const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
   const search = sp.search?.trim() ?? "";
   const pageSize = 50;

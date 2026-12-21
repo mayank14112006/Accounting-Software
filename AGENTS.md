@@ -55,3 +55,26 @@ Any screen usable in under 1 second. A keystroke in any search box responds in u
 - All confirmations use the app's own dialog. Never `window.confirm`, `alert` or `prompt`.
 - Every action that takes more than 300 ms shows a busy state on the control that started it.
   Never show an empty-state message while data is still loading.
+
+## The gate every stage must pass before it is called done
+1. `npm test`, `npm run typecheck` and `npm run build` are clean.
+2. The five accounting invariants hold in a random test of at least 500 mixed operations
+   that includes the new feature, bank imports, edits and cancellations.
+3. Invariant 3 is checked per party, not only in total: for every party, ledger balance =
+   open receivable bills - open payable bills +/- advances and on-account amounts.
+4. Every screen is usable in under 1 second with 10,000 vouchers.
+5. The feature was used end to end in a browser on a production build, on desktop and at
+   390 px width, and the result is written down in `PROGRESS.md` with what was not tested.
+6. New features sit behind a feature switch that defaults to off for existing data.
+
+## Settings-driven design (customisation)
+- Columns, labels, extra fields, charges, numbering, templates and feature switches are read
+  from saved settings. Nothing of this kind is hard-coded in a screen or a print layout.
+- Defaults give a new business a clean 5-column bill with no setup.
+- Customisation never changes accounting unless it is a calculated quantity or a charge with
+  a ledger. Old vouchers always open and print as they were entered.
+- A hidden feature or column disappears from entry, print, reports, exports and search.
+
+## Wording and errors
+- No technical text reaches the user: no "JS safe integer", "code-recomputed", table names
+  or stack traces. Limits are stated in plain words with the allowed range.

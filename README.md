@@ -48,6 +48,13 @@ npm run build
 ## Backup & Restore
 Go to **Settings → Backup & Restore** to download or restore a standard `.zip` containing `./data/app.db` (WAL-checkpointed) and `./data/uploads/`.
 
+## Reset Owner Password (Local Machine)
+If you forget the owner password, run this command on the computer holding `./data/app.db`:
+```bash
+npm run reset-password -- "YourNewPassword"
+```
+This resets the owner password, clears all sign-in lockouts, and signs out all existing sessions.
+
 ## Documentation
 - `DECISIONS.md` — architectural & domain assumptions
 - `ACCOUNTING_RULES.md` — double-entry, GST, rounding, and stock rules

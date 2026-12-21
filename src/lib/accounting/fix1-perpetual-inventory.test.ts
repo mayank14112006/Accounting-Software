@@ -504,13 +504,19 @@ describe("Fix 1: Perpetual inventory, COGS, sales returns, opening stock & cance
           cancellableIds.push(v.voucher.id);
         } else if (op === 8) {
           // Stock adjustment
-          recordStockAdjustment(db, DEFAULT_BUSINESS_ID, it.id, {
-            adjustmentDate: date,
-            adjustmentType: rand() % 2 === 0 ? "increase" : "decrease",
-            qtyMilli: (1 + (rand() % 3)) * 1000,
-            rateTenK: (100 + (rand() % 50)) * 10000,
-            reason: `Random test adj ${i}`,
-          });
+          recordStockAdjustment(
+            db,
+            DEFAULT_BUSINESS_ID,
+            it.id,
+            {
+              adjustmentDate: date,
+              adjustmentType: rand() % 2 === 0 ? "increase" : "decrease",
+              qtyMilli: (1 + (rand() % 3)) * 1000,
+              rateTenK: (100 + (rand() % 50)) * 10000,
+              reason: `Random test adj ${i}`,
+            },
+            { confirmNegativeStock: true }
+          );
         } else if (cancellableIds.length > 0) {
           // Cancel a previously posted live voucher
           const pickIdx = rand() % cancellableIds.length;

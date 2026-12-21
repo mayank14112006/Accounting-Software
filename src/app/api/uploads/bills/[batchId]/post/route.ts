@@ -12,6 +12,7 @@ const postSchema = z.object({
   partyBillNo: z.string().optional().nullable(),
   placeOfSupplyStateCode: z.string().optional(),
   isReverseCharge: z.boolean().optional(),
+  confirmUnusualDate: z.boolean().optional(),
   lines: z
     .array(
       z.object({

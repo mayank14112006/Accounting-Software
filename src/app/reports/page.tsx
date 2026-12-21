@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { getCurrentFyDatesIST } from "@/lib/accounting/dates.ts";
 
 const SECTIONS = [
   {
@@ -50,6 +51,7 @@ const SECTIONS = [
 ];
 
 export default function ReportsHubPage() {
+  const fy = getCurrentFyDatesIST();
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -60,7 +62,7 @@ export default function ReportsHubPage() {
           </p>
         </div>
 
-        <a href="/api/reports/tally-xml/export?format=xml&fromDate=2026-04-01&toDate=2027-03-31">
+        <a href={`/api/reports/tally-xml/export?format=xml&fromDate=${fy.startDate}&toDate=${fy.endDate}`}>
           <Button variant="outline" size="sm">
             <FileCode2 className="h-3.5 w-3.5" />
             <span>Export Tally XML</span>

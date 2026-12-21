@@ -8,6 +8,7 @@ import { items } from "@/db/schema/inventory.ts";
 import { newId, writeAuditLog } from "../accounting/engine.ts";
 import { DEFAULT_ACTIVE_GST_RATE_BPS, LEGACY_GST_RATE_BPS } from "../constants/gst.ts";
 import { validateGstin, validatePan } from "../accounting/gst.ts";
+import { isValidIsoDate } from "../accounting/dates.ts";
 import { parseRupeesToPaise } from "../accounting/money.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
 import { syncPartyOpeningBalanceAndBill } from "./parties.ts";
@@ -132,12 +133,35 @@ export const businessProfilePatchSchema = z.object({
   invoiceFooterText: z.string().trim().max(300).optional().nullable(),
   invoiceWatermark: z.string().trim().max(60).optional().nullable(),
   negativeStockPolicy: z.enum(["warn", "block", "allow"]).optional(),
+  booksBeginFrom: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .refine((v) => !v || isValidIsoDate(v), "Books begin from date is not valid."),
 });
+
+const BOOKS_BEGIN_FROM_KEY = "books_begin_from";
+
+export function getBooksBeginFrom(db: AppDb, businessId: string): string | null {
+  const row = db
+    .select({ valueJson: settings.valueJson })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, BOOKS_BEGIN_FROM_KEY)))
+    .get();
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.valueJson) as { date?: string | null };
+    return typeof parsed?.date === "string" && parsed.date ? parsed.date : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getBusinessProfile(db: AppDb, businessId: string) {
   const biz = db.select().from(businesses).where(eq(businesses.id, businessId)).get();
   if (!biz) throw new NotFoundError("Business not found");
-  return biz;
+  return { ...biz, booksBeginFrom: getBooksBeginFrom(db, businessId) };
 }
 
 export function updateBusinessProfile(
@@ -146,20 +170,117 @@ export function updateBusinessProfile(
   patch: z.infer<typeof businessProfilePatchSchema>
 ) {
   const existing = getBusinessProfile(db, businessId);
-  const next = {
-    ...patch,
-    updatedAt: new Date().toISOString(),
-  };
-  db.update(businesses).set(next).where(eq(businesses.id, businessId)).run();
+  const { booksBeginFrom, ...bizPatch } = patch;
+  const now = new Date().toISOString();
+  if (Object.keys(bizPatch).length > 0) {
+    db.update(businesses).set({ ...bizPatch, updatedAt: now }).where(eq(businesses.id, businessId)).run();
+  }
+  if (booksBeginFrom !== undefined) {
+    const existingSetting = db
+      .select({ id: settings.id })
+      .from(settings)
+      .where(and(eq(settings.businessId, businessId), eq(settings.key, BOOKS_BEGIN_FROM_KEY)))
+      .get();
+    const val = JSON.stringify({ date: booksBeginFrom || null });
+    if (existingSetting) {
+      db.update(settings).set({ valueJson: val, updatedAt: now }).where(eq(settings.id, existingSetting.id)).run();
+    } else {
+      db.insert(settings)
+        .values({ id: newId("set"), businessId, key: BOOKS_BEGIN_FROM_KEY, valueJson: val, updatedAt: now })
+        .run();
+    }
+  }
   writeAuditLog(db, {
     businessId,
     entityType: "business",
     entityId: businessId,
     action: "alter",
-    oldValue: { name: existing.name, gstin: existing.gstin, stateCode: existing.stateCode },
+    oldValue: { name: existing.name, gstin: existing.gstin, stateCode: existing.stateCode, booksBeginFrom: existing.booksBeginFrom },
     newValue: patch,
   });
   return getBusinessProfile(db, businessId);
+}
+
+export interface PrintPreferences {
+  template: "a4_classic" | "a4_modern" | "thermal_80mm";
+  showHsn: boolean;
+  showDiscount: boolean;
+  showTaxBreakup: boolean;
+  showBankQr: boolean;
+  headerText: string;
+  footerText: string;
+  watermark: string;
+}
+
+export function getPrintPrefs(
+  db: AppDb,
+  businessId: string,
+  voucherType: string
+): PrintPreferences {
+  const biz = getBusinessProfile(db, businessId);
+  const fallback: PrintPreferences = {
+    template: (biz.defaultTemplate as PrintPreferences["template"]) || "a4_classic",
+    showHsn: true,
+    showDiscount: true,
+    showTaxBreakup: true,
+    showBankQr: true,
+    headerText: biz.invoiceHeaderText ?? "",
+    footerText: biz.invoiceFooterText ?? "Subject to local jurisdiction. Thank you for your business.",
+    watermark: biz.invoiceWatermark ?? "",
+  };
+  const key = `print_prefs_${voucherType}`;
+  const row = db
+    .select({ valueJson: settings.valueJson })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, key)))
+    .get();
+  if (!row) return fallback;
+  try {
+    const parsed = JSON.parse(row.valueJson) as Partial<PrintPreferences>;
+    return {
+      template:
+        parsed.template === "a4_classic" ||
+        parsed.template === "a4_modern" ||
+        parsed.template === "thermal_80mm"
+          ? parsed.template
+          : fallback.template,
+      showHsn: typeof parsed.showHsn === "boolean" ? parsed.showHsn : fallback.showHsn,
+      showDiscount: typeof parsed.showDiscount === "boolean" ? parsed.showDiscount : fallback.showDiscount,
+      showTaxBreakup: typeof parsed.showTaxBreakup === "boolean" ? parsed.showTaxBreakup : fallback.showTaxBreakup,
+      showBankQr: typeof parsed.showBankQr === "boolean" ? parsed.showBankQr : fallback.showBankQr,
+      headerText: typeof parsed.headerText === "string" ? parsed.headerText : fallback.headerText,
+      footerText: typeof parsed.footerText === "string" ? parsed.footerText : fallback.footerText,
+      watermark: typeof parsed.watermark === "string" ? parsed.watermark : fallback.watermark,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function savePrintPrefs(
+  db: AppDb,
+  businessId: string,
+  voucherType: string,
+  prefs: PrintPreferences
+): PrintPreferences {
+  const key = `print_prefs_${voucherType}`;
+  const now = new Date().toISOString();
+  const existing = db
+    .select({ id: settings.id })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, key)))
+    .get();
+  if (existing) {
+    db.update(settings)
+      .set({ valueJson: JSON.stringify(prefs), updatedAt: now })
+      .where(eq(settings.id, existing.id))
+      .run();
+  } else {
+    db.insert(settings)
+      .values({ id: newId("set"), businessId, key, valueJson: JSON.stringify(prefs), updatedAt: now })
+      .run();
+  }
+  return prefs;
 }
 
 export function listRecentAuditLogs(db: AppDb, businessId: string, limit = 100) {

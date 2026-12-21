@@ -78,6 +78,16 @@ interface InvoicePrintProps {
     igstPaise: number;
     lineTotalPaise: number;
   }>;
+  initialPrintPrefs?: {
+    template: TemplateId;
+    showHsn: boolean;
+    showDiscount: boolean;
+    showTaxBreakup: boolean;
+    showBankQr: boolean;
+    headerText: string;
+    footerText: string;
+    watermark: string;
+  };
 }
 
 export function InvoicePrintClient({
@@ -85,21 +95,74 @@ export function InvoicePrintClient({
   business,
   party,
   lines,
+  initialPrintPrefs,
 }: InvoicePrintProps) {
   const [template, setTemplate] = React.useState<TemplateId>(
-    (business.defaultTemplate as TemplateId) || "a4_classic"
+    initialPrintPrefs?.template ?? ((business.defaultTemplate as TemplateId) || "a4_classic")
   );
-  const [showHsn, setShowHsn] = React.useState(true);
-  const [showDiscount, setShowDiscount] = React.useState(true);
-  const [showTaxBreakup, setShowTaxBreakup] = React.useState(true);
-  const [showBankQr, setShowBankQr] = React.useState(true);
-  const [headerText, setHeaderText] = React.useState(business.invoiceHeaderText ?? "");
+  const [showHsn, setShowHsn] = React.useState(initialPrintPrefs?.showHsn ?? true);
+  const [showDiscount, setShowDiscount] = React.useState(initialPrintPrefs?.showDiscount ?? true);
+  const [showTaxBreakup, setShowTaxBreakup] = React.useState(initialPrintPrefs?.showTaxBreakup ?? true);
+  const [showBankQr, setShowBankQr] = React.useState(initialPrintPrefs?.showBankQr ?? true);
+  const [headerText, setHeaderText] = React.useState(
+    initialPrintPrefs?.headerText ?? (business.invoiceHeaderText ?? "")
+  );
   const [footerText, setFooterText] = React.useState(
-    business.invoiceFooterText ?? "Subject to local jurisdiction. Thank you for your business."
+    initialPrintPrefs?.footerText ??
+      (business.invoiceFooterText ?? "Subject to local jurisdiction. Thank you for your business.")
   );
   const [watermark, setWatermark] = React.useState(
-    voucher.status === "cancelled" ? "CANCELLED" : (business.invoiceWatermark ?? "")
+    voucher.status === "cancelled"
+      ? "CANCELLED"
+      : (initialPrintPrefs?.watermark ?? (business.invoiceWatermark ?? ""))
   );
+  const [savedIndicator, setSavedIndicator] = React.useState(false);
+  const didMountPrefs = React.useRef(false);
+
+  // P8: persist print template & tick-boxes per voucher type
+  React.useEffect(() => {
+    if (!didMountPrefs.current) {
+      didMountPrefs.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetch("/api/settings/print-prefs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voucherType: voucher.voucherType,
+          template,
+          showHsn,
+          showDiscount,
+          showTaxBreakup,
+          showBankQr,
+          headerText,
+          footerText,
+          watermark: voucher.status === "cancelled" ? (initialPrintPrefs?.watermark ?? "") : watermark,
+        }),
+      })
+        .then((r) => {
+          if (r.ok) {
+            setSavedIndicator(true);
+            window.setTimeout(() => setSavedIndicator(false), 1800);
+          }
+        })
+        .catch(() => {});
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    voucher.voucherType,
+    voucher.status,
+    template,
+    showHsn,
+    showDiscount,
+    showTaxBreakup,
+    showBankQr,
+    headerText,
+    footerText,
+    watermark,
+    initialPrintPrefs?.watermark,
+  ]);
 
   const qr = React.useMemo(() => {
     if (!business.upiId) return null;
@@ -150,10 +213,17 @@ export function InvoicePrintClient({
             ))}
           </div>
 
-          <Button size="sm" onClick={() => window.print()}>
-            <Printer className="h-3.5 w-3.5" />
-            <span>{en.vouchers.print.printNow}</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            {savedIndicator && (
+              <span className="text-[11px] text-[var(--color-success)] font-medium">
+                Saved for {voucher.voucherType.replace("_", " ")}
+              </span>
+            )}
+            <Button size="sm" onClick={() => window.print()}>
+              <Printer className="h-3.5 w-3.5" />
+              <span>{en.vouchers.print.printNow}</span>
+            </Button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-4 text-xs">

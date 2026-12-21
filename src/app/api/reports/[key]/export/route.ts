@@ -14,6 +14,7 @@ import {
   getSalesPurchaseRegister,
 } from "@/lib/services/reports.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { getCurrentFyDatesIST, getTodayIST } from "@/lib/accounting/dates.ts";
 
 export async function GET(req: NextRequest,
   context: { params: Promise<{ key: string }> }) {
@@ -21,8 +22,10 @@ export async function GET(req: NextRequest,
   if (denied) return denied;
   try {
     const { key } = await context.params;
-    const fromDate = req.nextUrl.searchParams.get("fromDate") ?? "2026-04-01";
-    const toDate = req.nextUrl.searchParams.get("toDate") ?? "2027-03-31";
+    const fy = getCurrentFyDatesIST();
+    const isAging = key === "outstanding-receivable" || key === "outstanding-payable";
+    const fromDate = req.nextUrl.searchParams.get("fromDate") || fy.startDate;
+    const toDate = req.nextUrl.searchParams.get("toDate") || (isAging ? getTodayIST() : fy.endDate);
     const format = req.nextUrl.searchParams.get("format") ?? "xlsx";
 
     const db = getDb();

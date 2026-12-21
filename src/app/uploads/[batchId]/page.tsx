@@ -23,14 +23,32 @@ export default async function UploadBatchReviewPage({
     notFound();
   }
   const accounts = listAccountsForPicker(db, businessId);
-  const openBillsByParty: Record<string, Array<{ id: string; refNumber: string; pendingAmountPaise: number }>> = {};
+  const openBillsByParty: Record<
+    string,
+    Array<{ id: string; refNumber: string; direction: "receivable" | "payable"; pendingAmountPaise: number }>
+  > = {};
+  const creditsByParty: Record<
+    string,
+    Array<{ id: string; refNumber: string; pendingAmountPaise: number }>
+  > = {};
   const partyIds = [...new Set(detail.rows.map((r) => r.suggestedPartyId).filter((x): x is string => Boolean(x)))];
   for (const pid of partyIds) {
-    openBillsByParty[pid] = listOpenBillsForParty(db, businessId, pid).map((b) => ({
-      id: b.id,
-      refNumber: b.refNumber,
-      pendingAmountPaise: b.pendingAmountPaise,
-    }));
+    const allRows = listOpenBillsForParty(db, businessId, pid);
+    openBillsByParty[pid] = allRows
+      .filter((b) => !b.id.startsWith("unalloc_") && b.pendingAmountPaise > 0)
+      .map((b) => ({
+        id: b.id,
+        refNumber: b.refNumber,
+        direction: b.direction,
+        pendingAmountPaise: b.pendingAmountPaise,
+      }));
+    creditsByParty[pid] = allRows
+      .filter((b) => b.id.startsWith("unalloc_") || b.pendingAmountPaise < 0)
+      .map((b) => ({
+        id: b.id,
+        refNumber: b.refNumber,
+        pendingAmountPaise: Math.abs(b.pendingAmountPaise),
+      }));
   }
 
   return (
@@ -42,6 +60,7 @@ export default async function UploadBatchReviewPage({
       accounts={accounts}
       mappingPreview={detail.mappingPreview}
       openBillsByParty={openBillsByParty}
+      creditsByParty={creditsByParty}
     />
   );
 }

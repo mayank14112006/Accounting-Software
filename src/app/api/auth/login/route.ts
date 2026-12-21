@@ -28,23 +28,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const lock = getLoginLockStatus(db, businessId);
+    const forwarded = req.headers.get("x-forwarded-for");
+    const sourceKey = (forwarded ? forwarded.split(",")[0] : req.headers.get("x-real-ip"))?.trim() || "local";
+
+    const lock = getLoginLockStatus(db, businessId, sourceKey);
     if (lock.locked) {
       const mins = Math.max(1, Math.ceil(lock.retryAfterSeconds / 60));
       return NextResponse.json(
-        { error: `Too many wrong passwords. Sign-in is locked for ${mins} minute(s).` },
+        { error: `Too many wrong passwords from this device. Sign-in is locked for ${mins} minute(s).` },
         { status: 429 }
       );
     }
 
     const body = loginSchema.parse(await req.json());
     if (!checkOwnerPassword(db, businessId, body.password)) {
-      const failed = recordFailedLoginAttempt(db, businessId);
+      const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
       const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
       await new Promise((r) => setTimeout(r, delayMs));
       if (failed.locked) {
         return NextResponse.json(
-          { error: "Too many wrong passwords. Sign-in is locked for 15 minutes." },
+          { error: "Too many wrong passwords from this device. Sign-in is locked for 15 minutes." },
           { status: 429 }
         );
       }
@@ -55,7 +58,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    resetLoginAttempts(db, businessId);
+    resetLoginAttempts(db, businessId, sourceKey);
     const token = createSessionToken(db, businessId, "Owner");
     const res = NextResponse.json({ ok: true });
     res.cookies.set(AUTH_COOKIE_NAME, token, {

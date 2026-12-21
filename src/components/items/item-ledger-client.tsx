@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -63,9 +64,9 @@ export function ItemLedgerClient({
   const [adjReason, setAdjReason] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [negWarnMsg, setNegWarnMsg] = React.useState<string | null>(null);
 
-  const handleAdjust = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitAdjustment = async (confirmNegativeStock = false) => {
     setError(null);
     setSaving(true);
     try {
@@ -75,6 +76,7 @@ export function ItemLedgerClient({
         qtyMilli: parseQtyToMilli(adjQty || "0"),
         rateTenK: parseRateToTenK(adjRate || "0"),
         reason: adjReason,
+        confirmNegativeStock,
       };
       const res = await fetch(`/api/items/${item.id}/adjust`, {
         method: "POST",
@@ -83,10 +85,15 @@ export function ItemLedgerClient({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.code === "NEGATIVE_STOCK_WARN") {
+          setNegWarnMsg(data.error ?? "This adjustment will take this item into negative stock.");
+          return;
+        }
         setError(data.error ?? "Failed to record adjustment");
         return;
       }
 
+      setNegWarnMsg(null);
       const ledgerRes = await fetch(`/api/items/${item.id}/ledger`, { cache: "no-store" });
       if (ledgerRes.ok) {
         const ledger = await ledgerRes.json();
@@ -100,6 +107,11 @@ export function ItemLedgerClient({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitAdjustment(false);
   };
 
   return (
@@ -286,6 +298,17 @@ export function ItemLedgerClient({
           </TableBody>
         </Table>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(negWarnMsg)}
+        title="Negative stock warning"
+        description={negWarnMsg ?? ""}
+        confirmLabel="Post anyway"
+        cancelLabel="Cancel"
+        busy={saving}
+        onConfirm={() => void submitAdjustment(true)}
+        onCancel={() => setNegWarnMsg(null)}
+      />
     </div>
   );
 }

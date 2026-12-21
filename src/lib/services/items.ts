@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
-import { financialYears } from "@/db/schema/core.ts";
+import { businesses, financialYears } from "@/db/schema/core.ts";
+import { voucherLines } from "@/db/schema/accounting.ts";
 import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inventory.ts";
 import { getIndianFinancialYearDates } from "@/db/seed/chart-of-accounts.ts";
 import {
@@ -12,9 +13,9 @@ import {
   syncStockJournalLinesForItem,
   writeAuditLog,
 } from "../accounting/engine.ts";
-import { qtyTimesRateToPaise } from "../accounting/money.ts";
+import { qtyTimesRateToPaise, roundHalfUpDiv } from "../accounting/money.ts";
 import { computeOutwardValuePaise } from "../accounting/stock.ts";
-import { NotFoundError, ValidationError } from "../accounting/errors.ts";
+import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import type { ItemInput, StockAdjustmentInput } from "../accounting/validators.ts";
 
 export interface ItemWithUnit {
@@ -447,7 +448,7 @@ export function updateItem(
   businessId: string,
   itemId: string,
   input: Partial<ItemInput>,
-  options?: { actorName?: string }
+  options?: { actorName?: string; unitConversionFactor?: number }
 ): ItemWithUnit {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -458,6 +459,86 @@ export function updateItem(
       .get();
     if (!existing) {
       throw new NotFoundError("Item not found");
+    }
+
+    // P7: Refuse changing base unit once stock movements exist unless a positive conversion factor is supplied
+    const changingUnit = Boolean(input.baseUnitId && input.baseUnitId !== existing.baseUnitId);
+    let convertedOpeningQty = existing.openingQtyMilli;
+    let convertedOpeningRate = existing.openingRateTenK;
+    let convertedCurrentQty = existing.currentQtyMilli;
+    let convertedAvgCost = existing.avgCostTenK;
+    let convertedSaleRate = input.saleRateTenK ?? existing.saleRateTenK;
+    let convertedPurchaseRate = input.purchaseRateTenK ?? existing.purchaseRateTenK;
+    let convertedLowStock = input.lowStockMilli ?? existing.lowStockMilli;
+
+    if (changingUnit) {
+      const targetUnit = tdb
+        .select()
+        .from(units)
+        .where(and(eq(units.id, input.baseUnitId!), eq(units.businessId, businessId)))
+        .get();
+      if (!targetUnit) {
+        throw new ValidationError("Selected unit does not exist.");
+      }
+      const movs = tdb
+        .select()
+        .from(stockMovements)
+        .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId)))
+        .all();
+      if (movs.length > 0) {
+        const factor = options?.unitConversionFactor;
+        if (!factor || !Number.isFinite(factor) || factor <= 0) {
+          throw new ValidationError(
+            "Cannot change the base unit after stock movements exist. Enter a positive conversion factor (new units per 1 old unit) to convert history."
+          );
+        }
+        // Express factor as exact rational factorMilli = round(factor * 1_000_000) / 1_000_000
+        const scale = 1_000_000n;
+        const factorNum = BigInt(Math.round(factor * 1_000_000));
+        if (factorNum <= 0n) {
+          throw new ValidationError("Conversion factor must be greater than zero.");
+        }
+        const scaleQty = (q: number) => roundHalfUpDiv(BigInt(q) * factorNum, scale);
+        const scaleRate = (r: number) => (r === 0 ? 0 : roundHalfUpDiv(BigInt(r) * scale, factorNum));
+
+        for (const m of movs) {
+          tdb
+            .update(stockMovements)
+            .set({
+              qtyMilli: scaleQty(m.qtyMilli),
+              unitRateTenK: scaleRate(m.unitRateTenK),
+              runningQtyMilli: scaleQty(m.runningQtyMilli),
+              runningAvgCostTenK: scaleRate(m.runningAvgCostTenK),
+            })
+            .where(eq(stockMovements.id, m.id))
+            .run();
+        }
+
+        const vLines = tdb
+          .select({ id: voucherLines.id, qtyMilli: voucherLines.qtyMilli, rateTenK: voucherLines.rateTenK })
+          .from(voucherLines)
+          .where(eq(voucherLines.itemId, itemId))
+          .all();
+        for (const vl of vLines) {
+          tdb
+            .update(voucherLines)
+            .set({
+              qtyMilli: scaleQty(vl.qtyMilli),
+              rateTenK: scaleRate(vl.rateTenK),
+              unitId: input.baseUnitId!,
+            })
+            .where(eq(voucherLines.id, vl.id))
+            .run();
+        }
+
+        convertedOpeningQty = scaleQty(existing.openingQtyMilli);
+        convertedOpeningRate = scaleRate(existing.openingRateTenK);
+        convertedCurrentQty = scaleQty(existing.currentQtyMilli);
+        convertedAvgCost = scaleRate(existing.avgCostTenK);
+        if (input.saleRateTenK === undefined) convertedSaleRate = scaleRate(existing.saleRateTenK);
+        if (input.purchaseRateTenK === undefined) convertedPurchaseRate = scaleRate(existing.purchaseRateTenK);
+        if (input.lowStockMilli === undefined) convertedLowStock = scaleQty(existing.lowStockMilli);
+      }
     }
 
     const nextTaxability = input.taxability ?? (existing.taxability as "taxable" | "exempt" | "nil_rated" | "non_gst");
@@ -473,8 +554,12 @@ export function updateItem(
       cessRateBps:
         nextTaxability === "taxable" ? (input.cessRateBps ?? existing.cessRateBps) : 0,
       baseUnitId: input.baseUnitId ?? existing.baseUnitId,
-      saleRateTenK: input.saleRateTenK ?? existing.saleRateTenK,
-      purchaseRateTenK: input.purchaseRateTenK ?? existing.purchaseRateTenK,
+      saleRateTenK: convertedSaleRate,
+      purchaseRateTenK: convertedPurchaseRate,
+      openingQtyMilli: convertedOpeningQty,
+      openingRateTenK: convertedOpeningRate,
+      currentQtyMilli: convertedCurrentQty,
+      avgCostTenK: convertedAvgCost,
       isTaxInclusiveSale:
         input.isTaxInclusiveSale !== undefined
           ? input.isTaxInclusiveSale
@@ -487,7 +572,7 @@ export function updateItem(
             ? 1
             : 0
           : existing.isTaxInclusivePurchase,
-      lowStockMilli: input.lowStockMilli ?? existing.lowStockMilli,
+      lowStockMilli: convertedLowStock,
       isActive: input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive,
       updatedAt: new Date().toISOString(),
     };
@@ -501,7 +586,12 @@ export function updateItem(
       action: "alter",
       actorName: options?.actorName ?? "Owner",
       oldValue: existing,
-      newValue: nextValues,
+      newValue: {
+        ...nextValues,
+        ...(changingUnit && options?.unitConversionFactor
+          ? { unitConversionFactor: options.unitConversionFactor }
+          : {}),
+      },
     });
 
     return getItemById(tdb, businessId, itemId);
@@ -520,7 +610,7 @@ export function recordStockAdjustment(
   businessId: string,
   itemId: string,
   input: StockAdjustmentInput,
-  options?: { actorName?: string }
+  options?: { actorName?: string; confirmNegativeStock?: boolean }
 ) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -537,6 +627,31 @@ export function recordStockAdjustment(
     }
 
     assertPeriodOpen(tdb, businessId, input.adjustmentDate);
+
+    // P6: Stock adjustments follow the business's negative-stock policy (warn/block/allow)
+    if (input.adjustmentType === "decrease") {
+      const projectedQty = item.currentQtyMilli - input.qtyMilli;
+      if (projectedQty < 0) {
+        const biz = tdb
+          .select({ negativeStockPolicy: businesses.negativeStockPolicy })
+          .from(businesses)
+          .where(eq(businesses.id, businessId))
+          .get();
+        const policy = biz?.negativeStockPolicy ?? "warn";
+        if (policy === "block") {
+          throw new ValidationError(
+            `Not enough stock for ${item.name}. Negative stock is blocked in Settings.`
+          );
+        }
+        if (policy === "warn" && !options?.confirmNegativeStock) {
+          const err = new ConflictError(
+            `This adjustment will take ${item.name} into negative stock. Confirm to continue.`
+          );
+          (err as unknown as { code: string }).code = "NEGATIVE_STOCK_WARN";
+          throw err;
+        }
+      }
+    }
 
     const rateTenK =
       input.adjustmentType === "increase"

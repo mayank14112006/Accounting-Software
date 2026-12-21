@@ -14,8 +14,9 @@ export async function POST(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = await req.json();
+    const confirmNegativeStock = Boolean(body?.confirmNegativeStock);
     const parsed = stockAdjustmentInputSchema.parse(body);
-    const result = recordStockAdjustment(db, businessId, id, parsed);
+    const result = recordStockAdjustment(db, businessId, id, parsed, { confirmNegativeStock });
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     return apiErrorResponse(error);

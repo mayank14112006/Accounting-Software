@@ -50,3 +50,53 @@ export function getTodayIST(now: Date = new Date()): string {
 export function getCurrentYearMonthIST(now: Date = new Date()): string {
   return getTodayIST(now).slice(0, 7);
 }
+
+/**
+ * Returns the current Indian Financial Year (Apr–Mar) start/end dates based on `Asia/Kolkata` today.
+ */
+export function getCurrentFyDatesIST(now: Date = new Date()): {
+  label: string;
+  startDate: string;
+  endDate: string;
+} {
+  const today = getTodayIST(now);
+  const year = Number.parseInt(today.slice(0, 4), 10);
+  const month = Number.parseInt(today.slice(5, 7), 10);
+  const startYear = month >= 4 ? year : year - 1;
+  const endYear = startYear + 1;
+  return {
+    label: `${startYear}-${String(endYear).slice(-2)}`,
+    startDate: `${startYear}-04-01`,
+    endDate: `${endYear}-03-31`,
+  };
+}
+
+/**
+ * Returns true if `isoDate` is outside the current financial year (based on `todayIso`)
+ * OR more than `maxFutureDays` days ahead of `todayIso`.
+ */
+export function checkUnusualVoucherDate(
+  isoDate: string,
+  todayIso = getTodayIST(),
+  maxFutureDays = 60
+): { unusual: boolean; reason: string | null } {
+  const fy = getCurrentFyDatesIST(new Date(`${todayIso}T00:00:00+05:30`));
+  const dMs = new Date(`${isoDate}T00:00:00Z`).getTime();
+  const tMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+  const daysAhead = Math.floor((dMs - tMs) / (24 * 60 * 60 * 1000));
+  const dd = `${isoDate.slice(8, 10)}/${isoDate.slice(5, 7)}/${isoDate.slice(0, 4)}`;
+
+  if (daysAhead > maxFutureDays) {
+    return {
+      unusual: true,
+      reason: `This date (${dd}) is more than ${maxFutureDays} days ahead of today. Confirm to save with this date.`,
+    };
+  }
+  if (isoDate < fy.startDate || isoDate > fy.endDate) {
+    return {
+      unusual: true,
+      reason: `This date (${dd}) is outside the current financial year (FY ${fy.label}). Confirm to save with this date.`,
+    };
+  }
+  return { unusual: false, reason: null };
+}

@@ -15,6 +15,7 @@ import { items, stockMovements } from "@/db/schema/inventory.ts";
 import {
   allocateNextVoucherNumber,
   assertPeriodOpen,
+  assertVoucherDateAllowed,
   cancelVoucher,
   getAccountByCode,
   getAccountLedger,
@@ -43,6 +44,11 @@ import {
   assertValidIsoDate,
   getTodayIST,
 } from "../accounting/dates.ts";
+import {
+  assertAmountInRange,
+  assertQtyInRange,
+  assertRateInRange,
+} from "../accounting/limits.ts";
 import {
   ConflictError,
   DuplicateError,
@@ -91,6 +97,8 @@ export interface CreateItemVoucherInput {
   idempotencyKey?: string | null;
   actorName?: string;
   isDemo?: boolean;
+  enforceDateGuard?: boolean;
+  confirmUnusualDate?: boolean;
   lines: readonly VoucherLineInput[];
 }
 
@@ -105,9 +113,13 @@ export interface CreatePaymentReceiptInput {
   amountPaise: number;
   narration?: string | null;
   allocations?: readonly BillAllocationInput[];
+  sourceType?: "manual" | "bank_import" | "bill_import" | "opening";
+  sourceBatchId?: string | null;
   idempotencyKey?: string | null;
   actorName?: string;
   isDemo?: boolean;
+  enforceDateGuard?: boolean;
+  confirmUnusualDate?: boolean;
 }
 
 export interface VoucherWarning {
@@ -233,6 +245,10 @@ export function createItemVoucher(
     assertValidIsoDate(input.voucherDate, "Voucher date");
     if (input.dueDate) assertValidIsoDate(input.dueDate, "Due date");
     if (input.partyBillDate) assertValidIsoDate(input.partyBillDate, "Party bill date");
+    assertVoucherDateAllowed(tdb, input.businessId, input.voucherDate, {
+      enforceUnusualDate: input.enforceDateGuard,
+      confirmUnusualDate: input.confirmUnusualDate,
+    });
     assertPeriodOpen(tdb, input.businessId, input.voucherDate);
 
     const biz = tdb
@@ -293,8 +309,10 @@ export function createItemVoucher(
       if (line.qtyMilli <= 0) {
         throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
       }
-      if (line.rateTenK < 0) {
-        throw new ValidationError(`Line ${idx + 1}: rate cannot be negative.`);
+      assertQtyInRange(line.qtyMilli, `Line ${idx + 1} quantity`);
+      assertRateInRange(line.rateTenK, `Line ${idx + 1} rate`);
+      if (line.discountPaise) {
+        assertAmountInRange(line.discountPaise, `Line ${idx + 1} discount`);
       }
 
       const itemRow = line.itemId
@@ -328,6 +346,7 @@ export function createItemVoucher(
       computedLines.map((c) => c.gst),
       input.applyRoundOff ?? true
     );
+    assertAmountInRange(totals.grandTotalPaise, "Voucher total");
 
     const warnings = collectPartyAndLineWarnings(tdb, input.businessId, {
       voucherType: input.voucherType,
@@ -888,49 +907,51 @@ export function createItemVoucher(
       syncStockJournalLinesForItem(tdb, input.businessId, itemId, changedIds);
     }
 
-    // Create Tally-style Bill Reference (new_ref) for Sales / BOS / Purchase
+    // Create Tally-style Bill Reference (new_ref) for Sales / BOS / Purchase (skip zero-value bills per P12)
     if (
       input.voucherType === "sales" ||
       input.voucherType === "bill_of_supply" ||
       input.voucherType === "purchase"
     ) {
       const refAmount = input.voucherType === "purchase" ? partyBillTotalPaise : totals.grandTotalPaise;
-      const billRefId = newId("bref");
-      tdb
-        .insert(billReferences)
-        .values({
-          id: billRefId,
-          businessId: input.businessId,
-          partyId: party.id,
-          voucherId,
-          refNumber: input.partyBillNo?.trim() || voucherNumber,
-          refDate: input.voucherDate,
-          dueDate,
-          direction: input.voucherType === "purchase" ? "payable" : "receivable",
-          originalAmountPaise: refAmount,
-          settledAmountPaise: 0,
-          status: "open",
-          isOpening: 0,
-          isDemo: input.isDemo ? 1 : 0,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      if (refAmount > 0) {
+        const billRefId = newId("bref");
+        tdb
+          .insert(billReferences)
+          .values({
+            id: billRefId,
+            businessId: input.businessId,
+            partyId: party.id,
+            voucherId,
+            refNumber: input.partyBillNo?.trim() || voucherNumber,
+            refDate: input.voucherDate,
+            dueDate,
+            direction: input.voucherType === "purchase" ? "payable" : "receivable",
+            originalAmountPaise: refAmount,
+            settledAmountPaise: 0,
+            status: "open",
+            isOpening: 0,
+            isDemo: input.isDemo ? 1 : 0,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
 
-      tdb
-        .insert(billAllocations)
-        .values({
-          id: newId("bal"),
-          businessId: input.businessId,
-          voucherId,
-          partyId: party.id,
-          billReferenceId: billRefId,
-          allocationType: "new_ref",
-          amountPaise: refAmount,
-          direction: input.voucherType === "purchase" ? "cr" : "dr",
-          createdAt: now,
-        })
-        .run();
+        tdb
+          .insert(billAllocations)
+          .values({
+            id: newId("bal"),
+            businessId: input.businessId,
+            voucherId,
+            partyId: party.id,
+            billReferenceId: billRefId,
+            allocationType: "new_ref",
+            amountPaise: refAmount,
+            direction: input.voucherType === "purchase" ? "cr" : "dr",
+            createdAt: now,
+          })
+          .run();
+      }
     } else if (input.voucherType === "credit_note" || input.voucherType === "debit_note") {
       // Credit Note reduces a receivable bill (cr); Debit Note reduces a payable bill (dr).
       // If an invoice is referenced with open pending balance, allocate against_ref;
@@ -1040,6 +1061,7 @@ export function createReceiptOrPayment(
   if (input.amountPaise <= 0) {
     throw new ValidationError("Amount must be greater than zero.");
   }
+  assertAmountInRange(input.amountPaise, "Amount");
 
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -1091,15 +1113,21 @@ export function createReceiptOrPayment(
       voucherNumber: input.voucherNumber,
       partyId,
       narration: input.narration,
+      sourceType: input.sourceType,
+      sourceBatchId: input.sourceBatchId,
       idempotencyKey: input.idempotencyKey,
       actorName: input.actorName,
       isDemo: input.isDemo,
+      enforceDateGuard: input.enforceDateGuard,
+      confirmUnusualDate: input.confirmUnusualDate,
       lines,
     });
 
-    // Apply Tally-style bill-wise allocations when linked to a party
-    const allocations = input.allocations ?? [];
-    if (partyId && allocations.length > 0) {
+    // Apply Tally-style bill-wise allocations when linked to a party (P1: always allocate full amount; remainder = on_account)
+    if (partyId) {
+      const allocations = input.allocations ?? [];
+      const expectedDirection: "receivable" | "payable" =
+        input.voucherType === "receipt" ? "receivable" : "payable";
       let allocSum = 0;
       const now = new Date().toISOString();
 
@@ -1127,6 +1155,14 @@ export function createReceiptOrPayment(
           if (!ref) throw new NotFoundError("Referenced bill not found.");
           if (ref.status === "cancelled") {
             throw new ConflictError(`Bill ${ref.refNumber} is cancelled.`);
+          }
+          // P2: block wrong-direction settlements
+          if (ref.direction !== expectedDirection) {
+            throw new ValidationError(
+              input.voucherType === "receipt"
+                ? `A receipt can only settle a receivable bill. "${ref.refNumber}" is a payable bill.`
+                : `A payment can only settle a payable bill. "${ref.refNumber}" is a receivable bill.`
+            );
           }
           const remaining = ref.originalAmountPaise - ref.settledAmountPaise;
           if (alloc.amountPaise > remaining) {
@@ -1202,6 +1238,24 @@ export function createReceiptOrPayment(
 
       if (allocSum > input.amountPaise) {
         throw new ValidationError("Bill allocations cannot exceed total voucher amount.");
+      }
+      // P1: any unallocated remainder becomes on_account so Invariant 3 always holds per party
+      const remainder = input.amountPaise - allocSum;
+      if (remainder > 0) {
+        tdb
+          .insert(billAllocations)
+          .values({
+            id: newId("bal"),
+            businessId: input.businessId,
+            voucherId: voucher.id,
+            partyId,
+            billReferenceId: null,
+            allocationType: "on_account",
+            amountPaise: remainder,
+            direction: input.voucherType === "receipt" ? "cr" : "dr",
+            createdAt: now,
+          })
+          .run();
       }
     }
 
@@ -1356,7 +1410,8 @@ export function listOpenBillsForParty(
   db: AppDb,
   businessId: string,
   partyId: string,
-  asOfDate = getTodayIST()
+  asOfDate = getTodayIST(),
+  options?: { direction?: "receivable" | "payable"; excludeCredits?: boolean }
 ): OpenBillRow[] {
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
   const billRows: OpenBillRow[] = db
@@ -1371,6 +1426,13 @@ export function listOpenBillsForParty(
     )
     .orderBy(asc(billReferences.dueDate), asc(billReferences.refDate))
     .all()
+    .filter((r) => {
+      // P12: zero-value bills never appear as open bills
+      const pending = r.originalAmountPaise - r.settledAmountPaise;
+      if (r.originalAmountPaise <= 0 || pending <= 0) return false;
+      if (options?.direction && r.direction !== options.direction) return false;
+      return true;
+    })
     .map((r) => {
       const aging = getAgingBucket(r.dueDate, asOfDate);
       return {
@@ -1387,6 +1449,10 @@ export function listOpenBillsForParty(
         ...aging,
       };
     });
+
+  if (options?.excludeCredits) {
+    return billRows;
+  }
 
   // Include unallocated advances & on-account credits from live posted vouchers so total === ledger balance (N8)
   const unallocRows = sqlite
@@ -1850,6 +1916,8 @@ export function editPostedVoucher(
     applyRoundOff?: boolean;
     reason?: string | null;
     actorName?: string;
+    enforceDateGuard?: boolean;
+    confirmUnusualDate?: boolean;
     lines?: readonly VoucherLineInput[];
     cashBankAccountId?: string;
     counterAccountId?: string | null;
@@ -1872,6 +1940,10 @@ export function editPostedVoucher(
 
     assertValidIsoDate(input.voucherDate, "Voucher date");
     if (input.dueDate) assertValidIsoDate(input.dueDate, "Due date");
+    assertVoucherDateAllowed(tdb, businessId, input.voucherDate, {
+      enforceUnusualDate: input.enforceDateGuard,
+      confirmUnusualDate: input.confirmUnusualDate,
+    });
     assertPeriodOpen(tdb, businessId, existing.voucherDate);
     assertPeriodOpen(tdb, businessId, input.voucherDate);
 
@@ -2266,35 +2338,37 @@ export function editPostedVoucher(
 
       if (vType === "sales" || vType === "bill_of_supply" || vType === "purchase") {
         const refAmt = vType === "purchase" ? partyBillTotalPaise : totals.grandTotalPaise;
-        const brefId = newId("bref");
-        tdb.insert(billReferences).values({
-          id: brefId,
-          businessId,
-          partyId: party.id,
-          voucherId,
-          refNumber: input.partyBillNo?.trim() || existing.voucherNumber,
-          refDate: input.voucherDate,
-          dueDate,
-          direction: vType === "purchase" ? "payable" : "receivable",
-          originalAmountPaise: refAmt,
-          settledAmountPaise: 0,
-          status: "open",
-          isOpening: 0,
-          isDemo: existing.isDemo,
-          createdAt: now,
-          updatedAt: now,
-        }).run();
-        tdb.insert(billAllocations).values({
-          id: newId("bal"),
-          businessId,
-          voucherId,
-          partyId: party.id,
-          billReferenceId: brefId,
-          allocationType: "new_ref",
-          amountPaise: refAmt,
-          direction: vType === "purchase" ? "cr" : "dr",
-          createdAt: now,
-        }).run();
+        if (refAmt > 0) {
+          const brefId = newId("bref");
+          tdb.insert(billReferences).values({
+            id: brefId,
+            businessId,
+            partyId: party.id,
+            voucherId,
+            refNumber: input.partyBillNo?.trim() || existing.voucherNumber,
+            refDate: input.voucherDate,
+            dueDate,
+            direction: vType === "purchase" ? "payable" : "receivable",
+            originalAmountPaise: refAmt,
+            settledAmountPaise: 0,
+            status: "open",
+            isOpening: 0,
+            isDemo: existing.isDemo,
+            createdAt: now,
+            updatedAt: now,
+          }).run();
+          tdb.insert(billAllocations).values({
+            id: newId("bal"),
+            businessId,
+            voucherId,
+            partyId: party.id,
+            billReferenceId: brefId,
+            allocationType: "new_ref",
+            amountPaise: refAmt,
+            direction: vType === "purchase" ? "cr" : "dr",
+            createdAt: now,
+          }).run();
+        }
       } else {
         const noteDir = vType === "credit_note" ? "cr" : "dr";
         const targetDir = vType === "credit_note" ? "receivable" : "payable";
@@ -2401,12 +2475,22 @@ export function editPostedVoucher(
           createdAt: now,
         }).run();
       }
-      if (partyId && input.allocations && input.allocations.length > 0) {
-        for (const alloc of input.allocations) {
+      if (partyId) {
+        const expectedDir: "receivable" | "payable" = vType === "receipt" ? "receivable" : "payable";
+        let allocSum = 0;
+        for (const alloc of input.allocations ?? []) {
           if (alloc.amountPaise <= 0) continue;
+          allocSum += alloc.amountPaise;
           if (alloc.allocationType === "against_ref" && alloc.billReferenceId) {
             const ref = tdb.select().from(billReferences).where(eq(billReferences.id, alloc.billReferenceId)).get();
             if (!ref) throw new NotFoundError("Referenced bill not found.");
+            if (ref.direction !== expectedDir) {
+              throw new ValidationError(
+                vType === "receipt"
+                  ? `A receipt can only settle a receivable bill. "${ref.refNumber}" is a payable bill.`
+                  : `A payment can only settle a payable bill. "${ref.refNumber}" is a receivable bill.`
+              );
+            }
             const rem = ref.originalAmountPaise - ref.settledAmountPaise;
             if (alloc.amountPaise > rem) throw new ValidationError(`Allocation exceeds pending balance on bill ${ref.refNumber}.`);
             const ns = ref.settledAmountPaise + alloc.amountPaise;
@@ -2415,6 +2499,13 @@ export function editPostedVoucher(
           } else {
             tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId, billReferenceId: null, allocationType: alloc.allocationType, amountPaise: alloc.amountPaise, direction: vType === "receipt" ? "cr" : "dr", createdAt: now }).run();
           }
+        }
+        if (allocSum > amt) {
+          throw new ValidationError("Bill allocations cannot exceed total voucher amount.");
+        }
+        const remainder = amt - allocSum;
+        if (remainder > 0) {
+          tdb.insert(billAllocations).values({ id: newId("bal"), businessId, voucherId, partyId, billReferenceId: null, allocationType: "on_account", amountPaise: remainder, direction: vType === "receipt" ? "cr" : "dr", createdAt: now }).run();
         }
       }
     }

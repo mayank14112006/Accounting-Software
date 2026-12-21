@@ -115,6 +115,8 @@ export function ItemsClient({
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [originalUnitId, setOriginalUnitId] = React.useState<string>("");
+  const [unitConversionFactor, setUnitConversionFactor] = React.useState<string>("");
   const [form, setForm] = React.useState<ItemFormState>(() => makeEmptyForm(defaultUnitId));
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -161,6 +163,8 @@ export function ItemsClient({
 
   const openCreate = () => {
     setEditingId(null);
+    setOriginalUnitId("");
+    setUnitConversionFactor("");
     setForm(makeEmptyForm(defaultUnitId));
     setError(null);
     setModalOpen(true);
@@ -168,6 +172,8 @@ export function ItemsClient({
 
   const openEdit = (item: ItemWithUnit) => {
     setEditingId(item.id);
+    setOriginalUnitId(item.baseUnitId);
+    setUnitConversionFactor("");
     setForm({
       itemType: item.itemType,
       name: item.name,
@@ -215,6 +221,9 @@ export function ItemsClient({
         openingRateTenK: parseRateToTenK(form.openingRate || "0"),
         lowStockMilli: parseQtyToMilli(form.lowStock || "0"),
         isActive: true,
+        ...(editingId && form.baseUnitId !== originalUnitId && unitConversionFactor.trim()
+          ? { unitConversionFactor: Number(unitConversionFactor) }
+          : {}),
       };
 
       const url = editingId ? `/api/items/${editingId}` : "/api/items";
@@ -531,6 +540,20 @@ export function ItemsClient({
                       </option>
                     ))}
                   </Select>
+                  {editingId && form.baseUnitId !== originalUnitId && (
+                    <div className="pt-1 space-y-1">
+                      <Label htmlFor="item-unit-factor" className="text-[11px] text-[var(--color-warning)]">
+                        Conversion factor (new units per 1 old unit)
+                      </Label>
+                      <Input
+                        id="item-unit-factor"
+                        className="h-7 text-xs tabular-nums-money"
+                        placeholder="e.g. 10 (if 1 Box = 10 Pcs)"
+                        value={unitConversionFactor}
+                        onChange={(e) => setUnitConversionFactor(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">

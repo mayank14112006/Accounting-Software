@@ -21,6 +21,7 @@ const editVoucherSchema = z.object({
   narration: z.string().max(500).optional().nullable(),
   applyRoundOff: z.boolean().optional(),
   reason: z.string().max(300).optional().nullable(),
+  confirmUnusualDate: z.boolean().optional(),
   lines: z
     .array(
       z.object({
@@ -89,7 +90,11 @@ export async function PUT(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = editVoucherSchema.parse(await req.json());
-    const voucher = editPostedVoucher(db, businessId, id, body);
+    const voucher = editPostedVoucher(db, businessId, id, {
+      ...body,
+      enforceDateGuard: true,
+      confirmUnusualDate: body.confirmUnusualDate,
+    });
     return NextResponse.json({ voucher });
   } catch (error) {
     return apiErrorResponse(error);

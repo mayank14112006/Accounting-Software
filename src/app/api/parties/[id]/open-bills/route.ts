@@ -11,9 +11,14 @@ export async function GET(req: NextRequest,
   try {
     const { id } = await context.params;
     const asOfDate = req.nextUrl.searchParams.get("asOfDate") ?? undefined;
+    const dirParam = req.nextUrl.searchParams.get("direction");
+    const direction = dirParam === "receivable" || dirParam === "payable" ? dirParam : undefined;
+    const excludeCredits = req.nextUrl.searchParams.get("excludeCredits") === "true";
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
-    return NextResponse.json({ bills: listOpenBillsForParty(db, businessId, id, asOfDate) });
+    return NextResponse.json({
+      bills: listOpenBillsForParty(db, businessId, id, asOfDate, { direction, excludeCredits }),
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

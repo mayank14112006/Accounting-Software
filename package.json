@@ -12,7 +12,8 @@
     "db:generate": "node node_modules/drizzle-kit/bin.cjs generate",
     "db:migrate": "node --experimental-strip-types src/db/migrate.ts",
     "db:seed": "node --experimental-strip-types src/db/seed/index.ts",
-    "db:studio": "node node_modules/drizzle-kit/bin.cjs studio"
+    "db:studio": "node node_modules/drizzle-kit/bin.cjs studio",
+    "reset-password": "node --experimental-strip-types scripts/reset-password.ts"
   },
   "dependencies": {
     "@tanstack/react-table": "^8.21.2",

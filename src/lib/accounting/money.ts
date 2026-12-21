@@ -37,17 +37,17 @@ export function roundHalfUpDiv(numerator: bigint | number, denominator: bigint |
 
   const result = Number(signed);
   if (!Number.isSafeInteger(result)) {
-    throw new Error(`Rounded result exceeds JS safe integer range: ${signed.toString()}`);
+    throw new Error("Amount is too large. The maximum is ₹99,99,99,999.");
   }
   return result === 0 ? 0 : result;
 }
 
 /**
- * Assert a value is a safe integer (used at accounting engine boundaries).
+ * Assert a value is a safe whole integer in internal units (used at accounting engine boundaries).
  */
 export function assertSafeInt(value: number, label: string): number {
   if (!Number.isSafeInteger(value)) {
-    throw new Error(`${label} must be a safe integer, received: ${String(value)}`);
+    throw new Error(`${label} is outside the allowed range. The maximum amount is ₹99,99,99,999.`);
   }
   return value === 0 ? 0 : value;
 }
@@ -117,7 +117,10 @@ export function parseScaledDecimal(
 
   const result = Number(sign * scaled);
   if (!Number.isSafeInteger(result)) {
-    throw new Error(`${label} out of range: "${input}"`);
+    if (decimals === 3) {
+      throw new Error("Quantity is too large. The maximum is 1,00,00,000.");
+    }
+    throw new Error("Amount is too large. The maximum is ₹99,99,99,999.");
   }
   return result === 0 ? 0 : result;
 }

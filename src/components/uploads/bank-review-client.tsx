@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, RotateCcw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SearchCombobox, type ComboboxOption } from "@/components/ui/search-combobox";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -71,7 +72,14 @@ interface BankReviewClientProps {
     headerRowIndex: number;
     sampleRows: string[][];
   } | null;
-  openBillsByParty?: Record<string, Array<{ id: string; refNumber: string; pendingAmountPaise: number }>>;
+  openBillsByParty?: Record<
+    string,
+    Array<{ id: string; refNumber: string; direction?: "receivable" | "payable"; pendingAmountPaise: number }>
+  >;
+  creditsByParty?: Record<
+    string,
+    Array<{ id: string; refNumber: string; pendingAmountPaise: number }>
+  >;
   initialUnreadableRows?: Array<{ rowNumber: number; rawText: string; reason: string }>;
 }
 
@@ -83,6 +91,7 @@ export function BankReviewClient({
   accounts,
   mappingPreview,
   openBillsByParty = {},
+  creditsByParty = {},
 }: BankReviewClientProps) {
   const router = useRouter();
   const [batch, setBatch] = React.useState(initialBatch);
@@ -93,6 +102,16 @@ export function BankReviewClient({
   const [confirmUndoOpen, setConfirmUndoOpen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
+  const accountOptions = React.useMemo<ComboboxOption[]>(
+    () => accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName })),
+    [accounts]
+  );
+  const searchAccounts = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/accounts?limit=25&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { accounts: AccountOption[] };
+    return data.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
+  }, []);
   const [skippedPostRows, setSkippedPostRows] = React.useState<
     Array<{ rowId: string; rowIndex: number; narration: string; reason: string }>
   >([]);
@@ -721,43 +740,59 @@ export function BankReviewClient({
                     </Select>
                   </TableCell>
                   <TableCell>
-                    <div className="space-y-1">
-                      <Select
-                        className={`h-7 text-xs w-52 ${
-                          isLowConf && !isPosted ? "border-[#f59e0b] bg-[var(--color-warning-soft)]/50" : ""
-                        }`}
-                        disabled={isPosted}
-                        value={row.suggestedAccountId ?? ""}
-                        onChange={(e) =>
-                          void patchRow(
-                            row.id,
-                            { suggestedAccountId: e.target.value },
-                            row.narration
-                          )
-                        }
-                      >
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </Select>
-                      {!isPosted && row.suggestedPartyId && (openBillsByParty[row.suggestedPartyId]?.length ?? 0) > 0 && (
-                        <Select
-                          className="h-6 text-[11px] w-52"
-                          defaultValue=""
-                          onChange={(e) =>
-                            void patchRow(row.id, { reconcileBillId: e.target.value || null })
+                    <div className="space-y-1 w-56">
+                      <div className={isLowConf && !isPosted ? "rounded-[6px] ring-1 ring-[#f59e0b]" : undefined}>
+                        <SearchCombobox
+                          value={row.suggestedAccountId ?? ""}
+                          selectedLabel={
+                            accounts.find((a) => a.id === row.suggestedAccountId)?.name ?? undefined
                           }
-                        >
-                          <option value="">On account (no bill link)</option>
-                          {openBillsByParty[row.suggestedPartyId]!.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              Settle {b.refNumber} ({formatINR(b.pendingAmountPaise)})
-                            </option>
-                          ))}
-                        </Select>
-                      )}
+                          placeholder="Search ledger..."
+                          initialOptions={accountOptions.slice(0, 25)}
+                          onSearch={searchAccounts}
+                          disabled={isPosted}
+                          onSelect={(val) => {
+                            if (!val) return;
+                            void patchRow(row.id, { suggestedAccountId: val }, row.narration);
+                          }}
+                        />
+                      </div>
+                      {!isPosted && row.suggestedPartyId && (() => {
+                        const rowVType = row.suggestedVoucherType ?? (isCredit ? "receipt" : "payment");
+                        const targetDir = rowVType === "receipt" ? "receivable" : rowVType === "payment" ? "payable" : null;
+                        const matchingBills = (openBillsByParty[row.suggestedPartyId] ?? []).filter(
+                          (b) => b.pendingAmountPaise > 0 && (!targetDir || !b.direction || b.direction === targetDir)
+                        );
+                        const availCredits = creditsByParty[row.suggestedPartyId] ?? [];
+                        return (
+                          <div className="space-y-1">
+                            {matchingBills.length > 0 && (
+                              <Select
+                                className="h-6 text-[11px] w-full"
+                                defaultValue=""
+                                onChange={(e) =>
+                                  void patchRow(row.id, { reconcileBillId: e.target.value || null })
+                                }
+                              >
+                                <option value="">On account (no bill link)</option>
+                                {matchingBills.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    Settle {b.refNumber} ({formatINR(b.pendingAmountPaise)})
+                                  </option>
+                                ))}
+                              </Select>
+                            )}
+                            {availCredits.length > 0 && (
+                              <div className="text-[10px] text-[var(--color-muted-foreground)] px-1">
+                                Available credit:{" "}
+                                {availCredits
+                                  .map((c) => `${c.refNumber.replace(/\s*\((On Account|Advance)\)/i, "")} ${formatINR(c.pendingAmountPaise)}`)
+                                  .join(", ")}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </TableCell>
                   <TableCell>

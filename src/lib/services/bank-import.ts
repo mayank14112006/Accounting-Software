@@ -962,10 +962,13 @@ export function postConfirmedBankRows(
 
         let voucher;
         if (
-          reconcileBillId &&
           row.suggestedPartyId &&
           (voucherType === "receipt" || voucherType === "payment")
         ) {
+          // P1: Every party receipt/payment imported from a bank statement goes through
+          // createReceiptOrPayment so unlinked rows (or remainders) get an on_account allocation.
+          const isValidBillRef =
+            Boolean(reconcileBillId) && !reconcileBillId!.startsWith("unalloc_");
           voucher = createReceiptOrPayment(tdb, {
             businessId,
             voucherType,
@@ -974,15 +977,19 @@ export function postConfirmedBankRows(
             partyId: row.suggestedPartyId,
             amountPaise,
             narration: `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`,
+            sourceType: "bank_import",
+            sourceBatchId: batchId,
             idempotencyKey: `bankrow_${row.id}`,
             actorName: options?.actorName ?? "Owner",
-            allocations: [
-              {
-                allocationType: "against_ref",
-                billReferenceId: reconcileBillId,
-                amountPaise,
-              },
-            ],
+            allocations: isValidBillRef
+              ? [
+                  {
+                    allocationType: "against_ref",
+                    billReferenceId: reconcileBillId!,
+                    amountPaise,
+                  },
+                ]
+              : [],
           });
         } else {
           const lines = isInflow

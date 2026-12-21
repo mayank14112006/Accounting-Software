@@ -29,8 +29,13 @@ export async function PATCH(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = await req.json();
+    const rawFactor = Number(body?.unitConversionFactor);
+    const unitConversionFactor =
+      body?.unitConversionFactor !== undefined && body?.unitConversionFactor !== null && body?.unitConversionFactor !== "" && Number.isFinite(rawFactor)
+        ? rawFactor
+        : undefined;
     const parsed = itemInputSchema.partial().parse(body);
-    const item = updateItem(db, businessId, id, parsed);
+    const item = updateItem(db, businessId, id, parsed, { unitConversionFactor });
     return NextResponse.json({ item });
   } catch (error) {
     return apiErrorResponse(error);

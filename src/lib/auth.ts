@@ -12,12 +12,18 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
+interface SourceLockState {
+  failedAttempts: number;
+  lockedUntil: number | null;
+}
+
 interface OwnerAuthRecord {
   passwordHash: string;
   sessionSecret: string;
   ownerName?: string;
   failedAttempts?: number;
   lockedUntil?: number | null;
+  locksBySource?: Record<string, SourceLockState>;
 }
 
 export function hashPassword(password: string): string {
@@ -57,6 +63,10 @@ function readAuthRecord(db: AppDb, businessId: string): OwnerAuthRecord | null {
         ownerName: parsed.ownerName,
         failedAttempts: typeof parsed.failedAttempts === "number" ? parsed.failedAttempts : 0,
         lockedUntil: typeof parsed.lockedUntil === "number" ? parsed.lockedUntil : null,
+        locksBySource:
+          parsed.locksBySource && typeof parsed.locksBySource === "object"
+            ? parsed.locksBySource
+            : {},
       };
     }
     return null;
@@ -141,39 +151,53 @@ export function changeOwnerPassword(
     sessionSecret: crypto.randomBytes(32).toString("hex"),
     failedAttempts: 0,
     lockedUntil: null,
+    locksBySource: {},
   });
+}
+
+function normalizeSourceKey(sourceKey?: string): string {
+  const clean = (sourceKey ?? "local").trim().toLowerCase();
+  return clean.slice(0, 64) || "local";
 }
 
 export function getLoginLockStatus(
   db: AppDb,
-  businessId: string
+  businessId: string,
+  sourceKey = "local"
 ): { locked: boolean; retryAfterSeconds: number; attempts: number } {
   const rec = readAuthRecord(db, businessId);
   if (!rec) return { locked: false, retryAfterSeconds: 0, attempts: 0 };
-  if (rec.lockedUntil && Date.now() < rec.lockedUntil) {
+  const key = normalizeSourceKey(sourceKey);
+  const slot = rec.locksBySource?.[key];
+  if (!slot) return { locked: false, retryAfterSeconds: 0, attempts: 0 };
+  if (slot.lockedUntil && Date.now() < slot.lockedUntil) {
     return {
       locked: true,
-      retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - Date.now()) / 1000)),
-      attempts: rec.failedAttempts ?? MAX_FAILED_ATTEMPTS,
+      retryAfterSeconds: Math.max(1, Math.ceil((slot.lockedUntil - Date.now()) / 1000)),
+      attempts: slot.failedAttempts ?? MAX_FAILED_ATTEMPTS,
     };
   }
-  return { locked: false, retryAfterSeconds: 0, attempts: rec.failedAttempts ?? 0 };
+  return { locked: false, retryAfterSeconds: 0, attempts: slot.failedAttempts ?? 0 };
 }
 
 export function recordFailedLoginAttempt(
   db: AppDb,
-  businessId: string
+  businessId: string,
+  sourceKey = "local"
 ): { locked: boolean; attempts: number; retryAfterSeconds: number } {
   const rec = readAuthRecord(db, businessId);
   if (!rec) return { locked: false, attempts: 0, retryAfterSeconds: 0 };
-  const expired = rec.lockedUntil && Date.now() >= rec.lockedUntil;
-  const attempts = (expired ? 0 : (rec.failedAttempts ?? 0)) + 1;
+  const key = normalizeSourceKey(sourceKey);
+  const map: Record<string, SourceLockState> = { ...(rec.locksBySource ?? {}) };
+  const slot = map[key];
+  const expired = slot?.lockedUntil && Date.now() >= slot.lockedUntil;
+  const attempts = (expired ? 0 : (slot?.failedAttempts ?? 0)) + 1;
   const locked = attempts >= MAX_FAILED_ATTEMPTS;
   const lockedUntil = locked ? Date.now() + LOCKOUT_DURATION_MS : null;
+  map[key] = { failedAttempts: attempts, lockedUntil };
   writeAuthRecord(db, businessId, {
     ...rec,
-    failedAttempts: attempts,
-    lockedUntil,
+    locksBySource: map,
   });
   return {
     locked,
@@ -182,14 +206,16 @@ export function recordFailedLoginAttempt(
   };
 }
 
-export function resetLoginAttempts(db: AppDb, businessId: string): void {
+export function resetLoginAttempts(db: AppDb, businessId: string, sourceKey = "local"): void {
   const rec = readAuthRecord(db, businessId);
   if (!rec) return;
-  if ((rec.failedAttempts ?? 0) === 0 && !rec.lockedUntil) return;
+  const key = normalizeSourceKey(sourceKey);
+  const map: Record<string, SourceLockState> = { ...(rec.locksBySource ?? {}) };
+  if (!map[key]) return;
+  delete map[key];
   writeAuthRecord(db, businessId, {
     ...rec,
-    failedAttempts: 0,
-    lockedUntil: null,
+    locksBySource: map,
   });
 }
 

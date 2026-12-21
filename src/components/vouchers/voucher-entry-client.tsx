@@ -187,6 +187,7 @@ export function VoucherEntryClient({
     }).format(new Date())
   );
   const [voucherNumber, setVoucherNumber] = React.useState(editVoucher?.voucherNumber ?? "");
+  const [confirmDateMsg, setConfirmDateMsg] = React.useState<string | null>(null);
   const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? "");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(
     editVoucher?.placeOfSupplyStateCode ?? businessStateCode
@@ -383,7 +384,16 @@ export function VoucherEntryClient({
     if (needBills && partyId) {
       let active = true;
       setLoadingBills(true);
-      fetch(`/api/parties/${partyId}/open-bills?asOfDate=${voucherDate}`)
+      const dir =
+        voucherType === "receipt" || voucherType === "credit_note"
+          ? "receivable"
+          : voucherType === "payment" || voucherType === "debit_note"
+            ? "payable"
+            : "";
+      const qs = new URLSearchParams({ asOfDate: voucherDate });
+      if (dir) qs.set("direction", dir);
+      if (isMoneyMode) qs.set("excludeCredits", "true");
+      fetch(`/api/parties/${partyId}/open-bills?${qs.toString()}`)
         .then((r) => r.json())
         .then((data) => {
           if (!active) return;
@@ -406,7 +416,7 @@ export function VoucherEntryClient({
       setBillAllocAmounts({});
       setReferenceVoucherId("");
     }
-  }, [partyId, isMoneyMode, isNoteMode, settlementMode, voucherDate, parties]);
+  }, [partyId, voucherType, isMoneyMode, isNoteMode, settlementMode, voucherDate, parties]);
 
   // Live GST computation for item vouchers
   const isInterstate = isInterstateSupply(businessStateCode, placeOfSupply);
@@ -506,7 +516,7 @@ export function VoucherEntryClient({
     [isItemMode, isJournalMode]
   );
 
-  const submitVoucher = React.useCallback(async (forcePost = false) => {
+  const submitVoucher = React.useCallback(async (forcePost = false, confirmUnusualDate = false) => {
     setError(null);
     if (!forcePost) setWarnings([]);
     setSaving(true);
@@ -517,6 +527,7 @@ export function VoucherEntryClient({
         voucherNumber: voucherNumber.trim() || undefined,
         narration: narration.trim() || null,
         idempotencyKey,
+        ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
       };
 
       if (isItemMode) {
@@ -618,11 +629,16 @@ export function VoucherEntryClient({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.code === "DATE_CONFIRM_REQUIRED") {
+          setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
+          return;
+        }
         setError(data.error ?? "Failed to save voucher");
         return;
       }
 
       setConfirmWarningsOpen(false);
+      setConfirmDateMsg(null);
       router.push(`/vouchers/${data.voucher.id}`);
       router.refresh();
     } catch (err) {
@@ -1441,6 +1457,16 @@ export function VoucherEntryClient({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDateMsg)}
+        title="Confirm unusual date"
+        description={confirmDateMsg ?? ""}
+        confirmLabel="Save with this date"
+        cancelLabel="Change date"
+        busy={saving}
+        onConfirm={() => void submitVoucher(true, true)}
+        onCancel={() => setConfirmDateMsg(null)}
+      />
       <ConfirmDialog
         open={confirmDiscardOpen}
         title="Discard unsaved changes?"

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
+import { getPrintPrefs } from "@/lib/services/settings.ts";
 import { InvoicePrintClient } from "@/components/vouchers/invoice-print-client";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +22,7 @@ export default async function VoucherPrintPage({
   } catch {
     notFound();
   }
+  const initialPrintPrefs = getPrintPrefs(db, businessId, detail.voucher.voucherType);
 
   return (
     <InvoicePrintClient
@@ -28,6 +30,7 @@ export default async function VoucherPrintPage({
       business={detail.business}
       party={detail.party}
       lines={detail.lines}
+      initialPrintPrefs={initialPrintPrefs}
     />
   );
 }

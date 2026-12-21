@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import {
   auditLogs,
   businesses,
   financialYears,
   periodLocks,
+  settings,
 } from "@/db/schema/core.ts";
 import {
   accountGroups,
@@ -22,7 +23,8 @@ import {
   seedChartOfAccounts,
 } from "@/db/seed/chart-of-accounts.ts";
 import { assertSafeInt, splitDrCr, toSignedDrMinusCr } from "./money.ts";
-import { assertValidIsoDate } from "./dates.ts";
+import { assertAmountInRange } from "./limits.ts";
+import { assertValidIsoDate, checkUnusualVoucherDate } from "./dates.ts";
 import {
   recalculateStockTimeline,
   type StockMovementType,
@@ -288,6 +290,47 @@ export function assertPeriodOpen(db: AppDb, businessId: string, isoDate: string)
   }
 }
 
+/**
+ * Enforces P5 date guards:
+ * 1) Never allows dates earlier than the business's "books begin from" date.
+ * 2) When `enforceUnusualDate` is true and `confirmUnusualDate` is false, requires explicit confirmation
+ *    for dates outside the current financial year or more than 60 days ahead of today.
+ */
+export function assertVoucherDateAllowed(
+  db: AppDb,
+  businessId: string,
+  isoDate: string,
+  options?: { enforceUnusualDate?: boolean; confirmUnusualDate?: boolean }
+): void {
+  const row = db
+    .select({ valueJson: settings.valueJson })
+    .from(settings)
+    .where(and(eq(settings.businessId, businessId), eq(settings.key, "books_begin_from")))
+    .get();
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.valueJson) as { date?: string | null };
+      if (parsed?.date && isoDate < parsed.date) {
+        const dd = `${parsed.date.slice(8, 10)}/${parsed.date.slice(5, 7)}/${parsed.date.slice(0, 4)}`;
+        throw new ValidationError(`Date cannot be earlier than your books begin from date (${dd}).`);
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) throw err;
+    }
+  }
+
+  if (options?.enforceUnusualDate && !options?.confirmUnusualDate) {
+    const check = checkUnusualVoucherDate(isoDate);
+    if (check.unusual) {
+      const err = new ConflictError(
+        check.reason ?? "This date is outside the normal range. Confirm to save with this date."
+      );
+      (err as unknown as { code: string }).code = "DATE_CONFIRM_REQUIRED";
+      throw err;
+    }
+  }
+}
+
 export function lockPeriod(
   db: AppDb,
   input: {
@@ -387,8 +430,8 @@ export function validateBalancedJournal(lines: readonly JournalLineInput[]): {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    assertSafeInt(line.debitPaise, `journal line ${i + 1} debitPaise`);
-    assertSafeInt(line.creditPaise, `journal line ${i + 1} creditPaise`);
+    assertAmountInRange(line.debitPaise, `Line ${i + 1} debit`);
+    assertAmountInRange(line.creditPaise, `Line ${i + 1} credit`);
 
     if (line.debitPaise < 0 || line.creditPaise < 0) {
       throw new ValidationError("Journal debit and credit amounts must be non-negative.");
@@ -402,6 +445,7 @@ export function validateBalancedJournal(lines: readonly JournalLineInput[]): {
     totalDebitPaise += line.debitPaise;
     totalCreditPaise += line.creditPaise;
   }
+  assertAmountInRange(totalDebitPaise, "Voucher total");
 
   if (totalDebitPaise !== totalCreditPaise) {
     throw new UnbalancedJournalError(totalDebitPaise, totalCreditPaise);
@@ -440,9 +484,41 @@ export function allocateNextVoucherNumber(
   }
 
   let candidateNum = series.nextNumber;
+  if (series.resetPolicy === "fy") {
+    // P4: restart numbering per financial year, per voucher type and series (O(1) SQL lookup, works on both db & tx)
+    const prefix = series.prefix;
+    const suffix = series.suffix;
+    const row = db
+      .select({ vn: vouchers.voucherNumber })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.businessId, businessId),
+          eq(vouchers.voucherType, voucherType),
+          eq(vouchers.financialYearId, financialYearId),
+          like(vouchers.voucherNumber, `${prefix}%${suffix}`)
+        )
+      )
+      .orderBy(sql`LENGTH(${vouchers.voucherNumber}) DESC`, desc(vouchers.voucherNumber))
+      .limit(1)
+      .get();
+
+    let maxNum = 0;
+    if (row?.vn && row.vn.startsWith(prefix) && row.vn.endsWith(suffix)) {
+      const inner = row.vn.slice(
+        prefix.length,
+        suffix.length > 0 ? row.vn.length - suffix.length : row.vn.length
+      );
+      if (/^\d+$/.test(inner)) {
+        maxNum = Number.parseInt(inner, 10);
+      }
+    }
+    candidateNum = maxNum + 1;
+  }
+
   let formatted = "";
   // Loop defensively to avoid collision with manually entered numbers
-  for (let attempt = 0; attempt < 1000; attempt++) {
+  for (let attempt = 0; attempt < 10000; attempt++) {
     formatted = `${series.prefix}${String(candidateNum).padStart(series.padding, "0")}${series.suffix}`;
     const clash = db
       .select({ id: vouchers.id })
@@ -460,10 +536,12 @@ export function allocateNextVoucherNumber(
     candidateNum += 1;
   }
 
-  db.update(voucherSeries)
-    .set({ nextNumber: candidateNum + 1 })
-    .where(eq(voucherSeries.id, series.id))
-    .run();
+  if (series.resetPolicy === "never") {
+    db.update(voucherSeries)
+      .set({ nextNumber: candidateNum + 1 })
+      .where(eq(voucherSeries.id, series.id))
+      .run();
+  }
 
   return { seriesId: series.id, voucherNumber: formatted };
 }
@@ -480,6 +558,8 @@ export interface PostJournalVoucherInput {
   idempotencyKey?: string | null;
   actorName?: string;
   isDemo?: boolean;
+  enforceDateGuard?: boolean;
+  confirmUnusualDate?: boolean;
   lines: readonly JournalLineInput[];
 }
 
@@ -509,6 +589,10 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
     }
 
     assertValidIsoDate(input.voucherDate, "Voucher date");
+    assertVoucherDateAllowed(tdb, input.businessId, input.voucherDate, {
+      enforceUnusualDate: input.enforceDateGuard,
+      confirmUnusualDate: input.confirmUnusualDate,
+    });
     assertPeriodOpen(tdb, input.businessId, input.voucherDate);
     const fy = resolveFinancialYearForDate(tdb, input.businessId, input.voucherDate);
 

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/table";
 import { INDIAN_STATES } from "@/lib/constants/gst";
 import { formatDateDDMMYYYY, formatBps } from "@/lib/accounting/money";
+import { getCurrentFyDatesIST } from "@/lib/accounting/dates";
 import {
   formatAuditAction,
   formatAuditEntity,
@@ -48,6 +49,7 @@ interface BusinessData {
   invoiceFooterText: string | null;
   invoiceWatermark: string | null;
   negativeStockPolicy: string;
+  booksBeginFrom?: string | null;
 }
 
 interface LockRow {
@@ -98,8 +100,9 @@ export function SettingsClient({
   const [err, setErr] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 
-  const [lockFrom, setLockFrom] = React.useState("2026-04-01");
-  const [lockTo, setLockTo] = React.useState("2026-04-30");
+  const currentFy = React.useMemo(() => getCurrentFyDatesIST(), []);
+  const [lockFrom, setLockFrom] = React.useState(currentFy.startDate);
+  const [lockTo, setLockTo] = React.useState(currentFy.startDate.slice(0, 7) + "-30");
   const [lockReason, setLockReason] = React.useState("");
 
   const [csvFile, setCsvFile] = React.useState<File | null>(null);
@@ -242,6 +245,7 @@ export function SettingsClient({
           invoiceFooterText: biz.invoiceFooterText || null,
           invoiceWatermark: biz.invoiceWatermark || null,
           negativeStockPolicy: biz.negativeStockPolicy,
+          booksBeginFrom: biz.booksBeginFrom || null,
         }),
       });
       const data = await res.json();
@@ -461,6 +465,15 @@ export function SettingsClient({
                     <option value="allow">Allow silently</option>
                     <option value="block">Block</option>
                   </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="books-begin-from">Books Begin From</Label>
+                  <Input
+                    id="books-begin-from"
+                    type="date"
+                    value={biz.booksBeginFrom ?? ""}
+                    onChange={(e) => setBiz({ ...biz, booksBeginFrom: e.target.value || null })}
+                  />
                 </div>
                 <div className="space-y-1"><Label>City</Label><Input value={biz.city ?? ""} onChange={(e) => setBiz({ ...biz, city: e.target.value })} /></div>
                 <div className="space-y-1 sm:col-span-2"><Label>Address</Label><Input value={biz.address ?? ""} onChange={(e) => setBiz({ ...biz, address: e.target.value })} /></div>

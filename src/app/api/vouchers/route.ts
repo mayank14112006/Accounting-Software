@@ -74,6 +74,7 @@ const createVoucherSchema = z.object({
   idempotencyKey: z.string().optional().nullable(),
   applyRoundOff: z.boolean().optional(),
   previewWarnings: z.boolean().optional(),
+  confirmUnusualDate: z.boolean().optional(),
   // Item vouchers
   lines: z.array(itemLineSchema).optional(),
   // Receipt / Payment
@@ -189,6 +190,8 @@ export async function POST(req: NextRequest) {
         narration: body.narration,
         applyRoundOff: body.applyRoundOff,
         idempotencyKey: body.idempotencyKey,
+        enforceDateGuard: true,
+        confirmUnusualDate: body.confirmUnusualDate,
         lines: body.lines ?? [],
       });
       return NextResponse.json(result, { status: 201 });
@@ -213,6 +216,8 @@ export async function POST(req: NextRequest) {
         narration: body.narration,
         allocations: body.allocations,
         idempotencyKey: body.idempotencyKey,
+        enforceDateGuard: true,
+        confirmUnusualDate: body.confirmUnusualDate,
       });
       return NextResponse.json({ voucher, warnings: [] }, { status: 201 });
     }
@@ -225,6 +230,8 @@ export async function POST(req: NextRequest) {
       voucherNumber: body.voucherNumber,
       narration: body.narration,
       idempotencyKey: body.idempotencyKey,
+      enforceDateGuard: true,
+      confirmUnusualDate: body.confirmUnusualDate,
       lines: body.journalLines ?? [],
     });
     return NextResponse.json({ voucher, warnings: [] }, { status: 201 });

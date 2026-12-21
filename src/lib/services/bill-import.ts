@@ -736,6 +736,7 @@ export function confirmAndPostExtractedBill(
     partyBillNo?: string | null;
     placeOfSupplyStateCode?: string;
     isReverseCharge?: boolean;
+    confirmUnusualDate?: boolean;
     lines: Array<{
       itemId?: string | null;
       accountId?: string | null;
@@ -760,6 +761,29 @@ export function confirmAndPostExtractedBill(
     throw new ValidationError("This bill has already been posted.");
   }
 
+  // N6: Refuse repeated supplier bill number for the same party (live posted vouchers only)
+  const cleanBillNo = payload.partyBillNo?.trim();
+  if (cleanBillNo) {
+    const existing = db
+      .select({ id: vouchers.id, voucherNumber: vouchers.voucherNumber, partyBillNo: vouchers.partyBillNo })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.businessId, businessId),
+          eq(vouchers.partyId, payload.partyId),
+          eq(vouchers.voucherType, payload.voucherType),
+          eq(vouchers.status, "posted")
+        )
+      )
+      .all()
+      .find((v) => (v.partyBillNo ?? "").trim().toLowerCase() === cleanBillNo.toLowerCase());
+    if (existing) {
+      throw new ValidationError(
+        `A bill with number "${cleanBillNo}" already exists for this party (${existing.voucherNumber}). Duplicate supplier bill numbers are not allowed.`
+      );
+    }
+  }
+
   const result = createItemVoucher(db, {
     businessId,
     voucherType: payload.voucherType,
@@ -768,6 +792,8 @@ export function confirmAndPostExtractedBill(
     partyBillNo: payload.partyBillNo ?? null,
     placeOfSupplyStateCode: payload.placeOfSupplyStateCode,
     isReverseCharge: payload.isReverseCharge,
+    enforceDateGuard: true,
+    confirmUnusualDate: payload.confirmUnusualDate,
     idempotencyKey: `billdoc_${doc.id}`,
     lines: payload.lines,
   });
