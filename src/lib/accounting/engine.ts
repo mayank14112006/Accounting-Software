@@ -1297,8 +1297,10 @@ export interface TrialBalanceRow {
   accountId: string;
   accountCode: string;
   accountName: string;
+  groupCode: string;
   groupName: string;
   nature: string;
+  isPartyLedger?: boolean;
   debitPaise: number;
   creditPaise: number;
 }
@@ -1323,8 +1325,10 @@ export function getTrialBalance(
       name: accounts.name,
       openingBalancePaise: accounts.openingBalancePaise,
       openingBalanceSide: accounts.openingBalanceSide,
+      groupCode: accountGroups.code,
       groupName: accountGroups.name,
       nature: accountGroups.nature,
+      isPartyLedger: accounts.isPartyLedger,
     })
     .from(accounts)
     .innerJoin(accountGroups, eq(accounts.groupId, accountGroups.id))
@@ -1373,8 +1377,10 @@ export function getTrialBalance(
       accountId: acc.id,
       accountCode: acc.code,
       accountName: acc.name,
+      groupCode: acc.groupCode,
       groupName: acc.groupName,
       nature: acc.nature,
+      isPartyLedger: acc.isPartyLedger === 1,
       debitPaise,
       creditPaise,
     });

@@ -4,7 +4,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { listUnits } from "@/lib/services/items.ts";
 import { createUnit } from "@/lib/services/masters.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const createUnitSchema = z.object({
   code: z.string().trim().min(1).max(12),
@@ -12,7 +12,9 @@ const createUnitSchema = z.object({
   decimalPlaces: z.number().int().min(0).max(3).optional(),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -23,6 +25,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

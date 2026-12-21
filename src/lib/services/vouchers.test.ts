@@ -275,7 +275,11 @@ describe("Phase 2 voucher engine, GST, stock/COGS, bill-wise settlement, demo se
           { allocationType: "on_account", amountPaise: 20000 },
         ],
       });
-      expect(listOpenBillsForParty(db, DEFAULT_BUSINESS_ID, cust.id).length).toBe(0);
+      const remaining = listOpenBillsForParty(db, DEFAULT_BUSINESS_ID, cust.id);
+      // R1 (N8): Invoice is settled; the ₹200 on-account credit appears as its own row so total === ledger balance
+      expect(remaining.length).toBe(1);
+      expect(remaining[0]!.pendingAmountPaise).toBe(-20000);
+      expect(remaining[0]!.status).toBe("on_account");
       expect(inv.voucher.status).toBe("posted");
 
       // Aging buckets check

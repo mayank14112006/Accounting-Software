@@ -1,3 +1,4 @@
+import { requireApiAuth } from "@/lib/api-utils.ts";
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
@@ -7,10 +8,10 @@ import { uploadBatches } from "@/db/schema/imports.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { resolveAttachmentPath } from "@/lib/services/bank-import.ts";
 
-export async function GET(
-  _req: NextRequest,
-  context: { params: Promise<{ batchId: string }> }
-) {
+export async function GET(req: NextRequest,
+  context: { params: Promise<{ batchId: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   const { batchId } = await context.params;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { createBankRule, listBankRules } from "@/lib/services/bank-import.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const createRuleSchema = z.object({
   bankAccountId: z.string().optional().nullable(),
@@ -16,7 +16,9 @@ const createRuleSchema = z.object({
   voucherType: z.enum(["receipt", "payment", "contra", "journal"]),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -27,6 +29,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

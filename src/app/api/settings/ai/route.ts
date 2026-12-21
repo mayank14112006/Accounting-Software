@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getAiSettingsSummary, saveAiSettings } from "@/lib/jobs/worker.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const aiSettingsSchema = z.object({
   apiKey: z.string().trim().max(200).optional().nullable(),
@@ -11,7 +11,9 @@ const aiSettingsSchema = z.object({
   dailyLimit: z.number().int().min(0).max(10000).optional(),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -22,6 +24,8 @@ export async function GET() {
 }
 
 export async function PATCH(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

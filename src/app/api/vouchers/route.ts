@@ -14,7 +14,7 @@ import {
   listVouchersPaged,
   previewItemVoucherWarnings,
 } from "@/lib/services/vouchers.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const itemLineSchema = z.object({
   itemId: z.string().optional().nullable(),
@@ -86,6 +86,8 @@ const createVoucherSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -139,6 +141,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

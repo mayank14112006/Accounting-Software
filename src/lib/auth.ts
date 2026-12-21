@@ -9,10 +9,15 @@ export const AUTH_COOKIE_NAME = "acc_session";
 const OWNER_AUTH_KEY = "owner_auth";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+
 interface OwnerAuthRecord {
   passwordHash: string;
   sessionSecret: string;
   ownerName?: string;
+  failedAttempts?: number;
+  lockedUntil?: number | null;
 }
 
 export function hashPassword(password: string): string {
@@ -50,6 +55,8 @@ function readAuthRecord(db: AppDb, businessId: string): OwnerAuthRecord | null {
         passwordHash: parsed.passwordHash,
         sessionSecret: parsed.sessionSecret,
         ownerName: parsed.ownerName,
+        failedAttempts: typeof parsed.failedAttempts === "number" ? parsed.failedAttempts : 0,
+        lockedUntil: typeof parsed.lockedUntil === "number" ? parsed.lockedUntil : null,
       };
     }
     return null;
@@ -62,21 +69,7 @@ export function isOwnerPasswordSet(db: AppDb, businessId: string): boolean {
   return readAuthRecord(db, businessId) !== null;
 }
 
-export function setOwnerPassword(
-  db: AppDb,
-  businessId: string,
-  password: string,
-  ownerName = "Owner"
-): void {
-  if (password.trim().length < 6) {
-    throw new ValidationError("Choose a password of at least 6 characters.");
-  }
-  const existing = readAuthRecord(db, businessId);
-  const record: OwnerAuthRecord = {
-    passwordHash: hashPassword(password),
-    sessionSecret: existing?.sessionSecret ?? crypto.randomBytes(32).toString("hex"),
-    ownerName,
-  };
+function writeAuthRecord(db: AppDb, businessId: string, record: OwnerAuthRecord): void {
   const now = new Date().toISOString();
   const row = db
     .select({ id: settings.id })
@@ -100,6 +93,104 @@ export function setOwnerPassword(
       })
       .run();
   }
+}
+
+export function setOwnerPassword(
+  db: AppDb,
+  businessId: string,
+  password: string,
+  ownerName = "Owner"
+): void {
+  if (password.trim().length < 6) {
+    throw new ValidationError("Choose a password of at least 6 characters.");
+  }
+  const existing = readAuthRecord(db, businessId);
+  const record: OwnerAuthRecord = {
+    passwordHash: hashPassword(password),
+    sessionSecret: existing?.sessionSecret ?? crypto.randomBytes(32).toString("hex"),
+    ownerName,
+    failedAttempts: 0,
+    lockedUntil: null,
+  };
+  writeAuthRecord(db, businessId, record);
+}
+
+/**
+ * Changes the owner password after verifying the current one and rotates `sessionSecret`
+ * so EVERY existing session cookie is immediately invalidated.
+ */
+export function changeOwnerPassword(
+  db: AppDb,
+  businessId: string,
+  currentPassword: string,
+  newPassword: string
+): void {
+  const existing = readAuthRecord(db, businessId);
+  if (!existing) {
+    throw new ValidationError("Owner password has not been set up yet.");
+  }
+  if (!verifyPassword(currentPassword, existing.passwordHash)) {
+    throw new ValidationError("Current password is incorrect.");
+  }
+  if (newPassword.trim().length < 6) {
+    throw new ValidationError("Choose a new password of at least 6 characters.");
+  }
+  writeAuthRecord(db, businessId, {
+    ...existing,
+    passwordHash: hashPassword(newPassword),
+    sessionSecret: crypto.randomBytes(32).toString("hex"),
+    failedAttempts: 0,
+    lockedUntil: null,
+  });
+}
+
+export function getLoginLockStatus(
+  db: AppDb,
+  businessId: string
+): { locked: boolean; retryAfterSeconds: number; attempts: number } {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return { locked: false, retryAfterSeconds: 0, attempts: 0 };
+  if (rec.lockedUntil && Date.now() < rec.lockedUntil) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - Date.now()) / 1000)),
+      attempts: rec.failedAttempts ?? MAX_FAILED_ATTEMPTS,
+    };
+  }
+  return { locked: false, retryAfterSeconds: 0, attempts: rec.failedAttempts ?? 0 };
+}
+
+export function recordFailedLoginAttempt(
+  db: AppDb,
+  businessId: string
+): { locked: boolean; attempts: number; retryAfterSeconds: number } {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return { locked: false, attempts: 0, retryAfterSeconds: 0 };
+  const expired = rec.lockedUntil && Date.now() >= rec.lockedUntil;
+  const attempts = (expired ? 0 : (rec.failedAttempts ?? 0)) + 1;
+  const locked = attempts >= MAX_FAILED_ATTEMPTS;
+  const lockedUntil = locked ? Date.now() + LOCKOUT_DURATION_MS : null;
+  writeAuthRecord(db, businessId, {
+    ...rec,
+    failedAttempts: attempts,
+    lockedUntil,
+  });
+  return {
+    locked,
+    attempts,
+    retryAfterSeconds: locked ? Math.ceil(LOCKOUT_DURATION_MS / 1000) : 0,
+  };
+}
+
+export function resetLoginAttempts(db: AppDb, businessId: string): void {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return;
+  if ((rec.failedAttempts ?? 0) === 0 && !rec.lockedUntil) return;
+  writeAuthRecord(db, businessId, {
+    ...rec,
+    failedAttempts: 0,
+    lockedUntil: null,
+  });
 }
 
 export function checkOwnerPassword(db: AppDb, businessId: string, password: string): boolean {

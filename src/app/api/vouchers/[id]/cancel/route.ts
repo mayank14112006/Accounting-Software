@@ -3,17 +3,17 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { cancelVoucherWithSettlements } from "@/lib/services/vouchers.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const cancelSchema = z.object({
   reason: z.string().trim().min(2, "Please enter a cancellation reason").max(300),
   detachAllocations: z.boolean().optional(),
 });
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function POST(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();

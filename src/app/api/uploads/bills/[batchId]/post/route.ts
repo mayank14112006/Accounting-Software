@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { confirmAndPostExtractedBill } from "@/lib/services/bill-import.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const postSchema = z.object({
   voucherType: z.enum(["purchase", "sales"]),
@@ -30,10 +30,10 @@ const postSchema = z.object({
     .min(1),
 });
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ batchId: string }> }
-) {
+export async function POST(req: NextRequest,
+  context: { params: Promise<{ batchId: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { batchId } = await context.params;
     const db = getDb();

@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { SearchCombobox, type ComboboxOption } from "@/components/ui/search-combobox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { en } from "@/lib/i18n/en";
 import { DEFAULT_ACTIVE_GST_RATE_BPS, INDIAN_STATES, LEGACY_GST_RATE_BPS } from "@/lib/constants/gst";
 import {
@@ -275,6 +276,8 @@ export function VoucherEntryClient({
   const [error, setError] = React.useState<string | null>(null);
   const [warnings, setWarnings] = React.useState<Array<{ code: string; message: string }>>([]);
   const [confirmWarningsOpen, setConfirmWarningsOpen] = React.useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false);
+  const [loadingBills, setLoadingBills] = React.useState(false);
 
   // Server-backed caches so type-to-search picks keep labels & defaults even outside initial 25 rows
   const partyCacheRef = React.useRef<Map<string, PartyOption>>(
@@ -337,14 +340,20 @@ export function VoucherEntryClient({
   }, []);
 
   const searchNonPartyAccounts = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const ctx =
+      voucherType === "sales" || voucherType === "bill_of_supply" || voucherType === "credit_note"
+        ? "sales_line"
+        : voucherType === "purchase" || voucherType === "debit_note"
+          ? "purchase_line"
+          : "all";
     const res = await fetch(
-      `/api/accounts?onlyNonParty=true&limit=20&search=${encodeURIComponent(q)}`
+      `/api/accounts?onlyNonParty=true&context=${ctx}&limit=20&search=${encodeURIComponent(q)}`
     );
     if (!res.ok) return [];
     const data = (await res.json()) as { accounts: AccountOption[] };
     for (const a of data.accounts) accountCacheRef.current.set(a.id, a);
     return data.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
-  }, []);
+  }, [voucherType]);
 
   const searchAllAccounts = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
     const res = await fetch(`/api/accounts?limit=20&search=${encodeURIComponent(q)}`);
@@ -372,15 +381,27 @@ export function VoucherEntryClient({
     }
     const needBills = (isMoneyMode && settlementMode === "party") || isNoteMode;
     if (needBills && partyId) {
+      let active = true;
+      setLoadingBills(true);
       fetch(`/api/parties/${partyId}/open-bills?asOfDate=${voucherDate}`)
         .then((r) => r.json())
         .then((data) => {
+          if (!active) return;
           setOpenBills(data.bills ?? []);
           setBillAllocAmounts({});
           setReferenceVoucherId("");
         })
-        .catch(() => setOpenBills([]));
+        .catch(() => {
+          if (active) setOpenBills([]);
+        })
+        .finally(() => {
+          if (active) setLoadingBills(false);
+        });
+      return () => {
+        active = false;
+      };
     } else {
+      setLoadingBills(false);
       setOpenBills([]);
       setBillAllocAmounts({});
       setReferenceVoucherId("");
@@ -650,7 +671,8 @@ export function VoucherEntryClient({
   }, [isEditing, narration, partyBillNo, partyId, voucherNumber, amount, lines, journalDrafts]);
 
   const handleLeave = React.useCallback(() => {
-    if (hasUnsavedChanges && !window.confirm("Discard unsaved changes to this voucher?")) {
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
       return;
     }
     router.back();
@@ -1182,7 +1204,11 @@ export function VoucherEntryClient({
                           <option value="advance">{en.vouchers.form.allocAdvance}</option>
                         </Select>
                       </div>
-                      {openBills.length === 0 ? (
+                      {loadingBills ? (
+                        <p className="text-xs text-[var(--color-muted-foreground)]">
+                          Loading bills...
+                        </p>
+                      ) : openBills.length === 0 ? (
                         <p className="text-xs text-[var(--color-muted-foreground)]">
                           {en.vouchers.form.noOpenBills}
                         </p>
@@ -1415,6 +1441,19 @@ export function VoucherEntryClient({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title="Discard unsaved changes?"
+        description="You have unsaved changes on this voucher. Leave without saving?"
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        variant="danger"
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          router.back();
+        }}
+        onCancel={() => setConfirmDiscardOpen(false)}
+      />
     </div>
   );
 }

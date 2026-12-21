@@ -4,7 +4,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { isValidIsoDate } from "@/lib/accounting/dates.ts";
 import { editPostedVoucher, getVoucherDetail } from "@/lib/services/vouchers.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const editVoucherSchema = z.object({
   voucherDate: z
@@ -66,10 +66,10 @@ const editVoucherSchema = z.object({
     .optional(),
 });
 
-export async function GET(
-  _req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function GET(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();
@@ -80,10 +80,10 @@ export async function GET(
   }
 }
 
-export async function PUT(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function PUT(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();

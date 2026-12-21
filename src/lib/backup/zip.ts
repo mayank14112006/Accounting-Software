@@ -1,4 +1,5 @@
 import zlib from "node:zlib";
+import { ValidationError } from "../accounting/errors.ts";
 
 export interface ZipEntry {
   name: string;
@@ -107,7 +108,7 @@ export function readZipBuffer(zipBuf: Buffer): ZipEntry[] {
     }
   }
   if (eocdOffset < 0) {
-    throw new Error("Invalid ZIP archive: end record not found.");
+    throw new ValidationError("Please choose a valid .zip backup file.");
   }
 
   const entryCount = zipBuf.readUInt16LE(eocdOffset + 10);
@@ -116,7 +117,7 @@ export function readZipBuffer(zipBuf: Buffer): ZipEntry[] {
 
   for (let i = 0; i < entryCount; i++) {
     if (zipBuf.readUInt32LE(cdOffset) !== 0x02014b50) {
-      throw new Error("Invalid ZIP archive: corrupted central directory.");
+      throw new ValidationError("Please choose a valid .zip backup file (archive directory is corrupted).");
     }
     const method = zipBuf.readUInt16LE(cdOffset + 10);
     const expectedCrc = zipBuf.readUInt32LE(cdOffset + 16);
@@ -135,7 +136,7 @@ export function readZipBuffer(zipBuf: Buffer): ZipEntry[] {
     }
 
     if (zipBuf.readUInt32LE(localOffset) !== 0x04034b50) {
-      throw new Error("Invalid ZIP archive: corrupted local header.");
+      throw new ValidationError("Please choose a valid .zip backup file (file header is corrupted).");
     }
     const localNameLen = zipBuf.readUInt16LE(localOffset + 26);
     const localExtraLen = zipBuf.readUInt16LE(localOffset + 28);

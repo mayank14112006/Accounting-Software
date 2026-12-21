@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { applyManualMappingAndParse } from "@/lib/services/bank-import.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const mapSchema = z.object({
   bankName: z.string().trim().min(1).max(80),
@@ -19,10 +19,10 @@ const mapSchema = z.object({
   saveMapping: z.boolean().optional(),
 });
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ batchId: string }> }
-) {
+export async function POST(req: NextRequest,
+  context: { params: Promise<{ batchId: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { batchId } = await context.params;
     const db = getDb();

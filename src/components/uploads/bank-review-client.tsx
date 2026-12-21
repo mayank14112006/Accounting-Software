@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, RotateCcw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -89,6 +90,7 @@ export function BankReviewClient({
   const [unreadableRows, setUnreadableRows] = React.useState(initialUnreadableRows);
   const [filter, setFilter] = React.useState<"all" | "pending" | "matched" | "duplicates" | "suspense">("all");
   const [busy, setBusy] = React.useState(false);
+  const [confirmUndoOpen, setConfirmUndoOpen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
   const [skippedPostRows, setSkippedPostRows] = React.useState<
@@ -214,8 +216,12 @@ export function BankReviewClient({
     }
   };
 
-  const handleUndo = async () => {
-    if (!window.confirm(en.uploads.confirmUndo)) return;
+  const handleUndo = () => {
+    setConfirmUndoOpen(true);
+  };
+
+  const executeUndo = async () => {
+    setConfirmUndoOpen(false);
     setBusy(true);
     setError(null);
     try {
@@ -767,6 +773,17 @@ export function BankReviewClient({
           </TableBody>
         </Table>
       </Card>
+
+      <ConfirmDialog
+        open={confirmUndoOpen}
+        title="Undo import"
+        description={en.uploads.confirmUndo}
+        confirmLabel="Undo import"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => void executeUndo()}
+        onCancel={() => setConfirmUndoOpen(false)}
+      />
     </div>
   );
 }

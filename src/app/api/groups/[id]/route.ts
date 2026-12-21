@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { updateAccountGroup } from "@/lib/services/masters.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const patchGroupSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
@@ -11,10 +11,10 @@ const patchGroupSchema = z.object({
   affectsGrossProfit: z.boolean().optional(),
 });
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function PATCH(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();

@@ -3,11 +3,9 @@
 Project build status across phases.
 
 ## Current Phase
-- **Fix 7: Interface clean-up** — Complete (all 7 Fix prompts complete; verified by 19/19 test files / 82/82 passing tests, typecheck, build across 75 routes, and live desktop + mobile 390×844 browser checks on `localhost:3020`). Next: **New Features 1–8** (starting with Bank reconciliation statement plan upon approval).
+- **R1: Close retest gaps (N1 to N13)** — Complete (verified by 20/20 test files / 89/89 passing tests, typecheck, build across 76 routes, live forged-cookie HTTP 401 probe, and live browser checks on `localhost:3020`). Next: **R2: Bill reading screen (N6)**.
+- **Fix 7 (`8f91f5d`):** Interface clean-up — Complete.
 - **Fix 6 (`d087dfb`):** Speed (10,000 vouchers / 500 parties / 300 items) — Complete.
-- **Fix 5 (`4afddbf`):** Everyday accounting gaps (S1, S2, S9, S10, S11, S12, S13) — Complete.
-- **Fix 4 (`f95ea4c`):** Data safety (C8, C9, S3, S4, S5, S14, S15) — Complete.
-- **Fix 3 (`0a7967a`):** Import safety (C5, S7, S8) — Complete.
 
 ## Completed
 - Connected workspace directly to `https://github.com/mayank14112006/Accounting-Software.git` on branch `main` (git identity `mayank14112006 <mayankgoel1411@gmail.com>`).
@@ -93,6 +91,20 @@ Project build status across phases.
   - Added `src/lib/accounting/fix7-ui-cleanup.test.ts` (3/3 passing tests).
   - Live browser verification on isolated migrated temp DB (`http://localhost:3020`): verified `/icon.svg` HTTP 200, no `Local-first` / `Simple/Pro` / `हिं/EN` / floating Upload / `Workspace Modules` / `SQLite` / `Phase` / `Coming Soon`, `Ctrl+K` `"Kaveri"` + `Enter` opened `Kaveri Retail Store`, Audit Log rendered IST timestamps and plain words with 0 raw IDs, Backup file input labeled cleanly, `/vouchers/new?type=sales` showed `Alt+N` and fired `"Discard unsaved changes to this voucher?"` on `Escape`, mobile `390×844` `"More"` drawer exposed all 5 remaining sections.
   - Checks: `82/82` Vitest tests passed across 19 test files (`phase7.test.ts` re-run green after removing `localFirstBadge` from `hi.ts`), `tsc --noEmit` 0 errors, `next build` clean across 75 routes (including prerendered `/icon.svg`).
+- **R1: Close gaps from retest (N1 to N13):**
+  - Updated `AGENTS.md` with Part A (`Customisation rules` and `Interface rules (additions)`).
+  - **N1 (Login bypass):** Added `requireApiAuth(req)` in `src/lib/api-utils.ts` and applied it to all 46 protected `/api/*` route files (leaving only `/api/auth/*` and `/api/health` public). Live probe with `Cookie: acc_session=anything` returned `HTTP 401` on every tested protected route (`/api/health` returned `200`).
+  - **N2 (Password safety):** Added 5-attempt / 15-minute sign-in lockout with progressive delay (`src/lib/auth.ts`, `/api/auth/login`) and Change Password (`/api/auth/change-password` + `Settings > AI & Security`), rotating `sessionSecret` to sign out all open sessions immediately.
+  - **N3 (Duplicate names):** Refused duplicate ledger names case-insensitively in `createLedgerAccount` / `updateLedgerAccount`; checked party names across the entire database in `createParty` (`HTTP 409`) requiring explicit `"Create anyway"` (`allowDuplicateName: true`) in the in-app dialog.
+  - **N4 (Line ledger picker):** Restricted `sales_line` to income ledgers and `purchase_line` to expense/purchase/fixed-asset ledgers (excluding cash/bank/party/tax/stock), ranked exact → starts-with → word-starts-with → contains so `"rent"` lists `"Rent"` first.
+  - **N5 (Ageing default date):** Receivables and payables ageing default `toDate` to today (`Asia/Kolkata`) instead of FY end.
+  - **N7 (Loading state):** Receipt/payment and note forms show `"Loading bills..."` while `/api/parties/[id]/open-bills` is in flight (never `"No open bills..."` while loading).
+  - **N8 (On-account credits):** `listOpenBillsForParty` and `getOutstandingAgingPaged` include unallocated advances and on-account credits as negative rows so totals equal the ledger balance (`₹1,14,082.00` exact match on demo data).
+  - **N9 & N10 (Grouped statements & supplier advances):** Added collapsible `GroupedTrialBalanceTable` and `GroupedBalanceSheetSide` grouping `Sundry Debtors` and `Sundry Creditors`; suppliers with debit balances appear under Assets as `Advances to Suppliers`.
+  - **N11, N12, N13 (Dialogs & plain messages):** Replaced all 5 `window.confirm` calls across 4 files with reusable `ConfirmDialog`; non-zip restore files throw `ValidationError` (HTTP 400 plain message); renamed `Grand Total (code)`, `Taxable Value (recomputed)`, and `AI GSTIN` in bill review.
+  - Added `src/lib/services/r1-retest-fixes.test.ts` (7/7 failed before fixes; 7/7 pass after). Updated `vouchers.test.ts` line 278 to assert the N8 `₹200` on-account credit row.
+  - Live browser verification on isolated temp DB (`localhost:3020`): Dashboard `Clear demo data` opened in-app `ConfirmDialog`; Trial Balance (`₹21,80,993.34` balanced) & Balance Sheet (`₹19,74,161.70` balanced) grouped & expanded `Sundry Debtors (12)`; Receivables Ageing defaulted to `2026-12-21` with exact `₹1,14,082.00`; duplicate `"Apex Enterprises"` returned `409 Conflict` and opened `"Create anyway"` dialog; `Settings > AI & Security` showed Change Password form.
+  - Checks: `89/89` Vitest tests passed across 20 test files, `tsc --noEmit` 0 errors, `next build` clean across 76 routes.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -100,7 +112,9 @@ Project build status across phases.
 ## Known Bugs
 ### Minor polish from Fix 2 verification
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
-- Outstanding aging report (`/reports/outstanding-receivable`) defaults `asOfDate` to FY end (`31/03/2027`) instead of `Asia/Kolkata` "today", placing Nov 2026 bills into `90+ days`.
 
-### Security note from Fix 4 verification
-- Edge `middleware.ts` checks `acc_session` cookie presence (Edge runtime cannot read SQLite), while `RootLayout` verifies the full HMAC signature server-side. Individual `/api/*` handlers do not yet re-verify the HMAC signature if a browser presents a stale or forged non-empty cookie.
+### Pending in Round 3
+- **R2 (N6):** Rebuild `bill-review-client.tsx` (headed line table, add/delete lines, image viewer zoom/rotate/pan, inline supplier/item creation, Next/Previous queue).
+- **R3:** Customisable bill layer (column settings, custom fields + calculated qty, bill-level charges, print template designer, voucher behaviour & F11 switches).
+- **R4:** Interface pass (sticky grand total, DD-MM-YYYY typed date, Save & New/Print toast, dashboard 12-month trend, column chooser/density/saved filters, mobile line cards).
+- **R5+:** Tally/Busy modules behind feature switches.

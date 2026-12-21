@@ -397,10 +397,24 @@ export function createParty(
   db: AppDb,
   businessId: string,
   input: PartyInput,
-  options?: { actorName?: string; isDemo?: boolean }
+  options?: { actorName?: string; isDemo?: boolean; allowDuplicateName?: boolean }
 ): PartyWithBalance {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
+    if (!options?.allowDuplicateName) {
+      const norm = input.name.trim().toLowerCase().replace(/\s+/g, " ");
+      const dup = tdb
+        .select({ id: parties.id, name: parties.name })
+        .from(parties)
+        .where(and(eq(parties.businessId, businessId), eq(parties.isActive, 1)))
+        .all()
+        .find((p) => p.name.trim().toLowerCase().replace(/\s+/g, " ") === norm);
+      if (dup) {
+        throw new ConflictError(
+          `A party named "${dup.name}" already exists. Confirm to create anyway.`
+        );
+      }
+    }
     const now = new Date().toISOString();
     const partyId = newId("pty");
     const accountId = newId("acc");

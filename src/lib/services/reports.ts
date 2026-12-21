@@ -273,8 +273,18 @@ export function getBalanceSheet(db: AppDb, businessId: string, asOfDate: string)
       assets.push(r);
       totalAssetsPaise += drMinusCr;
     } else if (r.nature === "liability" || r.nature === "equity") {
-      liabilitiesAndEquity.push(r);
-      totalLiabEquityPaise += -drMinusCr;
+      // N10: a supplier (Sundry Creditor) with a debit balance is an advance paid — show under Assets!
+      if (r.groupCode === "SUNDRY_CREDITORS" && drMinusCr > 0) {
+        assets.push({
+          ...r,
+          groupCode: "ADVANCES_TO_SUPPLIERS",
+          groupName: "Advances to Suppliers",
+        });
+        totalAssetsPaise += drMinusCr;
+      } else {
+        liabilitiesAndEquity.push(r);
+        totalLiabEquityPaise += -drMinusCr;
+      }
     } else {
       netIncomeExpensePaise += -drMinusCr;
     }
@@ -398,20 +408,91 @@ export function getOutstandingAgingPaged(
     };
   });
 
+  // N8: Include unallocated advances & on-account credits from live posted vouchers
+  const partyTypes = direction === "receivable" ? ["customer", "both"] : ["supplier"];
+  const creditDir = direction === "receivable" ? "cr" : "dr";
+  const unallocWhere = [
+    "ba.business_id = ?",
+    "ba.allocation_type IN ('advance', 'on_account')",
+    "v.status = 'posted'",
+    "ba.direction = ?",
+    `p.type IN (${partyTypes.map(() => "?").join(", ")})`,
+  ];
+  const unallocParams: unknown[] = [businessId, creditDir, ...partyTypes];
+  if (q) {
+    const like = `%${q}%`;
+    unallocWhere.push("(LOWER(p.name) LIKE ? OR LOWER(v.voucher_number) LIKE ?)");
+    unallocParams.push(like, like);
+  }
+  const unallocRows = sqlite
+    .prepare(
+      `
+      SELECT
+        ba.id,
+        ba.voucher_id AS voucherId,
+        ba.party_id AS partyId,
+        p.name AS partyName,
+        p.phone AS partyPhone,
+        v.voucher_number AS refNumber,
+        v.voucher_date AS refDate,
+        ba.allocation_type AS allocationType,
+        ba.amount_paise AS amountPaise
+      FROM bill_allocations ba
+      INNER JOIN vouchers v ON v.id = ba.voucher_id
+      INNER JOIN parties p ON p.id = ba.party_id
+      WHERE ${unallocWhere.join(" AND ")}
+      ORDER BY v.voucher_date ASC, ba.created_at ASC
+      `
+    )
+    .all(...unallocParams) as Array<{
+    id: string;
+    voucherId: string;
+    partyId: string;
+    partyName: string;
+    partyPhone: string | null;
+    refNumber: string;
+    refDate: string;
+    allocationType: "advance" | "on_account";
+    amountPaise: number;
+  }>;
+
+  let unallocTotal = 0;
+  for (const u of unallocRows) {
+    const neg = -Number(u.amountPaise);
+    unallocTotal += neg;
+    if (page === 1) {
+      rows.push({
+        id: `unalloc_${u.id}`,
+        voucherId: u.voucherId,
+        partyId: u.partyId,
+        partyName: u.partyName,
+        partyPhone: u.partyPhone,
+        refNumber: `${u.refNumber} (${u.allocationType === "advance" ? "Advance" : "On Account"})`,
+        refDate: u.refDate,
+        dueDate: u.refDate,
+        originalAmountPaise: neg,
+        settledAmountPaise: 0,
+        pendingAmountPaise: neg,
+        overdueDays: 0,
+        agingBucket: "not_due",
+      });
+    }
+  }
+
   return {
     rows,
     buckets: {
-      not_due: Number(bucketRow?.not_due ?? 0),
+      not_due: Number(bucketRow?.not_due ?? 0) + unallocTotal,
       "0_30": Number(bucketRow?.b_0_30 ?? 0),
       "31_60": Number(bucketRow?.b_31_60 ?? 0),
       "61_90": Number(bucketRow?.b_61_90 ?? 0),
       "90_plus": Number(bucketRow?.b_90_plus ?? 0),
     },
-    totalPendingPaise: Number(bucketRow?.total_pending ?? 0),
-    totalCount,
+    totalPendingPaise: Number(bucketRow?.total_pending ?? 0) + unallocTotal,
+    totalCount: totalCount + unallocRows.length,
     page,
     pageSize,
-    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+    totalPages: Math.max(1, Math.ceil((totalCount + unallocRows.length) / pageSize)),
   };
 }
 

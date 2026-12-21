@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { PaginationBar } from "@/components/ui/pagination-bar";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Table,
   TableBody,
@@ -119,6 +120,7 @@ export function PartiesClient({
   const [form, setForm] = React.useState<PartyFormState>(EMPTY_FORM);
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [dupPartyMessage, setDupPartyMessage] = React.useState<string | null>(null);
 
   const gstinCheck = React.useMemo(() => {
     if (!form.gstin.trim()) return null;
@@ -219,9 +221,9 @@ export function PartiesClient({
     await fetchPartiesPage(page, typeFilter, search, sort);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitParty = async (allowDuplicateName: boolean) => {
     setError(null);
+    setDupPartyMessage(null);
     setSaving(true);
     try {
       const payload = {
@@ -244,6 +246,7 @@ export function PartiesClient({
         openingBalanceSide: form.openingBalanceSide,
         notes: form.notes || null,
         isActive: true,
+        allowDuplicateName,
       };
 
       const url = editingId ? `/api/parties/${editingId}` : "/api/parties";
@@ -255,6 +258,10 @@ export function PartiesClient({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && !editingId && !allowDuplicateName && /already exists/i.test(data.error ?? "")) {
+          setDupPartyMessage(data.error);
+          return;
+        }
         setError(data.error ?? "Failed to save party");
         return;
       }
@@ -265,6 +272,11 @@ export function PartiesClient({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitParty(false);
   };
 
   const columns = React.useMemo<ColumnDef<PartyWithBalance>[]>(
@@ -707,6 +719,15 @@ export function PartiesClient({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(dupPartyMessage)}
+        title="Duplicate party name"
+        description={dupPartyMessage ?? ""}
+        confirmLabel="Create anyway"
+        busy={saving}
+        onConfirm={() => void submitParty(true)}
+        onCancel={() => setDupPartyMessage(null)}
+      />
     </div>
   );
 }

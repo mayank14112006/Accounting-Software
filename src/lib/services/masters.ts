@@ -129,6 +129,16 @@ export function createLedgerAccount(
 ) {
   const cleanName = input.name.trim();
   if (!cleanName) throw new ValidationError("Ledger name is required.");
+  const norm = cleanName.toLowerCase().replace(/\s+/g, " ");
+  const existingLedger = db
+    .select({ id: accounts.id, name: accounts.name })
+    .from(accounts)
+    .where(eq(accounts.businessId, businessId))
+    .all()
+    .find((a) => a.name.trim().toLowerCase().replace(/\s+/g, " ") === norm);
+  if (existingLedger) {
+    throw new ConflictError(`A ledger named "${existingLedger.name}" already exists.`);
+  }
   const grp = db
     .select()
     .from(accountGroups)
@@ -190,8 +200,19 @@ export function updateLedgerAccount(
     .get();
   if (!existing) throw new NotFoundError("Ledger not found.");
 
+  const nextName = input.name?.trim() || existing.name;
+  const norm = nextName.toLowerCase().replace(/\s+/g, " ");
+  const dup = db
+    .select({ id: accounts.id, name: accounts.name })
+    .from(accounts)
+    .where(eq(accounts.businessId, businessId))
+    .all()
+    .find((a) => a.id !== accountId && a.name.trim().toLowerCase().replace(/\s+/g, " ") === norm);
+  if (dup) {
+    throw new ConflictError(`A ledger named "${dup.name}" already exists.`);
+  }
   const nextValues = {
-    name: input.name?.trim() || existing.name,
+    name: nextName,
     groupId: input.groupId ?? existing.groupId,
     openingBalancePaise: input.openingBalancePaise ?? existing.openingBalancePaise,
     openingBalanceSide: input.openingBalanceSide ?? existing.openingBalanceSide,

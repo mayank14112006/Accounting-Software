@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Download, Lock, Unlock, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -103,6 +104,11 @@ export function SettingsClient({
 
   const [csvFile, setCsvFile] = React.useState<File | null>(null);
   const [backupFile, setBackupFile] = React.useState<File | null>(null);
+  const [confirmRestoreOpen, setConfirmRestoreOpen] = React.useState(false);
+
+  const [curPw, setCurPw] = React.useState("");
+  const [newPw, setNewPw] = React.useState("");
+  const [confirmNewPw, setConfirmNewPw] = React.useState("");
 
   const [aiStatus, setAiStatus] = React.useState<{
     configured: boolean;
@@ -309,10 +315,15 @@ export function SettingsClient({
     }
   };
 
-  const restoreBackup = async (e: React.FormEvent) => {
+  const restoreBackup = (e: React.FormEvent) => {
     e.preventDefault();
     if (!backupFile) return;
-    if (!window.confirm("Replace your current database & uploads with this backup ZIP?")) return;
+    setConfirmRestoreOpen(true);
+  };
+
+  const executeRestoreBackup = async () => {
+    if (!backupFile) return;
+    setConfirmRestoreOpen(false);
     setBusy(true);
     setErr(null);
     setMsg(null);
@@ -322,10 +333,40 @@ export function SettingsClient({
       const res = await fetch("/api/backup", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) {
-        setErr(data.error ?? "Restore failed");
+        setErr(data.error ?? "Please choose a valid .zip backup file.");
         return;
       }
       setMsg(data.message);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setMsg(null);
+    if (newPw !== confirmNewPw) {
+      setErr("New passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: curPw, newPassword: newPw }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error ?? "Could not change password.");
+        return;
+      }
+      setCurPw("");
+      setNewPw("");
+      setConfirmNewPw("");
+      router.replace("/login");
       router.refresh();
     } finally {
       setBusy(false);
@@ -633,20 +674,72 @@ export function SettingsClient({
           <Card>
             <CardHeader>
               <CardTitle className="font-semibold text-[var(--color-foreground)]">
-                Owner Sign-In Session
+                Owner Password &amp; Session
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-3 text-xs text-[var(--color-muted-foreground)]">
-              <p>Your books are protected by the owner password set during first run.</p>
-              <Button variant="outline" size="sm" onClick={() => void handleSignOut()}>
-                <Lock className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
-              </Button>
+            <CardContent className="space-y-4 text-xs text-[var(--color-muted-foreground)]">
+              <form onSubmit={handleChangePassword} className="space-y-3">
+                <div className="space-y-1">
+                  <Label htmlFor="cur-pw">Current password</Label>
+                  <Input
+                    id="cur-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={curPw}
+                    onChange={(e) => setCurPw(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="new-pw">New password (min 6 characters)</Label>
+                  <Input
+                    id="new-pw"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="confirm-new-pw">Confirm new password</Label>
+                  <Input
+                    id="confirm-new-pw"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={confirmNewPw}
+                    onChange={(e) => setConfirmNewPw(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="submit" size="sm" disabled={busy}>
+                    {busy ? "Saving..." : "Change Password"}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void handleSignOut()}>
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Sign Out</span>
+                  </Button>
+                </div>
+              </form>
+              <p>Changing your password immediately signs out all open sessions.</p>
             </CardContent>
           </Card>
         </div>
       )}
 
+      <ConfirmDialog
+        open={confirmRestoreOpen}
+        title="Restore from backup"
+        description="Replace your current books and uploaded files with this backup ZIP? A safety copy of your current books is saved first."
+        confirmLabel="Restore Backup"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => void executeRestoreBackup()}
+        onCancel={() => setConfirmRestoreOpen(false)}
+      />
     </div>
   );
 }

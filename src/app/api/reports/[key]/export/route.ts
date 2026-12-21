@@ -13,12 +13,12 @@ import {
   getProfitAndLoss,
   getSalesPurchaseRegister,
 } from "@/lib/services/reports.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
-export async function GET(
-  req: NextRequest,
-  context: { params: Promise<{ key: string }> }
-) {
+export async function GET(req: NextRequest,
+  context: { params: Promise<{ key: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { key } = await context.params;
     const fromDate = req.nextUrl.searchParams.get("fromDate") ?? "2026-04-01";

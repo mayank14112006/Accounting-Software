@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { updateBankRow } from "@/lib/services/bank-import.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const patchRowSchema = z.object({
   suggestedAccountId: z.string().optional(),
@@ -14,10 +14,10 @@ const patchRowSchema = z.object({
   reconcileBillId: z.string().optional().nullable(),
 });
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ batchId: string; rowId: string }> }
-) {
+export async function PATCH(req: NextRequest,
+  context: { params: Promise<{ batchId: string; rowId: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { batchId, rowId } = await context.params;
     const db = getDb();

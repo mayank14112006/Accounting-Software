@@ -3,12 +3,15 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { en } from "@/lib/i18n/en";
 
 export function DemoControls({ hasDemo }: { hasDemo: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = React.useState(false);
+  const [confirmForceMessage, setConfirmForceMessage] = React.useState<string | null>(null);
 
   const handleLoad = async () => {
     setBusy(true);
@@ -23,23 +26,21 @@ export function DemoControls({ hasDemo }: { hasDemo: boolean }) {
     }
   };
 
-  const handleClear = async () => {
-    if (!window.confirm(en.demo.confirmClear)) return;
+  const executeClear = async (includeUserEntries: boolean) => {
     setBusy(true);
     setMessage(null);
+    setConfirmClearOpen(false);
+    setConfirmForceMessage(null);
     try {
-      const res = await fetch("/api/demo", { method: "DELETE" });
+      const url = includeUserEntries ? "/api/demo?includeUserEntries=true" : "/api/demo";
+      const res = await fetch(url, { method: "DELETE" });
       const data = await res.json();
       if (!res.ok) {
         const msg: string = data.error ?? "Could not clear demo data.";
-        if (
-          res.status === 409 &&
-          window.confirm(`${msg}\n\nClick OK to remove those entries along with the demo data.`)
-        ) {
-          const res2 = await fetch("/api/demo?includeUserEntries=true", { method: "DELETE" });
-          const data2 = await res2.json();
-          setMessage(res2.ok ? (data2.message ?? "Cleared.") : (data2.error ?? "Could not clear data."));
-          router.refresh();
+        if (res.status === 409 && !includeUserEntries) {
+          setConfirmForceMessage(
+            `${msg}\n\nRemove those entries along with the demo data?`
+          );
           return;
         }
         setMessage(msg);
@@ -59,13 +60,35 @@ export function DemoControls({ hasDemo }: { hasDemo: boolean }) {
           {busy ? en.demo.loading : en.demo.load}
         </Button>
       ) : (
-        <Button variant="outline" size="sm" onClick={handleClear} disabled={busy}>
+        <Button variant="outline" size="sm" onClick={() => setConfirmClearOpen(true)} disabled={busy}>
           {busy ? en.demo.loading : en.demo.clear}
         </Button>
       )}
       {message && (
         <span className="text-xs text-[var(--color-muted-foreground)]">{message}</span>
       )}
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="Clear demo data"
+        description={en.demo.confirmClear}
+        confirmLabel="Clear demo data"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => void executeClear(false)}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmForceMessage)}
+        title="Remove linked entries too?"
+        description={confirmForceMessage ?? ""}
+        confirmLabel="Remove all and clear"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => void executeClear(true)}
+        onCancel={() => setConfirmForceMessage(null)}
+      />
     </div>
   );
 }

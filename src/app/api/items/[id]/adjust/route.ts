@@ -3,12 +3,12 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { stockAdjustmentInputSchema } from "@/lib/accounting/validators.ts";
 import { recordStockAdjustment } from "@/lib/services/items.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function POST(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();

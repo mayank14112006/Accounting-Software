@@ -5,9 +5,11 @@ import { getSqlite, resolveDbPath } from "@/db/index.ts";
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
 import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     // Flush SQLite WAL so app.db is a consistent single-file snapshot
     try {
@@ -47,6 +49,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const fd = await req.formData();
     const file = fd.get("file");

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { createAccountGroup, listAccountGroups } from "@/lib/services/masters.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const createGroupSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -12,7 +12,9 @@ const createGroupSchema = z.object({
   affectsGrossProfit: z.boolean().optional(),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -23,6 +25,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

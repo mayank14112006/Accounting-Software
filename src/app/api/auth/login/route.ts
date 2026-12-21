@@ -6,7 +6,10 @@ import {
   AUTH_COOKIE_NAME,
   checkOwnerPassword,
   createSessionToken,
+  getLoginLockStatus,
   isOwnerPasswordSet,
+  recordFailedLoginAttempt,
+  resetLoginAttempts,
 } from "@/lib/auth.ts";
 import { apiErrorResponse } from "@/lib/api-utils.ts";
 
@@ -24,10 +27,35 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
+
+    const lock = getLoginLockStatus(db, businessId);
+    if (lock.locked) {
+      const mins = Math.max(1, Math.ceil(lock.retryAfterSeconds / 60));
+      return NextResponse.json(
+        { error: `Too many wrong passwords. Sign-in is locked for ${mins} minute(s).` },
+        { status: 429 }
+      );
+    }
+
     const body = loginSchema.parse(await req.json());
     if (!checkOwnerPassword(db, businessId, body.password)) {
-      return NextResponse.json({ error: "Incorrect password." }, { status: 401 });
+      const failed = recordFailedLoginAttempt(db, businessId);
+      const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (failed.locked) {
+        return NextResponse.json(
+          { error: "Too many wrong passwords. Sign-in is locked for 15 minutes." },
+          { status: 429 }
+        );
+      }
+      const left = 5 - failed.attempts;
+      return NextResponse.json(
+        { error: `Incorrect password. ${left} attempt(s) left before a 15-minute lock.` },
+        { status: 401 }
+      );
     }
+
+    resetLoginAttempts(db, businessId);
     const token = createSessionToken(db, businessId, "Owner");
     const res = NextResponse.json({ ok: true });
     res.cookies.set(AUTH_COOKIE_NAME, token, {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { deleteBankRule, updateBankRule } from "@/lib/services/bank-import.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const patchRuleSchema = z.object({
   priority: z.number().int().min(1).max(9999).optional(),
@@ -11,10 +11,10 @@ const patchRuleSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function PATCH(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();
@@ -26,10 +26,10 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
-  _req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function DELETE(req: NextRequest,
+  context: { params: Promise<{ id: string }> }) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const { id } = await context.params;
     const db = getDb();

@@ -484,7 +484,7 @@ export function BillReviewClient({
                 <Input value={billNumber} onChange={(e) => setBillNumber(e.target.value)} />
               </div>
               <div className="space-y-1">
-                <Label>AI GSTIN</Label>
+                <Label>Supplier GSTIN</Label>
                 <Input readOnly value={doc.parsedBill?.partyGstin ?? "—"} className="font-mono text-xs bg-[var(--color-surface-muted)]" />
               </div>
             </div>
@@ -540,7 +540,7 @@ export function BillReviewClient({
             {/* Code-recomputed summary */}
             <div className="rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/30 p-3 text-xs space-y-1">
               <div className="flex justify-between">
-                <span>Taxable Value (recomputed)</span>
+                <span>Taxable Value</span>
                 <span className="tabular-nums">{formatINR(computedTotals.taxableTotalPaise)}</span>
               </div>
               {computedTotals.cgstTotalPaise > 0 && (
@@ -558,7 +558,7 @@ export function BillReviewClient({
                 </div>
               )}
               <div className="flex justify-between font-semibold text-sm pt-1 border-t border-[var(--color-border)]">
-                <span>Grand Total (code)</span>
+                <span>Grand Total</span>
                 <span className="tabular-nums text-[var(--color-primary)]">
                   {formatINR(computedTotals.grandTotalPaise)}
                 </span>

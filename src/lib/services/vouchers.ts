@@ -1358,7 +1358,8 @@ export function listOpenBillsForParty(
   partyId: string,
   asOfDate = getTodayIST()
 ): OpenBillRow[] {
-  return db
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const billRows: OpenBillRow[] = db
     .select()
     .from(billReferences)
     .where(
@@ -1386,6 +1387,71 @@ export function listOpenBillsForParty(
         ...aging,
       };
     });
+
+  // Include unallocated advances & on-account credits from live posted vouchers so total === ledger balance (N8)
+  const unallocRows = sqlite
+    .prepare(
+      `
+      SELECT
+        ba.id,
+        ba.voucher_id AS voucherId,
+        v.voucher_number AS refNumber,
+        v.voucher_date AS refDate,
+        ba.allocation_type AS allocationType,
+        ba.direction,
+        ba.amount_paise AS amountPaise
+      FROM bill_allocations ba
+      INNER JOIN vouchers v ON v.id = ba.voucher_id
+      WHERE ba.business_id = ?
+        AND ba.party_id = ?
+        AND ba.allocation_type IN ('advance', 'on_account')
+        AND v.status = 'posted'
+      ORDER BY v.voucher_date ASC, ba.created_at ASC
+      `
+    )
+    .all(businessId, partyId) as Array<{
+    id: string;
+    voucherId: string;
+    refNumber: string;
+    refDate: string;
+    allocationType: "advance" | "on_account";
+    direction: "dr" | "cr";
+    amountPaise: number;
+  }>;
+
+  const partyRow = db
+    .select({ type: parties.type })
+    .from(parties)
+    .where(eq(parties.id, partyId))
+    .get();
+  const isSupplierOnly = partyRow?.type === "supplier";
+
+  for (const u of unallocRows) {
+    // Credit reduces receivable; Debit reduces payable
+    const signedPending = isSupplierOnly
+      ? u.direction === "dr"
+        ? -u.amountPaise
+        : u.amountPaise
+      : u.direction === "cr"
+        ? -u.amountPaise
+        : u.amountPaise;
+    billRows.push({
+      id: `unalloc_${u.id}`,
+      voucherId: u.voucherId,
+      refNumber: `${u.refNumber} (${u.allocationType === "advance" ? "Advance" : "On Account"})`,
+      refDate: u.refDate,
+      dueDate: u.refDate,
+      direction: isSupplierOnly ? "payable" : "receivable",
+      originalAmountPaise: signedPending,
+      settledAmountPaise: 0,
+      pendingAmountPaise: signedPending,
+      status: u.allocationType,
+      overdueDays: 0,
+      agingBucket: "not_due",
+    });
+  }
+
+  return billRows;
 }
 
 export function listVouchers(
@@ -1613,7 +1679,12 @@ export function getVoucherDetail(db: AppDb, businessId: string, voucherId: strin
 export function listAccountsForPicker(
   db: AppDb,
   businessId: string,
-  options?: { search?: string; limit?: number; onlyNonParty?: boolean }
+  options?: {
+    search?: string;
+    limit?: number;
+    onlyNonParty?: boolean;
+    context?: "sales_line" | "purchase_line" | "all";
+  }
 ) {
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
   const whereParts = ["a.business_id = ?", "a.is_active = 1"];
@@ -1621,11 +1692,32 @@ export function listAccountsForPicker(
   if (options?.onlyNonParty) {
     whereParts.push("a.is_party_ledger = 0");
   }
+  if (options?.context === "sales_line") {
+    whereParts.push("a.is_party_ledger = 0");
+    whereParts.push("g.nature = 'income'");
+    whereParts.push("g.code NOT IN ('CASH_IN_HAND', 'BANK_ACCOUNTS', 'STOCK_IN_HAND', 'TAX_CREDITS', 'DUTIES_TAXES')");
+  } else if (options?.context === "purchase_line") {
+    whereParts.push("a.is_party_ledger = 0");
+    whereParts.push("(g.nature = 'expense' OR g.code = 'FIXED_ASSETS')");
+    whereParts.push("g.code NOT IN ('CASH_IN_HAND', 'BANK_ACCOUNTS', 'STOCK_IN_HAND', 'TAX_CREDITS', 'DUTIES_TAXES')");
+  }
   const q = options?.search?.trim().toLowerCase() ?? "";
+  let orderSql = "g.sort_order ASC, a.name COLLATE NOCASE ASC";
   if (q) {
     const like = `%${q}%`;
+    const starts = `${q}%`;
+    const wordStarts = `% ${q}%`;
     whereParts.push("(LOWER(a.name) LIKE ? OR LOWER(a.code) LIKE ? OR LOWER(g.name) LIKE ?)");
     params.push(like, like, like);
+    // Rank: exact (0) -> starts-with (1) -> word-starts-with (2) -> contains (3)
+    orderSql = `CASE
+      WHEN LOWER(a.name) = ? THEN 0
+      WHEN LOWER(a.name) LIKE ? THEN 1
+      WHEN LOWER(a.name) LIKE ? THEN 2
+      WHEN LOWER(a.name) LIKE ? THEN 3
+      ELSE 4
+    END ASC, LENGTH(a.name) ASC, a.name COLLATE NOCASE ASC`;
+    params.push(q, starts, wordStarts, like);
   }
   const limitSql = options?.limit ? `LIMIT ?` : "";
   if (options?.limit) params.push(Math.max(1, Math.min(500, options.limit)));
@@ -1645,7 +1737,7 @@ export function listAccountsForPicker(
       FROM accounts a
       INNER JOIN account_groups g ON g.id = a.group_id
       WHERE ${whereParts.join(" AND ")}
-      ORDER BY g.sort_order ASC, a.name COLLATE NOCASE ASC
+      ORDER BY ${orderSql}
       ${limitSql}
       `
     )

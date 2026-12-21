@@ -4,6 +4,7 @@ import { ArrowLeft, Download } from "lucide-react";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, getTrialBalance } from "@/lib/accounting/engine.ts";
 import { formatDateDDMMYYYY, formatINR, formatQty, formatRate, splitDrCr } from "@/lib/accounting/money.ts";
+import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { listItemsPaged } from "@/lib/services/items.ts";
 import {
   getBalanceSheet,
@@ -28,6 +29,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PrintReportButton } from "@/components/reports/print-report-button";
+import {
+  GroupedBalanceSheetSide,
+  GroupedTrialBalanceTable,
+} from "@/components/reports/grouped-statement-table";
 
 export const dynamic = "force-dynamic";
 
@@ -57,8 +62,9 @@ export default async function ReportViewerPage({
   const title = TITLES[key];
   if (!title) notFound();
 
+  const isAgingReport = key === "outstanding-receivable" || key === "outstanding-payable";
   const fromDate = sp.fromDate || "2026-04-01";
-  const toDate = sp.toDate || "2027-03-31";
+  const toDate = sp.toDate || (isAgingReport ? getTodayIST() : "2027-03-31");
   const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
   const search = sp.search?.trim() ?? "";
   const pageSize = 50;
@@ -137,35 +143,13 @@ export default async function ReportViewerPage({
               </span>
             </div>
             <Card className="overflow-hidden">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Group</TableHead>
-                    <TableHead>Ledger (click to drill down)</TableHead>
-                    <TableHead className="text-right">Debit (₹)</TableHead>
-                    <TableHead className="text-right">Credit (₹)</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tb.rows.map((r) => (
-                    <TableRow key={r.accountId}>
-                      <TableCell className="text-xs text-[var(--color-muted-foreground)]">{r.groupName}</TableCell>
-                      <TableCell>
-                        <Link href={`/reports/ledger/${r.accountId}?fromDate=${fromDate}&toDate=${toDate}`} className="font-medium hover:text-[var(--color-primary)]">
-                          {r.accountName}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="tabular-nums-money">{r.debitPaise > 0 ? formatINR(r.debitPaise, { showSymbol: false }) : ""}</TableCell>
-                      <TableCell className="tabular-nums-money">{r.creditPaise > 0 ? formatINR(r.creditPaise, { showSymbol: false }) : ""}</TableCell>
-                    </TableRow>
-                  ))}
-                  <TableRow className="font-semibold bg-[var(--color-surface-muted)]/50">
-                    <TableCell colSpan={2}>Total</TableCell>
-                    <TableCell className="tabular-nums-money">{formatINR(tb.totalDebitPaise, { showSymbol: false })}</TableCell>
-                    <TableCell className="tabular-nums-money">{formatINR(tb.totalCreditPaise, { showSymbol: false })}</TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
+              <GroupedTrialBalanceTable
+                rows={tb.rows}
+                totalDebitPaise={tb.totalDebitPaise}
+                totalCreditPaise={tb.totalCreditPaise}
+                fromDate={fromDate}
+                toDate={toDate}
+              />
             </Card>
           </div>
         );
@@ -302,41 +286,20 @@ export default async function ReportViewerPage({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card className="overflow-hidden">
                 <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Liabilities & Equity</CardTitle></CardHeader>
-                <Table>
-                  <TableBody>
-                    {bs.liabilitiesAndEquity.map((r) => (
-                      <TableRow key={r.accountId}>
-                        <TableCell><Link href={`/reports/ledger/${r.accountId}`} className="hover:text-[var(--color-primary)]">{r.accountName}</Link></TableCell>
-                        <TableCell className="tabular-nums-money">{formatINR(r.creditPaise - r.debitPaise)}</TableCell>
-                      </TableRow>
-                    ))}
-                    <TableRow>
-                      <TableCell className="font-medium">Current Period Profit / (Loss)</TableCell>
-                      <TableCell className="tabular-nums-money font-medium">{formatINR(bs.currentProfitPaise)}</TableCell>
-                    </TableRow>
-                    <TableRow className="bg-[var(--color-surface-muted)]/50 font-semibold">
-                      <TableCell>Total</TableCell>
-                      <TableCell className="tabular-nums-money">{formatINR(bs.totalLiabilitiesAndEquityPaise)}</TableCell>
-                    </TableRow>
-                  </TableBody>
-                </Table>
+                <GroupedBalanceSheetSide
+                  rows={bs.liabilitiesAndEquity}
+                  side="liab"
+                  extraRow={{ label: "Current Period Profit / (Loss)", amountPaise: bs.currentProfitPaise }}
+                  totalPaise={bs.totalLiabilitiesAndEquityPaise}
+                />
               </Card>
               <Card className="overflow-hidden">
                 <CardHeader><CardTitle className="font-semibold text-[var(--color-foreground)]">Assets</CardTitle></CardHeader>
-                <Table>
-                  <TableBody>
-                    {bs.assets.map((r) => (
-                      <TableRow key={r.accountId}>
-                        <TableCell><Link href={`/reports/ledger/${r.accountId}`} className="hover:text-[var(--color-primary)]">{r.accountName}</Link></TableCell>
-                        <TableCell className="tabular-nums-money">{formatINR(r.debitPaise - r.creditPaise)}</TableCell>
-                      </TableRow>
-                    ))}
-                    <TableRow className="bg-[var(--color-surface-muted)]/50 font-semibold">
-                      <TableCell>Total</TableCell>
-                      <TableCell className="tabular-nums-money">{formatINR(bs.totalAssetsPaise)}</TableCell>
-                    </TableRow>
-                  </TableBody>
-                </Table>
+                <GroupedBalanceSheetSide
+                  rows={bs.assets}
+                  side="asset"
+                  totalPaise={bs.totalAssetsPaise}
+                />
               </Card>
             </div>
           </div>

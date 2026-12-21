@@ -3,9 +3,11 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { partyInputSchema } from "@/lib/accounting/validators.ts";
 import { createParty, listPartiesPaged } from "@/lib/services/parties.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -54,12 +56,15 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = await req.json();
+    const allowDuplicateName = Boolean(body?.allowDuplicateName);
     const parsed = partyInputSchema.parse(body);
-    const party = createParty(db, businessId, parsed);
+    const party = createParty(db, businessId, parsed, { allowDuplicateName });
     return NextResponse.json({ party }, { status: 201 });
   } catch (error) {
     return apiErrorResponse(error);

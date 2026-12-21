@@ -4,7 +4,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { createLedgerAccount, listAllLedgers } from "@/lib/services/masters.ts";
-import { apiErrorResponse } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -14,6 +14,8 @@ const createSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -24,8 +26,13 @@ export async function GET(req: NextRequest) {
     const limitRaw = req.nextUrl.searchParams.get("limit");
     const limit = limitRaw ? Math.max(1, Math.min(200, Number(limitRaw) || 30)) : undefined;
     const onlyNonParty = req.nextUrl.searchParams.get("onlyNonParty") === "true";
+    const contextParam = req.nextUrl.searchParams.get("context");
+    const context =
+      contextParam === "sales_line" || contextParam === "purchase_line"
+        ? contextParam
+        : undefined;
     return NextResponse.json({
-      accounts: listAccountsForPicker(db, businessId, { search, limit, onlyNonParty }),
+      accounts: listAccountsForPicker(db, businessId, { search, limit, onlyNonParty, context }),
     });
   } catch (error) {
     return apiErrorResponse(error);
@@ -33,6 +40,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
   try {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);

@@ -37,3 +37,21 @@ server. Every picker of parties, items or ledgers is a type-to-search box.
 ## Speed budget (measured with 10,000 vouchers, 500 parties, 300 items)
 Any screen usable in under 1 second. A keystroke in any search box responds in under
 100 milliseconds. Saving a voucher takes the same time at 10,000 vouchers as at 100.
+
+## Customisation rules
+- A business decides what its bill looks like. Nothing about columns, labels, extra fields or
+  layout is hard-coded in a screen or a print template; all of it is read from saved settings.
+- Every customisation has a sensible default, so a new user sees a clean 5-column bill
+  without setting anything up.
+- Customisation never changes accounting. Custom fields and extra columns are information
+  only, unless they are explicitly a calculated quantity or a bill-level charge with a ledger.
+  The five accounting invariants must hold whatever the user configures.
+- Hidden means hidden everywhere: a switched-off feature or column disappears from entry,
+  print, reports, exports and search.
+- Old vouchers stay printable exactly as they were entered after any settings change.
+
+## Interface rules (additions)
+- One invoice line is one row. Rarely used inputs sit behind an expand control on the row.
+- All confirmations use the app's own dialog. Never `window.confirm`, `alert` or `prompt`.
+- Every action that takes more than 300 ms shows a busy state on the control that started it.
+  Never show an empty-state message while data is still loading.
