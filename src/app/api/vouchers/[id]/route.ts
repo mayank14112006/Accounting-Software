@@ -26,6 +26,7 @@ const editVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   reason: z.string().max(300).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
+  allowExpiredBatch: z.boolean().optional(),
   customValues: z.record(z.unknown()).optional().nullable(),
   charges: z
     .array(
@@ -69,6 +70,8 @@ const editVoucherSchema = z.object({
             serialNo: z.string().max(120).optional(),
             godown: z.string().max(60).optional(),
             altUnitCode: z.string().max(12).optional(),
+            mfgDate: z.string().max(10).optional(),
+            warrantyUntil: z.string().max(10).optional(),
             altQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
           })
           .optional()

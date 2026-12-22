@@ -131,6 +131,36 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 5: godowns, transfers between them and physical stock counts
+    `CREATE TABLE IF NOT EXISTS godowns (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_godown_name_stage5 ON godowns (business_id, name COLLATE NOCASE)`,
+    `CREATE TABLE IF NOT EXISTS godown_transfers (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      transfer_date TEXT NOT NULL,
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE RESTRICT,
+      batch_no TEXT NOT NULL DEFAULT '',
+      from_godown TEXT NOT NULL,
+      to_godown TEXT NOT NULL,
+      qty_milli INTEGER NOT NULL,
+      note TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_godown_transfers_item_stage5 ON godown_transfers (business_id, item_id)`,
+    `CREATE TABLE IF NOT EXISTS stock_counts (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      count_date TEXT NOT NULL,
+      note TEXT,
+      lines_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
     // Stage 4: quotations, orders, challans and goods receipts (these never touch accounts or stock)
     `CREATE TABLE IF NOT EXISTS trade_documents (
       id TEXT PRIMARY KEY NOT NULL,
@@ -296,6 +326,17 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       // Ignore if table does not exist yet
     }
   }
+}
+
+/**
+ * The underlying connection of a database handle. Works for the main handle and for the handle
+ * given inside a transaction, so plain queries can take part in that transaction.
+ */
+export function sqliteOf(db: AppDb): Database.Database {
+  const anyDb = db as unknown as { $client?: Database.Database; session?: { client?: Database.Database } };
+  const found = anyDb.$client ?? anyDb.session?.client;
+  if (!found) throw new Error("Database connection is not available.");
+  return found;
 }
 
 export function getDb(): AppDb {

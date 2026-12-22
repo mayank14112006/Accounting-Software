@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId } from "../accounting/engine.ts";
 import { assertValidIsoDate } from "../accounting/dates.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
@@ -87,9 +87,7 @@ export interface TradeDocDTO {
   children: Array<{ kind: "doc" | "voucher"; id: string; number: string; label: string; date: string; cancelled: boolean }>;
 }
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 function fyStartYear(isoDate: string): number {
   const [y, m] = isoDate.split("-").map(Number) as [number, number];

@@ -1,6 +1,5 @@
-import type Database from "better-sqlite3";
 import ExcelJS from "exceljs";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId } from "../accounting/engine.ts";
 import { ValidationError } from "../accounting/errors.ts";
 import { parseBankAmountPaise, parseBankDate } from "../bank/parser.ts";
@@ -36,9 +35,7 @@ export interface Gstr2bMatchRow {
   note: string;
 }
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 function rupeesToPaise(v: unknown): number {
   if (typeof v === "number" && Number.isFinite(v)) return Math.round(v * 100);

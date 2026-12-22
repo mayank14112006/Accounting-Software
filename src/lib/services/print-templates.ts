@@ -1,5 +1,4 @@
-import type Database from "better-sqlite3";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId, type VoucherType } from "../accounting/engine.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import {
@@ -34,9 +33,7 @@ interface Row {
   updated_at: string;
 }
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 function toDto(r: Row): PrintTemplateDTO {
   let raw: unknown = {};

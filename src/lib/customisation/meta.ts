@@ -16,6 +16,9 @@ export interface LineExtras {
   expiryDate?: string;
   serialNo?: string;
   godown?: string;
+  /** Stage 5: the batch's manufacturing date and the warranty end date of a serial-numbered sale. */
+  mfgDate?: string;
+  warrantyUntil?: string;
   /** Quantity as typed in a pack unit (2 BOX); the line quantity itself is always in the item's own unit. */
   altUnitCode?: string;
   altQtyMilli?: number;
@@ -69,6 +72,8 @@ export function cleanLineExtras(extras: LineExtras | null | undefined): LineExtr
   if (extras.expiryDate?.trim()) out.expiryDate = extras.expiryDate.trim();
   if (extras.serialNo?.trim()) out.serialNo = extras.serialNo.trim();
   if (extras.godown?.trim()) out.godown = extras.godown.trim();
+  if (extras.mfgDate?.trim()) out.mfgDate = extras.mfgDate.trim();
+  if (extras.warrantyUntil?.trim()) out.warrantyUntil = extras.warrantyUntil.trim();
   if (extras.altUnitCode?.trim() && extras.altQtyMilli && extras.altQtyMilli > 0) {
     out.altUnitCode = extras.altUnitCode.trim().slice(0, 12);
     out.altQtyMilli = Math.round(extras.altQtyMilli);
@@ -250,6 +255,10 @@ export function formatLineCell(
       return x.serialNo ?? "";
     case "godown":
       return x.godown ?? "";
+    case "mfg":
+      return x.mfgDate ? formatDateDDMMYYYY(x.mfgDate) : "";
+    case "warranty":
+      return x.warrantyUntil ? formatDateDDMMYYYY(x.warrantyUntil) : "";
     case "alt_qty":
       return x.altUnitCode && x.altQtyMilli ? `${formatQty(x.altQtyMilli)} ${x.altUnitCode}` : "";
     default:

@@ -6,6 +6,7 @@ import { getItemById, listItems } from "@/lib/services/items.ts";
 import { getVoucherDetail, listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
 import { getCustomisationBundle } from "@/lib/services/customisation.ts";
+import { listGodowns } from "@/lib/services/stock-depth.ts";
 import { VoucherEntryClient } from "@/components/vouchers/voucher-entry-client";
 
 export const dynamic = "force-dynamic";
@@ -87,6 +88,7 @@ export default async function EditVoucherPage({
       accounts={accounts}
       gstRateConfig={gstRates}
       customisation={getCustomisationBundle(db, businessId)}
+      godowns={listGodowns(db, businessId).map((g) => g.name)}
       editVoucher={{
         id: detail.voucher.id,
         voucherNumber: detail.voucher.voucherNumber,

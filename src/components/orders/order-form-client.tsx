@@ -60,10 +60,13 @@ const emptyLine = (): LineDraft => ({ key: newKey(), itemId: "", itemLabel: "", 
 export function OrderFormClient({
   docType,
   source,
+  preset = null,
   gstRateConfig,
 }: {
   docType: DocType;
   source: { id: string; docNumber: string; partyId: string; partyName: string; lines: SourceLine[] } | null;
+  /** Lines filled in from somewhere other than an earlier document (for example the reorder list). */
+  preset?: { partyId: string; partyName: string; lines: SourceLine[]; note: string } | null;
   gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
 }) {
   const router = useRouter();
@@ -74,12 +77,13 @@ export function OrderFormClient({
     new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
   );
   const [validUntil, setValidUntil] = React.useState("");
-  const [partyId, setPartyId] = React.useState(source?.partyId ?? "");
-  const [partyName, setPartyName] = React.useState(source?.partyName ?? "");
+  const start = source ?? preset;
+  const [partyId, setPartyId] = React.useState(start?.partyId ?? "");
+  const [partyName, setPartyName] = React.useState(start?.partyName ?? "");
   const [narration, setNarration] = React.useState("");
   const [lines, setLines] = React.useState<LineDraft[]>(() =>
-    source && source.lines.length > 0
-      ? source.lines.map((l) => ({
+    start && start.lines.length > 0
+      ? start.lines.map((l) => ({
           key: newKey(),
           itemId: l.itemId ?? "",
           itemLabel: l.itemName ?? "",
@@ -175,6 +179,7 @@ export function OrderFormClient({
           <span>Quotations &amp; Orders</span>
         </Link>
         <h1 className="text-xl font-semibold tracking-tight">New {meta.label}</h1>
+        {preset && !source && <p className="text-sm text-[var(--color-muted-foreground)]">{preset.note}</p>}
         {source && (
           <p className="text-sm text-[var(--color-muted-foreground)]">
             Made from {source.docNumber}. The lines show what is still pending; change the quantities if only part is being {docType === "goods_receipt" ? "received" : docType === "delivery_challan" ? "sent" : "ordered"}.

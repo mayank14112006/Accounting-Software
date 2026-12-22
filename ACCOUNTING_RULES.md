@@ -139,3 +139,10 @@ Primary groups and standard ledgers seeded automatically:
 - A document made from another may not carry forward more of an item than is still pending on it.
 - A counter bill posts a sales invoice and one receipt per way of paying, each settled against that invoice; the receipts can never exceed the bill, and a bill without a named customer must be fully paid.
 - Scheme free quantity is ordinary free quantity: it leaves stock with the billed quantity and adds nothing to the bill value.
+
+## 14. Stock Depth (Stage 5)
+
+- Batch, godown and serial number are details of where and which stock; they never change a stock value or a journal. Stock by batch and stock by godown each add up to the Stock Summary and the Stock-in-Hand ledger.
+- A godown transfer posts nothing: quantity and value of the item are unchanged.
+- A physical stock count posts a stock adjustment for each difference at the item's average cost (increase: Dr Stock-in-Hand, Cr Stock Adjustment; decrease the reverse).
+- A sale (sales invoice or bill of supply) of a batch dated after the batch's expiry is refused unless the user confirms it. Purchase returns of expired stock are allowed.

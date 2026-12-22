@@ -4,11 +4,12 @@ import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
 import { TRADE_DOC_TYPES, getTradeDoc, type TradeDocType } from "@/lib/services/trade-docs.ts";
+import { getReorderSuggestions } from "@/lib/services/stock-depth.ts";
 import { OrderFormClient } from "@/components/orders/order-form-client";
 
 export const dynamic = "force-dynamic";
 
-export default async function NewOrderPage({ searchParams }: { searchParams: Promise<{ type?: string; from?: string }> }) {
+export default async function NewOrderPage({ searchParams }: { searchParams: Promise<{ type?: string; from?: string; reorderFor?: string }> }) {
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
@@ -24,9 +25,32 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
     }
   }
 
+  // From the reorder list: one purchase order for everything last bought from this supplier.
+  let preset = null;
+  if (!source && docType === "purchase_order" && sp.reorderFor) {
+    const rows = getReorderSuggestions(db, businessId).filter((r) => r.lastSupplierId === sp.reorderFor && r.suggestedQtyMilli > 0);
+    if (rows.length > 0) {
+      preset = {
+        partyId: rows[0]!.lastSupplierId!,
+        partyName: rows[0]!.lastSupplierName ?? "",
+        note: "Filled in from the reorder list. Change the quantities and rates as you need.",
+        lines: rows.map((r) => ({
+          itemId: r.itemId,
+          itemName: r.itemName,
+          description: r.itemName,
+          qtyMilli: r.suggestedQtyMilli,
+          rateTenK: r.lastPurchaseRateTenK,
+          discountPaise: 0,
+          gstRateBps: r.gstRateBps,
+        })),
+      };
+    }
+  }
+
   return (
     <OrderFormClient
       docType={docType}
+      preset={preset}
       gstRateConfig={getGstRateSettings(db, businessId)}
       source={
         source

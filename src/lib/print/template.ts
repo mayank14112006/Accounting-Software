@@ -76,8 +76,10 @@ export const PRINT_COLUMN_OPTIONS: ReadonlyArray<{ key: string; label: string }>
   { key: "cess", label: "Cess %" },
   { key: "line_total", label: "Total" },
   { key: "batch", label: "Batch" },
+  { key: "mfg", label: "Mfg. Date" },
   { key: "expiry", label: "Expiry" },
   { key: "serial_no", label: "Serial No." },
+  { key: "warranty", label: "Warranty Till" },
   { key: "godown", label: "Godown" },
   { key: "alt_qty", label: "Packs" },
 ];

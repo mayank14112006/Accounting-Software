@@ -7,6 +7,7 @@ import { listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
 import { getCustomisationBundle } from "@/lib/services/customisation.ts";
 import { hasPricingRules } from "@/lib/services/pricing.ts";
+import { listGodowns } from "@/lib/services/stock-depth.ts";
 import { TRADE_DOC_META, getTradeDoc } from "@/lib/services/trade-docs.ts";
 import { getPartyById } from "@/lib/services/parties.ts";
 import { getItemById } from "@/lib/services/items.ts";
@@ -92,6 +93,7 @@ export default async function NewVoucherPage({
       initialType={prefill && typeFromDoc ? typeFromDoc : initialType}
       prefill={prefill}
       pricingEnabled={hasPricingRules(db, businessId) || hasPackUnits}
+      godowns={listGodowns(db, businessId).map((g) => g.name)}
       businessStateCode={stateCode}
       parties={parties}
       items={items}

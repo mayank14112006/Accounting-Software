@@ -1,5 +1,4 @@
-import type Database from "better-sqlite3";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { getAccountByCode, newId } from "../accounting/engine.ts";
 import { assertValidIsoDate } from "../accounting/dates.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
@@ -12,9 +11,7 @@ import { createItemVoucher, createReceiptOrPayment, type VoucherLineInput } from
  * each way the customer paid (cash, card, UPI). Nothing here has its own accounting.
  */
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 const SETTINGS_KEY = "counter_settings";
 export const WALK_IN_PARTY_NAME = "Counter Sale (Walk-in)";
@@ -130,10 +127,9 @@ export function postCounterSale(db: AppDb, businessId: string, input: CounterSal
   const isWalkIn = !input.partyId;
   const partyId = input.partyId || ensureWalkInParty(db, businessId).id;
 
-  // Plain queries below run on the same connection, so they are part of the transaction too.
-  const sqlite = client(db);
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
+    const sqlite = client(tdb);
     if (input.idempotencyKey) {
       const done = sqlite
         .prepare("SELECT id FROM vouchers WHERE idempotency_key = ? AND status <> 'cancelled'")

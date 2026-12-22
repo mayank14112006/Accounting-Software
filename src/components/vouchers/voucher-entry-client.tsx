@@ -118,6 +118,10 @@ interface LineDraft {
   expiryDate: string;
   serialNo: string;
   godown: string;
+  mfgDate: string;
+  warrantyUntil: string;
+  /** The batch picked because it expires first, shown under the item. */
+  batchNote: string;
   /** Quantity typed in a pack unit (for example 2 BOX); it fills the quantity in the item's own unit. */
   altUnitCode: string;
   altQty: string;
@@ -203,6 +207,8 @@ interface VoucherEntryClientProps {
   };
   /** True when price lists, schemes or pack units exist, so the form asks for them as items are picked. */
   pricingEnabled?: boolean;
+  /** Stage 5: godown names offered on bill lines. */
+  godowns?: string[];
 }
 
 interface AltUnitOption {
@@ -233,6 +239,9 @@ function makeLine(custom: Record<string, string> = {}): LineDraft {
     expiryDate: "",
     serialNo: "",
     godown: "",
+    mfgDate: "",
+    warrantyUntil: "",
+    batchNote: "",
     altUnitCode: "",
     altQty: "",
     pricingNote: "",
@@ -267,6 +276,9 @@ function lineFromSeed(l: EditVoucherSeed["lines"][number], showDetails: boolean)
     expiryDate: x.expiryDate ?? "",
     serialNo: x.serialNo ?? "",
     godown: x.godown ?? "",
+    mfgDate: x.mfgDate ?? "",
+    warrantyUntil: x.warrantyUntil ?? "",
+    batchNote: "",
     altUnitCode: x.altUnitCode ?? "",
     altQty: x.altQtyMilli ? String(x.altQtyMilli / 1000) : "",
     pricingNote: "",
@@ -373,6 +385,7 @@ export function VoucherEntryClient({
   editVoucher,
   prefill,
   pricingEnabled = false,
+  godowns = [],
 }: VoucherEntryClientProps) {
   const router = useRouter();
   const isEditing = Boolean(editVoucher);
@@ -477,6 +490,8 @@ export function VoucherEntryClient({
   );
   const [voucherNumber, setVoucherNumber] = React.useState(editVoucher?.voucherNumber ?? "");
   const [confirmDateMsg, setConfirmDateMsg] = React.useState<string | null>(null);
+  const [confirmExpiredMsg, setConfirmExpiredMsg] = React.useState<string | null>(null);
+  const allowExpiredRef = React.useRef(false);
   const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? prefill?.party.id ?? "");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(
     editVoucher?.placeOfSupplyStateCode ?? prefill?.party.stateCode ?? businessStateCode
@@ -867,6 +882,7 @@ export function VoucherEntryClient({
       })
     );
     if (it) void applyPricing(lineKey, it.id, lines.find((l) => l.key === lineKey)?.qty ?? "1");
+    if (it) void pickBatch(lineKey, it.id);
   };
 
   const addLine = React.useCallback(() => {
@@ -926,6 +942,42 @@ export function VoucherEntryClient({
     [pricingEnabled, isEditing, voucherDate, partyId, voucherType]
   );
 
+  /** Stage 5: on a sale, the batch that expires first is filled in (first expiry, first out). */
+  const pickBatch = React.useCallback(
+    async (lineKey: string, itemId: string) => {
+      const isSale = voucherType === "sales" || voucherType === "bill_of_supply";
+      if (!features.batches || isEditing || !isSale) return;
+      try {
+        const res = await fetch(`/api/stock?view=batches&itemId=${encodeURIComponent(itemId)}&date=${voucherDate}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          batches: Array<{ batchNo: string; godown: string; expiryDate: string | null; mfgDate: string | null; isExpired: boolean }>;
+        };
+        const first = data.batches[0];
+        if (!first) return;
+        setLines((prev) =>
+          prev.map((l) =>
+            l.key === lineKey && l.itemId === itemId
+              ? {
+                  ...l,
+                  batchNo: first.batchNo,
+                  expiryDate: first.expiryDate ?? "",
+                  mfgDate: first.mfgDate ?? "",
+                  godown: features.godowns && first.godown !== "Main" ? first.godown : l.godown,
+                  batchNote: `Batch ${first.batchNo}${first.expiryDate ? ` · expires ${formatDateDDMMYYYY(first.expiryDate)}` : ""}${
+                    first.isExpired ? " · already expired" : data.batches.length > 1 ? " · first to expire" : ""
+                  }`,
+                }
+              : l
+          )
+        );
+      } catch {
+        // The batch can always be typed by hand.
+      }
+    },
+    [features.batches, features.godowns, isEditing, voucherType, voucherDate]
+  );
+
   /** Changing the voucher type brings in that type's own fields, numbering and usual narration. */
   const changeType = (t: VoucherType) => {
     const next = customisation.byType[t]!;
@@ -953,7 +1005,8 @@ export function VoucherEntryClient({
     [isItemMode, isJournalMode]
   );
 
-  const submitVoucher = React.useCallback(async (forcePost = false, confirmUnusualDate = false) => {
+  const submitVoucher = React.useCallback(async (forcePost = false, confirmUnusualDate = false, allowExpiredBatch = false) => {
+    if (allowExpiredBatch) allowExpiredRef.current = true;
     setError(null);
     if (!forcePost) setWarnings([]);
     setSaving(true);
@@ -967,6 +1020,7 @@ export function VoucherEntryClient({
         narration: narration.trim() || null,
         idempotencyKey,
         ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
+        ...(allowExpiredRef.current ? { allowExpiredBatch: true } : {}),
       };
 
       if (isItemMode) {
@@ -991,6 +1045,8 @@ export function VoucherEntryClient({
             if (l.expiryDate.trim()) extras.expiryDate = l.expiryDate.trim();
             if (l.serialNo.trim()) extras.serialNo = l.serialNo.trim();
             if (l.godown.trim()) extras.godown = l.godown.trim();
+            if (l.mfgDate.trim()) extras.mfgDate = l.mfgDate.trim();
+            if (l.warrantyUntil.trim()) extras.warrantyUntil = l.warrantyUntil.trim();
             const altQtyMilli = l.altUnitCode && l.altQty.trim() ? parseQtyToMilli(l.altQty) : 0;
             if (altQtyMilli > 0) {
               extras.altUnitCode = l.altUnitCode;
@@ -1097,12 +1153,18 @@ export function VoucherEntryClient({
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
           return;
         }
+        if (res.status === 409 && data.code === "EXPIRED_BATCH_CONFIRM") {
+          setConfirmWarningsOpen(false);
+          setConfirmExpiredMsg(data.error ?? "This batch has expired. Confirm to sell it anyway.");
+          return;
+        }
         setError(data.error ?? "Failed to save voucher");
         return;
       }
 
       setConfirmWarningsOpen(false);
       setConfirmDateMsg(null);
+      setConfirmExpiredMsg(null);
       const printNow = !isEditing && isItemMode && typeConfig.behaviour.printAfterSave;
       router.push(printNow ? `/vouchers/${data.voucher.id}/print` : `/vouchers/${data.voucher.id}`);
       router.refresh();
@@ -1316,6 +1378,9 @@ export function VoucherEntryClient({
             {line.pricingNote && (
               <div className="mt-0.5 text-[11px] text-[var(--color-success)]">{line.pricingNote}</div>
             )}
+            {line.batchNote && (
+              <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)]">{line.batchNote}</div>
+            )}
           </>
         );
       }
@@ -1434,7 +1499,22 @@ export function VoucherEntryClient({
           />
         );
       case "batch":
-        return text("batchNo", "min-w-[90px]");
+        return (
+          <Input
+            className="h-8 text-xs min-w-[90px]"
+            aria-label={label}
+            value={line.batchNo}
+            onChange={(e) => {
+              allowExpiredRef.current = false;
+              // Dates filled in for the batch that was picked do not belong to a batch typed by hand.
+              patchLine(line.key, {
+                batchNo: e.target.value,
+                batchNote: "",
+                ...(line.batchNote ? { expiryDate: "", mfgDate: "" } : {}),
+              });
+            }}
+          />
+        );
       case "expiry":
         return (
           <Input
@@ -1487,7 +1567,36 @@ export function VoucherEntryClient({
         );
       }
       case "godown":
-        return text("godown", "min-w-[90px]");
+        return (
+          <>
+            <Input
+              className="h-8 text-xs min-w-[90px]"
+              aria-label={label}
+              list="voucher-godown-list"
+              placeholder="Main"
+              value={line.godown}
+              onChange={(e) => patchLine(line.key, { godown: e.target.value })}
+            />
+            <datalist id="voucher-godown-list">
+              {godowns.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+          </>
+        );
+      case "mfg":
+      case "warranty": {
+        const field = key === "mfg" ? "mfgDate" : "warrantyUntil";
+        return (
+          <Input
+            type="date"
+            className="h-8 text-xs min-w-[124px]"
+            aria-label={label}
+            value={line[field]}
+            onChange={(e) => patchLine(line.key, { [field]: e.target.value })}
+          />
+        );
+      }
       default: {
         const def = key.startsWith("cf:") ? lineDefByKey.get(key.slice(3)) : undefined;
         if (!def) return null;
@@ -2232,6 +2341,17 @@ export function VoucherEntryClient({
         busy={saving}
         onConfirm={() => void submitVoucher(true, true)}
         onCancel={() => setConfirmDateMsg(null)}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmExpiredMsg)}
+        title="Sell an expired batch?"
+        description={confirmExpiredMsg ?? ""}
+        confirmLabel="Sell it anyway"
+        cancelLabel="Change the batch"
+        variant="danger"
+        busy={saving}
+        onConfirm={() => void submitVoucher(true, false, true)}
+        onCancel={() => setConfirmExpiredMsg(null)}
       />
       <ConfirmDialog
         open={confirmDiscardOpen}

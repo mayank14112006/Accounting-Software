@@ -65,6 +65,7 @@ import {
   customisationFromStoredMeta,
   type VoucherCustomisationInput,
 } from "./voucher-extras.ts";
+import { assertNoExpiredBatchSold } from "./batch-guard.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -117,6 +118,8 @@ export interface CreateItemVoucherInput {
   seriesId?: string | null;
   /** Custom fields, charges, calculated quantity and the column layout this bill is entered with. */
   customisation?: VoucherCustomisationInput | null;
+  /** Stage 5: set when the user has confirmed selling a batch that is past its expiry date. */
+  allowExpiredBatch?: boolean;
   lines: readonly VoucherLineInput[];
 }
 
@@ -326,6 +329,12 @@ export function createItemVoucher(
 
     // Compute per-line GST using Phase 1 integer engine
     const linesIn = applyQtyFormula(input.lines, input.customisation?.qtyFormula);
+    assertNoExpiredBatchSold(
+      tdb,
+      input.businessId,
+      { voucherType: input.voucherType, voucherDate: input.voucherDate, lines: linesIn },
+      Boolean(input.allowExpiredBatch)
+    );
     const computedLines = linesIn.map((line, idx) => {
       if (line.qtyMilli <= 0) {
         throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
@@ -1978,6 +1987,8 @@ export function editPostedVoucher(
     journalLines?: readonly JournalLineInput[];
     /** Left out: the bill keeps the custom fields, charges, formula and layout it was entered with. */
     customisation?: VoucherCustomisationInput | null;
+    /** Stage 5: set when the user has confirmed selling a batch that is past its expiry date. */
+    allowExpiredBatch?: boolean;
   }
 ) {
   return db.transaction((tx) => {
@@ -2112,6 +2123,12 @@ export function editPostedVoucher(
           : customisationFromStoredMeta(existing.metadataJson);
       if ((input.lines ?? []).length === 0) throw new ValidationError("Add at least one line item.");
       const linesInput = applyQtyFormula(input.lines ?? [], customisation.qtyFormula);
+      assertNoExpiredBatchSold(
+        tdb,
+        businessId,
+        { voucherType: existing.voucherType, voucherDate: input.voucherDate ?? existing.voucherDate, lines: linesInput },
+        Boolean(input.allowExpiredBatch)
+      );
       const partyId = input.partyId ?? existing.partyId;
       if (!partyId) throw new ValidationError("Party is required.");
       const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;

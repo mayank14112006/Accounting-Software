@@ -42,6 +42,8 @@ const itemLineSchema = z.object({
       serialNo: z.string().max(120).optional(),
       godown: z.string().max(60).optional(),
       altUnitCode: z.string().max(12).optional(),
+      mfgDate: z.string().max(10).optional(),
+      warrantyUntil: z.string().max(10).optional(),
       altQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
     })
     .optional()
@@ -92,6 +94,7 @@ const createVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   previewWarnings: z.boolean().optional(),
   confirmUnusualDate: z.boolean().optional(),
+  allowExpiredBatch: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
   /** Stage 4: the quotation, order, challan or goods receipt this bill is made from. */
   sourceDocId: z.string().optional().nullable(),
@@ -227,6 +230,7 @@ export async function POST(req: NextRequest) {
       const result = createItemVoucher(db, {
         businessId,
         seriesId: body.seriesId,
+        allowExpiredBatch: body.allowExpiredBatch,
         customisation,
         voucherType: body.voucherType,
         voucherDate: body.voucherDate,

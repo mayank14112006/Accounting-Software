@@ -1,5 +1,4 @@
-import type Database from "better-sqlite3";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId } from "../accounting/engine.ts";
 import { assertValidIsoDate } from "../accounting/dates.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
@@ -11,9 +10,7 @@ import { assertQtyInRange, assertRateInRange } from "../accounting/limits.ts";
  * entered; the bill that is saved carries the figures the user accepted.
  */
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 export interface PriceListDTO {
   id: string;

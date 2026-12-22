@@ -1,5 +1,4 @@
-import type Database from "better-sqlite3";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId } from "../accounting/engine.ts";
 
 /**
@@ -8,9 +7,7 @@ import { newId } from "../accounting/engine.ts";
  * supplier's next bill. Nothing here posts to the books.
  */
 
-function client(db: AppDb): Database.Database {
-  return (db as unknown as { $client: Database.Database }).$client;
-}
+const client = sqliteOf;
 
 /** Text as printed on a bill, reduced so that spacing, case and punctuation do not matter. */
 export function learningKey(text: string | null | undefined): string {

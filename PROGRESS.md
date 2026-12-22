@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Stage 4: Sales and purchase cycle** — Complete (25/25 test files / 130/130 tests including a 500-operation invariant run with orders billed in parts and counter bills, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). Next: **Stage 5: Stock depth**.
+- **Stage 5: Stock depth** — Complete (26/26 test files / 135/135 tests including a 500-operation invariant run with batches, godowns, transfers and stock counts, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers). Next: **Stage 6: Compliance**.
+- **Stage 4: Sales and purchase cycle** — Complete (25/25 test files / 130/130 tests including a 500-operation invariant run with orders billed in parts and counter bills, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px).
 - **Stage 3: Reading bills and statements** — Complete (24/24 test files / 123/123 tests including a 500-operation invariant run with split bank lines and undo, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run).
 - **Stage 2: Print designer** — Complete (23/23 test files / 117/117 tests, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px).
 - **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
@@ -188,6 +189,18 @@ Project build status across phases.
   - Checks run: `npm test` 25/25 files, 130/130 tests; `tsc --noEmit` 0 errors; `next build` clean.
   - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): switched both features on and the menu gained "Quotations & Orders" and "Counter Billing"; made quotation QTN/0001 (10 pieces, ₹2,478), made SO/0001 from it, made DC/0001 for 6 from the order, made invoice INV/4702 from the challan (the entry form opened with the party and the 6 pieces filled in and a banner naming the challan); afterwards the challan showed Done with the invoice listed under it, the order showed 4 pending, and the pending orders report showed 4 pending worth ₹840. Counter billing: typed an item name twice (quantity became 2, total ₹512), paid ₹200 by card and the rest in cash, saved as INV/4703, and today's totals showed 1 bill, ₹312 cash and ₹200 card. Added a price list on the pricing screen. At 390 px the orders list, counter and pricing screens had no sideways page scroll.
   - **Not tested in a browser (covered by Vitest only):** the purchase side (purchase order, goods receipt, supplier's bill); cancel and close of a document; schemes and price-list rates being filled in on the bill entry form, and the bill-discount button; pack units on the item form and in bill entry; label printing and whether the printed barcode scans (no scanner was available: the barcode is checked for the right structure and check symbol only); hold and recall; Save & print; a real barcode scanner at the counter.
+- **Stage 5: Stock depth:**
+  - **Batches** (switch "Batches" on): batch, manufacturing date and expiry on bill lines; on a sale the batch that expires first is filled in with a note under the item (first expiry, first out); selling a batch past its expiry is refused until the user confirms "Sell it anyway" (on new bills and on edits). A batch's dates are the ones on the purchase that brought it in.
+  - **Godowns** (switch "Godowns" on): a godown on bill lines (the main godown when left empty), a Godowns and transfers screen to add godowns and move stock between them, with undo. A transfer changes only where stock is kept.
+  - **Stock in detail** (Reports > Stock in Detail, and a button on Items): stock by batch, near expiry (expired first), stock by godown, reorder list, slow moving and serial numbers. Stock by batch and by godown are built from the same stock movements as the Stock Summary, so each adds up to it and to the Stock-in-Hand ledger exactly.
+  - **Reorder list:** items at or below their reorder level after counting pending purchase orders and pending sales orders, with a suggested quantity (to reach twice the reorder level), the supplier and rate last bought at, and (when orders are switched on) a button to make a purchase order for a supplier.
+  - **Count stock** (Items > Count stock): enter counted quantities; differences are shown with the change in stock value and posted as stock adjustments at average cost after confirming; earlier counts are listed.
+  - **Serial numbers:** serial numbers typed on purchase and sale lines (one or several, separated by commas) are listed with whether each is in stock or sold, the bills, the customer and the warranty date (new "Warranty Till" column).
+  - Added `src/lib/services/stage5-stock-depth.test.ts` (5 tests). The gate ran 500 random operations with purchases and sales by batch and godown, expired-batch refusals and overrides, transfers, stock counts, ordinary bank imports, edits and cancellations, then checked all five invariants per party and that stock by batch and by godown equals the Stock-in-Hand ledger and each item's quantity and value.
+  - A fault found in the browser and fixed with a test before commit: a sale line carrying another batch's expiry date changed that batch's expiry in the reports, hiding an expired batch from the near-expiry list.
+  - Checks run: `npm test` 26/26 files, 135/135 tests; `tsc --noEmit` 0 errors; `next build` clean.
+  - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): with Batches and Godowns on, two purchases brought in batch OLD1 (expired) and NEW1 into a Warehouse godown; a new sales bill picked NEW1 with the note "first to expire"; changing the batch to OLD1 and saving opened "Sell an expired batch?" with the batch, item and date, and "Sell it anyway" saved the bill; Stock by batch listed both batches; Stock by godown totalled ₹82,13,510.00, the same as the Stock Summary; Near expiry showed OLD1 "Expired 12 days ago" with 19 in stock. Page times with 10,000 vouchers: stock by batch 91 ms, reorder 122 ms, serial numbers 202 ms, slow moving 63 ms. At 390 px the stock report, transfers and count screens had no sideways page scroll.
+  - **Not tested in a browser (covered by Vitest only):** making a transfer and taking it back, saving a stock count, the reorder list's purchase-order button, the serial number list with real data, slow moving with real data. The purchases in the browser check were sent to the app's own address from the page, not typed into the purchase form.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -197,7 +210,7 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
 ### Pending in Round 4
-- **Stage 5+:** Stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
+- **Stage 6+:** Compliance, getting paid, team/companies, insight/automation, trade packs.
 
 ### Minor notes
 - N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
@@ -214,6 +227,14 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of Stage 5
+- Batch and godown quantities are not checked when a bill is saved: a sale can name a batch or godown that does not hold enough, and that batch or godown then shows a negative quantity (the item total still follows the negative-stock setting). Only transfers check what a godown holds.
+- Stock that came in without a batch or godown (opening stock, adjustments, physical counts, bills that named none) is shown as "No batch" in the "Main" godown. A physical count adjusts the item as a whole, not a batch or godown.
+- The value of a batch or godown is the item's stock value shared out by quantity (average cost), not the price that batch was bought at.
+- Serial numbers are a record, not a control: the app does not stop a serial number being sold twice or sold without being bought.
+- The suggested reorder quantity is always "up to twice the reorder level"; there is no separate order quantity or lead time per item.
+- First-expiry-first-out fills in one batch per line; it does not split a line across batches when the first batch has too little.
 
 ### Known limits of Stage 4
 - Stock moves when the invoice or the supplier's bill is saved, not when a delivery challan or goods receipt is made. Goods sent on a challan but not yet invoiced still count as stock in hand; the challan list and pending report show them.

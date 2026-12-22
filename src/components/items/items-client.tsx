@@ -396,7 +396,13 @@ export function ItemsClient({
           <h1 className="text-xl font-semibold tracking-tight">{en.items.title}</h1>
           <p className="text-sm text-[var(--color-muted-foreground)]">{en.items.subtitle}</p>
         </div>
-        <Link href="/items/labels" className="sm:ml-auto">
+        <Link href="/items/stock-count" className="sm:ml-auto">
+          <Button variant="outline">Count stock</Button>
+        </Link>
+        <Link href="/reports/stock-depth">
+          <Button variant="outline">Stock in detail</Button>
+        </Link>
+        <Link href="/items/labels">
           <Button variant="outline">Print labels</Button>
         </Link>
         <Button onClick={openCreate}>

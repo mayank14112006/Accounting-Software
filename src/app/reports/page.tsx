@@ -45,6 +45,7 @@ const SECTIONS = [
       { key: "sales-register", title: "Sales Register", desc: "Posted sales, BOS & credit notes with GST", icon: ReceiptText },
       { key: "purchase-register", title: "Purchase Register", desc: "Posted purchases & debit notes with ITC", icon: ShoppingCart },
       { key: "stock-summary", title: "Stock Summary", desc: "Weighted-average valuation & low stock", icon: Package },
+      { key: "stock-depth", title: "Stock in Detail", desc: "By batch and godown, near expiry, reorder list, slow moving, serial numbers", icon: Package },
     ],
   },
   {
@@ -64,7 +65,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => (i.key !== "stock-summary" || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b") || features.gst)
+      (i) => ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b") || features.gst)
     ),
   })).filter((s) => s.items.length > 0);
   return (
