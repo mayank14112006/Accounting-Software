@@ -47,6 +47,8 @@ export const en = {
     items: "Items & Stock",
     reports: "Reports",
     settings: "Settings",
+    orders: "Quotations & Orders",
+    counter: "Counter Billing",
     newMenu: "+ New",
     uploadFab: "Upload",
     searchPlaceholder: "Search parties, bills, items...",

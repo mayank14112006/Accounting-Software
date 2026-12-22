@@ -16,6 +16,9 @@ export interface LineExtras {
   expiryDate?: string;
   serialNo?: string;
   godown?: string;
+  /** Quantity as typed in a pack unit (2 BOX); the line quantity itself is always in the item's own unit. */
+  altUnitCode?: string;
+  altQtyMilli?: number;
 }
 
 export interface LineCustomData {
@@ -66,6 +69,10 @@ export function cleanLineExtras(extras: LineExtras | null | undefined): LineExtr
   if (extras.expiryDate?.trim()) out.expiryDate = extras.expiryDate.trim();
   if (extras.serialNo?.trim()) out.serialNo = extras.serialNo.trim();
   if (extras.godown?.trim()) out.godown = extras.godown.trim();
+  if (extras.altUnitCode?.trim() && extras.altQtyMilli && extras.altQtyMilli > 0) {
+    out.altUnitCode = extras.altUnitCode.trim().slice(0, 12);
+    out.altQtyMilli = Math.round(extras.altQtyMilli);
+  }
   return out;
 }
 
@@ -243,6 +250,8 @@ export function formatLineCell(
       return x.serialNo ?? "";
     case "godown":
       return x.godown ?? "";
+    case "alt_qty":
+      return x.altUnitCode && x.altQtyMilli ? `${formatQty(x.altQtyMilli)} ${x.altUnitCode}` : "";
     default:
       if (columnKey.startsWith("cf:")) {
         const key = columnKey.slice(3);

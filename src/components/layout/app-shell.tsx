@@ -6,7 +6,9 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
   ChevronDown,
+  ClipboardList,
   FileSpreadsheet,
+  ScanLine,
   HelpCircle,
   Home,
   Menu,
@@ -53,6 +55,10 @@ const MOBILE_PRIMARY_ITEMS: NavItem[] = [
   SIDEBAR_ITEMS[6]!, // Items & Stock
 ];
 
+/** Screens that appear in the menu only when their feature is switched on in Settings > Customise. */
+const ORDERS_ITEM: NavItem = { href: "/orders", key: "orders", icon: ClipboardList };
+const COUNTER_ITEM: NavItem = { href: "/counter", key: "counter", icon: ScanLine };
+
 const MOBILE_MORE_ITEMS: NavItem[] = [
   SIDEBAR_ITEMS[1]!, // Upload & Review
   SIDEBAR_ITEMS[3]!, // Purchases
@@ -80,6 +86,8 @@ export interface AppShellProps {
   initialLocale?: AppLocale;
   initialTheme?: "light" | "dark";
   initialUiMode?: "simple" | "pro";
+  /** Optional screens the business has switched on. */
+  features?: { orders: boolean; counterBilling: boolean };
 }
 
 export function AppShell({
@@ -87,7 +95,15 @@ export function AppShell({
   businessName = en.app.defaultBusinessName,
   fyLabel = en.app.defaultFyLabel,
   initialTheme = "light",
+  features,
 }: AppShellProps) {
+  const extraItems: NavItem[] = [
+    ...(features?.orders ? [ORDERS_ITEM] : []),
+    ...(features?.counterBilling ? [COUNTER_ITEM] : []),
+  ];
+  // Optional screens sit just above Reports and Settings.
+  const sidebarItems: NavItem[] = [...SIDEBAR_ITEMS.slice(0, 7), ...extraItems, ...SIDEBAR_ITEMS.slice(7)];
+  const mobileMoreItems: NavItem[] = [...MOBILE_MORE_ITEMS.slice(0, 3), ...extraItems, ...MOBILE_MORE_ITEMS.slice(3)];
   const pathname = usePathname();
   const router = useRouter();
   // Display English consistently until forms and reports are fully translated into Hindi.
@@ -205,7 +221,7 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 overflow-y-auto p-2 space-y-0.5" aria-label={en.nav.dashboard}>
-          {SIDEBAR_ITEMS.map((item) => {
+          {sidebarItems.map((item) => {
             const Icon = item.icon;
             const isActive =
               item.href === "/"
@@ -363,7 +379,7 @@ export function AppShell({
           aria-expanded={mobileMenuOpen}
           className={cn(
             "flex flex-col items-center justify-center gap-1 text-[11px]",
-            mobileMenuOpen || MOBILE_MORE_ITEMS.some((i) => pathname === i.href || pathname.startsWith(`${i.href}/`))
+            mobileMenuOpen || mobileMoreItems.some((i) => pathname === i.href || pathname.startsWith(`${i.href}/`))
               ? "text-[var(--color-primary)] font-medium"
               : "text-[var(--color-subtle-foreground)]"
           )}
@@ -393,7 +409,7 @@ export function AppShell({
               </Button>
             </div>
             <div className="grid grid-cols-1 gap-1">
-              {MOBILE_MORE_ITEMS.map((item) => {
+              {mobileMoreItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
                 return (

@@ -6,6 +6,10 @@ import { listItems } from "@/lib/services/items.ts";
 import { listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
 import { getCustomisationBundle } from "@/lib/services/customisation.ts";
+import { hasPricingRules } from "@/lib/services/pricing.ts";
+import { TRADE_DOC_META, getTradeDoc } from "@/lib/services/trade-docs.ts";
+import { getPartyById } from "@/lib/services/parties.ts";
+import { getItemById } from "@/lib/services/items.ts";
 import { VoucherEntryClient } from "@/components/vouchers/voucher-entry-client";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +17,7 @@ export const dynamic = "force-dynamic";
 export default async function NewVoucherPage({
   searchParams,
 }: {
-  searchParams: Promise<{ type?: string }>;
+  searchParams: Promise<{ type?: string; fromDoc?: string }>;
 }) {
   const sp = await searchParams;
   const db = getDb();
@@ -36,9 +40,58 @@ export default async function NewVoucherPage({
       ? (sp.type as VoucherType)
       : "sales";
 
+  // Stage 4: billing a quotation, order, challan or goods receipt carries its pending lines over.
+  let prefill: React.ComponentProps<typeof VoucherEntryClient>["prefill"];
+  let typeFromDoc: VoucherType | null = null;
+  if (sp.fromDoc) {
+    try {
+      const doc = getTradeDoc(db, businessId, sp.fromDoc);
+      const party = getPartyById(db, businessId, doc.partyId);
+      typeFromDoc = TRADE_DOC_META[doc.docType].voucherType;
+      const pending = doc.status === "cancelled" ? [] : doc.lines.filter((l) => l.pendingQtyMilli > 0);
+      for (const l of pending) {
+        if (l.itemId && !items.some((i) => i.id === l.itemId)) {
+          try {
+            items.push(getItemById(db, businessId, l.itemId));
+          } catch {
+            // an item deleted since the order was made is carried as a description only
+          }
+        }
+      }
+      prefill = {
+        sourceDocId: doc.id,
+        sourceLabel: `${TRADE_DOC_META[doc.docType].label} ${doc.docNumber}`,
+        party,
+        lines: pending.map((l) => {
+          const it = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+          return {
+            itemId: l.itemId,
+            accountId: null,
+            description: l.itemName ?? l.description,
+            hsnSac: it?.hsnSac ?? null,
+            qtyMilli: l.pendingQtyMilli,
+            rateTenK: l.rateTenK,
+            discountPaise: Math.round((l.discountPaise * l.pendingQtyMilli) / l.qtyMilli),
+            taxability: "taxable",
+            gstRateBps: l.gstRateBps,
+            cessRateBps: 0,
+            isTaxInclusive: false,
+            customValuesJson: null,
+          };
+        }),
+      };
+    } catch {
+      prefill = undefined;
+    }
+  }
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const hasPackUnits = Boolean(sqlite.prepare("SELECT 1 FROM item_alt_units LIMIT 1").get());
+
   return (
     <VoucherEntryClient
-      initialType={initialType}
+      initialType={prefill && typeFromDoc ? typeFromDoc : initialType}
+      prefill={prefill}
+      pricingEnabled={hasPricingRules(db, businessId) || hasPackUnits}
       businessStateCode={stateCode}
       parties={parties}
       items={items}

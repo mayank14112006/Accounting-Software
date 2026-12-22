@@ -131,6 +131,110 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 4: quotations, orders, challans and goods receipts (these never touch accounts or stock)
+    `CREATE TABLE IF NOT EXISTS trade_documents (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      doc_type TEXT NOT NULL,
+      doc_number TEXT NOT NULL,
+      doc_date TEXT NOT NULL,
+      fy_start_year INTEGER NOT NULL,
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE RESTRICT,
+      source_doc_id TEXT REFERENCES trade_documents(id) ON DELETE SET NULL,
+      valid_until TEXT,
+      narration TEXT,
+      taxable_total_paise INTEGER NOT NULL DEFAULT 0,
+      tax_total_paise INTEGER NOT NULL DEFAULT 0,
+      grand_total_paise INTEGER NOT NULL DEFAULT 0,
+      is_cancelled INTEGER NOT NULL DEFAULT 0,
+      is_closed INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_trade_doc_number ON trade_documents (business_id, doc_type, fy_start_year, doc_number)`,
+    `CREATE INDEX IF NOT EXISTS idx_trade_doc_list ON trade_documents (business_id, doc_type, doc_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_trade_doc_source ON trade_documents (source_doc_id)`,
+    `CREATE TABLE IF NOT EXISTS trade_document_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      doc_id TEXT NOT NULL REFERENCES trade_documents(id) ON DELETE CASCADE,
+      line_no INTEGER NOT NULL,
+      item_id TEXT REFERENCES items(id) ON DELETE RESTRICT,
+      description TEXT,
+      qty_milli INTEGER NOT NULL,
+      rate_ten_k INTEGER NOT NULL DEFAULT 0,
+      discount_paise INTEGER NOT NULL DEFAULT 0,
+      gst_rate_bps INTEGER NOT NULL DEFAULT 0
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_trade_doc_lines ON trade_document_lines (doc_id, line_no)`,
+    `CREATE TABLE IF NOT EXISTS trade_doc_voucher_links (
+      voucher_id TEXT PRIMARY KEY NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+      doc_id TEXT NOT NULL REFERENCES trade_documents(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_trade_doc_voucher_doc ON trade_doc_voucher_links (doc_id)`,
+    // Stage 4: price lists, schemes and alternate units
+    `CREATE TABLE IF NOT EXISTS price_lists (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS price_list_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      price_list_id TEXT NOT NULL REFERENCES price_lists(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      min_qty_milli INTEGER NOT NULL DEFAULT 0,
+      rate_ten_k INTEGER NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_price_list_item_slab ON price_list_items (price_list_id, item_id, min_qty_milli)`,
+    `CREATE TABLE IF NOT EXISTS party_price_lists (
+      party_id TEXT PRIMARY KEY NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+      price_list_id TEXT NOT NULL REFERENCES price_lists(id) ON DELETE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS schemes (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+      buy_qty_milli INTEGER NOT NULL DEFAULT 0,
+      free_qty_milli INTEGER NOT NULL DEFAULT 0,
+      percent_bps INTEGER NOT NULL DEFAULT 0,
+      min_bill_paise INTEGER NOT NULL DEFAULT 0,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_schemes_lookup ON schemes (business_id, is_active, item_id)`,
+    `CREATE TABLE IF NOT EXISTS item_alt_units (
+      id TEXT PRIMARY KEY NOT NULL,
+      item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      unit_id TEXT NOT NULL REFERENCES units(id) ON DELETE RESTRICT,
+      base_qty_milli INTEGER NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_item_pack_unit_stage4 ON item_alt_units (item_id, unit_id)`,
+    // Stage 4: counter billing
+    `CREATE TABLE IF NOT EXISTS counter_held_bills (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      counter_name TEXT NOT NULL,
+      label TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS counter_sales (
+      voucher_id TEXT PRIMARY KEY NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      counter_name TEXT NOT NULL,
+      sale_date TEXT NOT NULL,
+      cash_paise INTEGER NOT NULL DEFAULT 0,
+      card_paise INTEGER NOT NULL DEFAULT 0,
+      upi_paise INTEGER NOT NULL DEFAULT 0,
+      credit_paise INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_counter_sales_day ON counter_sales (business_id, sale_date, counter_name)`,
     // Stage 3: what was learned from corrected bills
     `CREATE TABLE IF NOT EXISTS bill_learned_mappings (
       id TEXT PRIMARY KEY NOT NULL,

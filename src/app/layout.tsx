@@ -9,6 +9,7 @@ import { en } from "@/lib/i18n/en";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getUiPreferences } from "@/lib/services/preferences.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import {
   AUTH_COOKIE_NAME,
   isOwnerPasswordSet,
@@ -38,6 +39,7 @@ export default async function RootLayout({
   let prefs = { locale: "en" as "en" | "hi", theme: "light" as "light" | "dark", uiMode: "simple" as "simple" | "pro" };
   let isAuthenticated = false;
   let needsSetup = true;
+  let menuFeatures = { orders: false, counterBilling: false };
 
   try {
     const db = getDb();
@@ -45,6 +47,8 @@ export default async function RootLayout({
     businessName = workspace.businessName;
     fyLabel = workspace.fyLabel;
     prefs = getUiPreferences(db, workspace.businessId);
+    const switches = getFeatureSwitches(db, workspace.businessId);
+    menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling };
     needsSetup = !isOwnerPasswordSet(db, workspace.businessId);
     const cookieStore = await cookies();
     const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
@@ -63,6 +67,7 @@ export default async function RootLayout({
             initialLocale={prefs.locale}
             initialTheme={prefs.theme}
             initialUiMode={prefs.uiMode}
+            features={menuFeatures}
           >
             {children}
           </AppShell>

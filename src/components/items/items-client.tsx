@@ -38,6 +38,7 @@ import {
   parseRateToTenK,
 } from "@/lib/accounting/money";
 import type { ItemWithUnit } from "@/lib/services/items";
+import { PackUnitsEditor } from "@/components/items/pack-units-editor";
 import {
   CustomFieldInput,
   customValuesForSave,
@@ -395,6 +396,9 @@ export function ItemsClient({
           <h1 className="text-xl font-semibold tracking-tight">{en.items.title}</h1>
           <p className="text-sm text-[var(--color-muted-foreground)]">{en.items.subtitle}</p>
         </div>
+        <Link href="/items/labels" className="sm:ml-auto">
+          <Button variant="outline">Print labels</Button>
+        </Link>
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4" />
           <span>{en.items.addItem}</span>
@@ -698,6 +702,10 @@ export function ItemsClient({
                   </div>
                 )}
               </div>
+
+              {editingId && (
+                <PackUnitsEditor itemId={editingId} baseUnitId={form.baseUnitId} units={units.map((u) => ({ id: u.id, code: u.code }))} />
+              )}
 
               {customFields.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

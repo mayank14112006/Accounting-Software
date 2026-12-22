@@ -49,6 +49,8 @@ export const hi: { [K in keyof typeof en]: Record<string, unknown> } = {
     items: "सामान व स्टॉक",
     reports: "रिपोर्ट्स",
     settings: "सेटिंग्स",
+    orders: "कोटेशन व ऑर्डर",
+    counter: "काउंटर बिलिंग",
     newMenu: "+ नया",
     uploadFab: "अपलोड",
     searchPlaceholder: "पार्टी, बिल, सामान खोजें...",

@@ -79,6 +79,7 @@ export const PRINT_COLUMN_OPTIONS: ReadonlyArray<{ key: string; label: string }>
   { key: "expiry", label: "Expiry" },
   { key: "serial_no", label: "Serial No." },
   { key: "godown", label: "Godown" },
+  { key: "alt_qty", label: "Packs" },
 ];
 
 export const DEFAULT_COPY_LABELS = [

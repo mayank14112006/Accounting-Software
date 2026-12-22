@@ -68,6 +68,8 @@ const editVoucherSchema = z.object({
             expiryDate: z.string().max(10).optional(),
             serialNo: z.string().max(120).optional(),
             godown: z.string().max(60).optional(),
+            altUnitCode: z.string().max(12).optional(),
+            altQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
           })
           .optional()
           .nullable(),

@@ -118,6 +118,11 @@ interface LineDraft {
   expiryDate: string;
   serialNo: string;
   godown: string;
+  /** Quantity typed in a pack unit (for example 2 BOX); it fills the quantity in the item's own unit. */
+  altUnitCode: string;
+  altQty: string;
+  /** What a price list or scheme filled in, shown under the item. */
+  pricingNote: string;
   /** Values of the business's own line fields, keyed by field. */
   custom: Record<string, string>;
   expanded: boolean;
@@ -189,6 +194,20 @@ interface VoucherEntryClientProps {
   gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
   customisation: CustomisationBundle;
   editVoucher?: EditVoucherSeed;
+  /** Stage 4: lines carried over from a quotation, order, challan or goods receipt. */
+  prefill?: {
+    sourceDocId: string;
+    sourceLabel: string;
+    party: PartyOption;
+    lines: EditVoucherSeed["lines"];
+  };
+  /** True when price lists, schemes or pack units exist, so the form asks for them as items are picked. */
+  pricingEnabled?: boolean;
+}
+
+interface AltUnitOption {
+  unitCode: string;
+  baseQtyMilli: number;
 }
 
 const newKey = () => Math.random().toString(36).slice(2, 10);
@@ -214,6 +233,9 @@ function makeLine(custom: Record<string, string> = {}): LineDraft {
     expiryDate: "",
     serialNo: "",
     godown: "",
+    altUnitCode: "",
+    altQty: "",
+    pricingNote: "",
     custom: { ...custom },
     expanded: false,
   };
@@ -245,6 +267,9 @@ function lineFromSeed(l: EditVoucherSeed["lines"][number], showDetails: boolean)
     expiryDate: x.expiryDate ?? "",
     serialNo: x.serialNo ?? "",
     godown: x.godown ?? "",
+    altUnitCode: x.altUnitCode ?? "",
+    altQty: x.altQtyMilli ? String(x.altQtyMilli / 1000) : "",
+    pricingNote: "",
     custom: initialCustomValues([], stored.fields),
     expanded: showDetails && !l.itemId,
   };
@@ -346,6 +371,8 @@ export function VoucherEntryClient({
   gstRateConfig,
   customisation,
   editVoucher,
+  prefill,
+  pricingEnabled = false,
 }: VoucherEntryClientProps) {
   const router = useRouter();
   const isEditing = Boolean(editVoucher);
@@ -398,8 +425,9 @@ export function VoucherEntryClient({
     add("tax_type", gstOn && !isTaxExemptDoc);
     add("tax_inclusive", gstOn && !isTaxExemptDoc);
     for (const d of lineDefs) add(`cf:${d.fieldKey}`);
+    add("alt_qty", pricingEnabled && !storedMeta);
     return keys;
-  }, [entryColumns, gstOn, discountsOn, isTaxExemptDoc, lineDefs]);
+  }, [entryColumns, gstOn, discountsOn, isTaxExemptDoc, lineDefs, pricingEnabled, storedMeta]);
   const qtyFormula = storedMeta ? storedMeta.qtyFormula : typeConfig.behaviour.qtyFormula;
   const formulaVars = React.useMemo(() => {
     if (!qtyFormula) return [] as string[];
@@ -449,9 +477,9 @@ export function VoucherEntryClient({
   );
   const [voucherNumber, setVoucherNumber] = React.useState(editVoucher?.voucherNumber ?? "");
   const [confirmDateMsg, setConfirmDateMsg] = React.useState<string | null>(null);
-  const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? "");
+  const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? prefill?.party.id ?? "");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(
-    editVoucher?.placeOfSupplyStateCode ?? businessStateCode
+    editVoucher?.placeOfSupplyStateCode ?? prefill?.party.stateCode ?? businessStateCode
   );
   const [partyBillNo, setPartyBillNo] = React.useState(editVoucher?.partyBillNo ?? "");
   const [referenceVoucherId, setReferenceVoucherId] = React.useState(
@@ -473,7 +501,12 @@ export function VoucherEntryClient({
   const [lines, setLines] = React.useState<LineDraft[]>(() =>
     editVoucher && editVoucher.lines.length > 0
       ? editVoucher.lines.map((l) => lineFromSeed(l, true))
-      : [makeLine(initialCustomValues(customisation.byType[initialType]?.lineFields ?? []))]
+      : prefill && prefill.lines.length > 0
+        ? prefill.lines.map((l) => ({
+            ...lineFromSeed(l, false),
+            custom: initialCustomValues(customisation.byType[initialType]?.lineFields ?? []),
+          }))
+        : [makeLine(initialCustomValues(customisation.byType[initialType]?.lineFields ?? []))]
   );
   const patchLine = React.useCallback((key: string, patch: Partial<LineDraft>) => {
     setLines((p) => p.map((x) => (x.key === key ? { ...x, ...patch } : x)));
@@ -538,8 +571,11 @@ export function VoucherEntryClient({
 
   // Server-backed caches so type-to-search picks keep labels & defaults even outside initial 25 rows
   const partyCacheRef = React.useRef<Map<string, PartyOption>>(
-    new Map(parties.map((p) => [p.id, p]))
+    new Map([...parties, ...(prefill ? [prefill.party] : [])].map((p) => [p.id, p]))
   );
+  const altUnitsRef = React.useRef<Map<string, AltUnitOption[]>>(new Map());
+  const [, bumpAltUnits] = React.useState(0);
+  const [billScheme, setBillScheme] = React.useState<{ name: string; percentBps: number; accountId: string } | null>(null);
   const itemCacheRef = React.useRef<Map<string, ItemOption>>(
     new Map(items.map((i) => [i.id, i]))
   );
@@ -824,15 +860,71 @@ export function VoucherEntryClient({
               ? String(it.cessRateBps / 100)
               : l.cess,
           isTaxInclusive: incl,
+          altUnitCode: "",
+          altQty: "",
+          pricingNote: "",
         };
       })
     );
+    if (it) void applyPricing(lineKey, it.id, lines.find((l) => l.key === lineKey)?.qty ?? "1");
   };
 
   const addLine = React.useCallback(() => {
     if (isItemMode) setLines((p) => [...p, makeLine(lineDefaults)]);
     if (isJournalMode) setJournalDrafts((p) => [...p, makeJournalLine()]);
   }, [isItemMode, isJournalMode, lineDefaults]);
+
+  /**
+   * Stage 4: asks what the party's price list and the running schemes offer for a line, and what
+   * pack units the item has. Only sales bills take prices and schemes; pack units apply to all.
+   */
+  const applyPricing = React.useCallback(
+    async (lineKey: string, itemId: string, qtyText: string) => {
+      if (!pricingEnabled || isEditing || !itemId) return;
+      let qtyMilli = 0;
+      try {
+        qtyMilli = parseQtyToMilli(qtyText || "0");
+      } catch {
+        return;
+      }
+      const qs = new URLSearchParams({ itemId, qtyMilli: String(Math.max(0, qtyMilli)), date: voucherDate });
+      if (partyId) qs.set("partyId", partyId);
+      try {
+        const res = await fetch(`/api/pricing?${qs.toString()}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          pricing: { rateTenK: number | null; priceListName: string | null; discountBps: number; freeQtyMilli: number; schemeNames: string[] };
+          altUnits: AltUnitOption[];
+        };
+        altUnitsRef.current.set(itemId, data.altUnits ?? []);
+        bumpAltUnits((n) => n + 1);
+        const isSale = voucherType === "sales" || voucherType === "bill_of_supply";
+        if (!isSale) return;
+        const p = data.pricing;
+        const notes: string[] = [];
+        if (p.rateTenK !== null && p.priceListName) notes.push(`Price list: ${p.priceListName}`);
+        if (p.schemeNames.length > 0) notes.push(`Scheme: ${p.schemeNames.join(", ")}`);
+        if (p.freeQtyMilli > 0) notes.push(`${formatQty(p.freeQtyMilli)} free`);
+        if (p.discountBps > 0) notes.push(`${formatBps(p.discountBps)} off`);
+        setLines((prev) =>
+          prev.map((l) =>
+            l.key === lineKey && l.itemId === itemId
+              ? {
+                  ...l,
+                  ...(p.rateTenK !== null ? { rate: String(p.rateTenK / 10000) } : {}),
+                  discountPct: p.discountBps > 0 ? String(p.discountBps / 100) : l.pricingNote ? "" : l.discountPct,
+                  freeQty: p.freeQtyMilli > 0 ? String(p.freeQtyMilli / 1000) : l.pricingNote ? "" : l.freeQty,
+                  pricingNote: notes.join(" · "),
+                }
+              : l
+          )
+        );
+      } catch {
+        // Prices and schemes are a help; a bill can always be typed by hand.
+      }
+    },
+    [pricingEnabled, isEditing, voucherDate, partyId, voucherType]
+  );
 
   /** Changing the voucher type brings in that type's own fields, numbering and usual narration. */
   const changeType = (t: VoucherType) => {
@@ -871,6 +963,7 @@ export function VoucherEntryClient({
         voucherDate,
         voucherNumber: voucherNumber.trim() || undefined,
         ...(!isEditing && seriesId && !voucherNumber.trim() ? { seriesId } : {}),
+        ...(!isEditing && prefill && isItemMode ? { sourceDocId: prefill.sourceDocId } : {}),
         narration: narration.trim() || null,
         idempotencyKey,
         ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
@@ -898,6 +991,11 @@ export function VoucherEntryClient({
             if (l.expiryDate.trim()) extras.expiryDate = l.expiryDate.trim();
             if (l.serialNo.trim()) extras.serialNo = l.serialNo.trim();
             if (l.godown.trim()) extras.godown = l.godown.trim();
+            const altQtyMilli = l.altUnitCode && l.altQty.trim() ? parseQtyToMilli(l.altQty) : 0;
+            if (altQtyMilli > 0) {
+              extras.altUnitCode = l.altUnitCode;
+              extras.altQtyMilli = altQtyMilli;
+            }
             return {
               itemId: l.itemId || null,
               // A line without an item goes to the ledger chosen on it, or the usual ledger from settings.
@@ -1040,6 +1138,7 @@ export function VoucherEntryClient({
     journalDrafts,
     router,
     seriesId,
+    prefill,
     headerDefs,
     headerValues,
     appliedCharges,
@@ -1092,6 +1191,31 @@ export function VoucherEntryClient({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [submitVoucher, addLine, removeLastOrLine, confirmWarningsOpen, handleLeave]);
+
+  // Stage 4: a bill-discount scheme running today is offered once the bill is large enough.
+  const billTaxablePaise = invoiceTotals.taxableTotalPaise;
+  const isSaleBill = voucherType === "sales" || voucherType === "bill_of_supply";
+  React.useEffect(() => {
+    if (!pricingEnabled || isEditing || !isSaleBill || billTaxablePaise <= 0) {
+      setBillScheme(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      fetch(`/api/pricing?view=billDiscount&date=${voucherDate}&taxablePaise=${billTaxablePaise}`)
+        .then((r) => (r.ok ? r.json() : { billDiscount: null }))
+        .then((d) => {
+          if (active) setBillScheme(d.billDiscount ?? null);
+        })
+        .catch(() => {
+          if (active) setBillScheme(null);
+        });
+    }, 400);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pricingEnabled, isEditing, isSaleBill, billTaxablePaise, voucherDate]);
 
   const availableCharges = customisation.charges.filter(
     (c) => c.isActive && !chargeDrafts.some((d) => d.chargeDefId === c.id)
@@ -1179,15 +1303,20 @@ export function VoucherEntryClient({
       case "item": {
         const cached = line.itemId ? itemCacheRef.current.get(line.itemId) : undefined;
         return (
-          <SearchCombobox
-            value={line.itemId}
-            selectedLabel={line.itemId ? (cached ? `${cached.name} (${cached.unitCode})` : line.description) : ""}
-            placeholder="Type to search items"
-            inputClassName="h-8 text-xs"
-            initialOptions={initialItemOptions}
-            onSearch={searchItems}
-            onSelect={(val) => handleItemSelect(line.key, val)}
-          />
+          <>
+            <SearchCombobox
+              value={line.itemId}
+              selectedLabel={line.itemId ? (cached ? `${cached.name} (${cached.unitCode})` : line.description) : ""}
+              placeholder="Type to search items"
+              inputClassName="h-8 text-xs"
+              initialOptions={initialItemOptions}
+              onSearch={searchItems}
+              onSelect={(val) => handleItemSelect(line.key, val)}
+            />
+            {line.pricingNote && (
+              <div className="mt-0.5 text-[11px] text-[var(--color-success)]">{line.pricingNote}</div>
+            )}
+          </>
         );
       }
       case "description":
@@ -1204,7 +1333,14 @@ export function VoucherEntryClient({
             {formatQty(parsed.qtyMilli)}
           </div>
         ) : (
-          text("qty", "min-w-[72px]", true)
+          <Input
+            className="h-8 text-xs tabular-nums-money min-w-[72px]"
+            aria-label={label}
+            inputMode="decimal"
+            value={line.qty}
+            onChange={(e) => patchLine(line.key, { qty: e.target.value, altQty: "" })}
+            onBlur={() => void applyPricing(line.key, line.itemId, line.qty)}
+          />
         );
       case "free_qty":
         return text("freeQty", "min-w-[72px]", true);
@@ -1311,6 +1447,45 @@ export function VoucherEntryClient({
         );
       case "serial_no":
         return text("serialNo", "min-w-[110px]");
+      case "alt_qty": {
+        const packs = line.itemId ? altUnitsRef.current.get(line.itemId) ?? [] : [];
+        if (packs.length === 0) return <span className="text-[var(--color-subtle-foreground)]">—</span>;
+        const chosen = packs.find((u) => u.unitCode === line.altUnitCode) ?? packs[0]!;
+        const fill = (altText: string, unit: AltUnitOption) => {
+          let qty = line.qty;
+          try {
+            const altMilli = altText.trim() ? parseQtyToMilli(altText) : 0;
+            if (altMilli > 0) qty = String(Math.round((altMilli * unit.baseQtyMilli) / 1000) / 1000);
+          } catch {
+            // keep the typed quantity while the pack figure is incomplete
+          }
+          patchLine(line.key, { altQty: altText, altUnitCode: unit.unitCode, qty });
+        };
+        return (
+          <div className="flex items-center gap-1 min-w-[150px]">
+            <Input
+              className="h-8 text-xs tabular-nums-money w-16"
+              aria-label={`${label} quantity`}
+              inputMode="decimal"
+              value={line.altQty}
+              onChange={(e) => fill(e.target.value, chosen)}
+              onBlur={() => void applyPricing(line.key, line.itemId, line.qty)}
+            />
+            <Select
+              className="h-8 text-xs w-24"
+              aria-label={`${label} unit`}
+              value={chosen.unitCode}
+              onChange={(e) => fill(line.altQty, packs.find((u) => u.unitCode === e.target.value) ?? chosen)}
+            >
+              {packs.map((u) => (
+                <option key={u.unitCode} value={u.unitCode}>
+                  {u.unitCode} = {formatQty(u.baseQtyMilli)}
+                </option>
+              ))}
+            </Select>
+          </div>
+        );
+      }
       case "godown":
         return text("godown", "min-w-[90px]");
       default: {
@@ -1360,6 +1535,12 @@ export function VoucherEntryClient({
       {error && (
         <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
           {error}
+        </div>
+      )}
+
+      {prefill && !isEditing && (
+        <div className="rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2 text-xs text-[var(--color-muted-foreground)]">
+          Billing {prefill.sourceLabel}. The lines show what is still pending on it; change the quantities to bill only part.
         </div>
       )}
 
@@ -1706,6 +1887,32 @@ export function VoucherEntryClient({
                     <p className="text-xs text-[var(--color-danger)]">
                       The deductions are more than the bill. Reduce the discount or other deductions.
                     </p>
+                  )}
+                  {billScheme && !chargeDrafts.some((c) => c.name === billScheme.name) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-full mt-1"
+                      onClick={() =>
+                        setChargeDrafts((p) => [
+                          ...p,
+                          {
+                            key: newKey(),
+                            chargeDefId: null,
+                            name: billScheme.name,
+                            accountId: billScheme.accountId,
+                            calcType: "percentage",
+                            value: String(billScheme.percentBps / 100),
+                            effect: "deduct",
+                            timing: "after_tax",
+                            applyGst: false,
+                            gstRateBps: 0,
+                          },
+                        ])
+                      }
+                    >
+                      Apply scheme: {billScheme.name} ({formatBps(billScheme.percentBps)} off the bill)
+                    </Button>
                   )}
                   {availableCharges.length > 0 && (
                     <Select

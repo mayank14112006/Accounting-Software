@@ -132,3 +132,10 @@ Primary groups and standard ledgers seeded automatically:
 - A bank line split into parts posts vouchers that together equal the line exactly: one receipt or payment per party (each bill part settles that bill; any other party part is kept on account) and one voucher for the ledger parts. Parts must add up to the bank line before the split can be saved.
 - A PDF statement read without AI is accepted only when opening balance plus credits minus debits equals the closing balance and every line moves the balance by its own amount.
 - GSTR-2B matching, learned mappings and the bill review queue never post to the books.
+
+## 13. Sales and Purchase Cycle (Stage 4)
+
+- Quotations, sales orders, delivery challans, purchase orders and goods receipts never post journal lines or stock movements. Only the sales invoice or the purchase bill does.
+- A document made from another may not carry forward more of an item than is still pending on it.
+- A counter bill posts a sales invoice and one receipt per way of paying, each settled against that invoice; the receipts can never exceed the bill, and a bill without a named customer must be fully paid.
+- Scheme free quantity is ordinary free quantity: it leaves stock with the billed quantity and adds nothing to the bill value.

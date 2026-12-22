@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Stage 3: Reading bills and statements** — Complete (24/24 test files / 123/123 tests including a 500-operation invariant run with split bank lines and undo, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run). Next: **Stage 4: Sales and purchase cycle**.
+- **Stage 4: Sales and purchase cycle** — Complete (25/25 test files / 130/130 tests including a 500-operation invariant run with orders billed in parts and counter bills, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). Next: **Stage 5: Stock depth**.
+- **Stage 3: Reading bills and statements** — Complete (24/24 test files / 123/123 tests including a 500-operation invariant run with split bank lines and undo, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run).
 - **Stage 2: Print designer** — Complete (23/23 test files / 117/117 tests, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px).
 - **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
 - **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`).
@@ -175,6 +176,18 @@ Project build status across phases.
   - Checks run: `npm test` 24/24 files, 123/123 tests; `tsc --noEmit` 0 errors; `next build` clean.
   - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): a 3-line statement showed Balanced; the Split dialog shared a ₹2,500 receipt between a customer (₹2,400 on account) and Interest Received (₹100), showed "The parts add up to the bank amount", and posting made two receipts (₹2,400 and ₹100) with the line marked Posted; the GSTR-2B screen showed an uploaded statement with its counts and the bill "Not in your books"; the Reports page lists GSTR-2B Matching.
   - **Not tested:** reading a real bank's PDF (the test uses a PDF built in the test with typical columns; banks print statements in many layouts and some will fall back to the AI reader); a real GSTR-2B download from the portal (the JSON and Excel layouts are built in the test from the published field names); the "Bills to review" counts and the learned-lines note in the browser (reading a bill needs an AI key, so these are covered by Vitest only); the timing targets "20-line bill and 200-line statement reviewed and posted in under two minutes" were not timed with a person; the files in the browser check were sent to the app's own upload address from the page rather than through the file picker.
+- **Stage 4: Sales and purchase cycle:**
+  - **Quotations & Orders** (menu entry, shown when "Quotations and orders" is switched on under Settings > Customise > Features): quotation, sales order, delivery challan, purchase order and goods receipt, each with its own yearly numbering (QTN/, SO/, DC/, PO/, GRN/). "Make sales order", "Make delivery challan", "Make goods receipt" and "Make invoice" / "Enter supplier's bill" carry the pending lines forward without retyping; part quantities are allowed and more than is pending is refused. None of these documents posts to the accounts or moves stock; that happens when the invoice or the supplier's bill is saved. Pending quantity is worked out from the live documents and posted bills made from each document, so cancelling or editing a later step puts the quantity back.
+  - **Pending orders report** (Reports, and a button on the orders list): to deliver by customer or item, to receive by supplier or item, with ordered and pending quantity and pending value.
+  - **Price lists and schemes** (Settings > Price Lists & Schemes): party-wise price lists with rates by quantity; schemes with start and end dates for free quantity (buy 10 get 1), percentage off an item, and a discount on the whole bill. On a sales bill they fill in the rate, discount % and free quantity as the item and quantity are entered, with a note under the item saying what was applied; a bill-discount scheme is offered as a button in the totals box. The user can change anything that was filled in.
+  - **Pack units:** an item can have pack units (1 BOX = 12 PCS) set on the item form; a bill can be entered in packs and is stored in the item's own unit, with the packs kept for display ("Packs" column).
+  - **Item codes and labels:** the item code is matched when searching or scanning; Items > Print labels prints labels with the name, the code as a Code 128 barcode and the price, in three sizes.
+  - **Counter billing** (menu entry, shown when "Counter billing" is switched on): scan or type an item, quantity adds up on repeat scans, optional named customer, cash / card / UPI in any mix with a "Rest" button, change to give, hold and recall, Save or Save & print, and today's totals by counter. Each counter bill is an ordinary sales invoice plus one receipt per way of paying; a walk-in bill must be paid in full.
+  - Added `src/lib/services/stage4-sales-cycle.test.ts` (7 tests). The gate ran 500 random operations with orders billed in parts (some through a challan or goods receipt), order cancellations, counter bills paid three ways with scheme free quantity, ordinary bank imports, edits and cancellations, and checked all five invariants per party, that no order line is billed beyond what was ordered, and that the counter totals equal the live counter bills.
+  - Two faults found by the tests and fixed before commit: a new index had the same name as an existing one and was silently not created; the counter sale read through the wrong database handle inside its transaction.
+  - Checks run: `npm test` 25/25 files, 130/130 tests; `tsc --noEmit` 0 errors; `next build` clean.
+  - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): switched both features on and the menu gained "Quotations & Orders" and "Counter Billing"; made quotation QTN/0001 (10 pieces, ₹2,478), made SO/0001 from it, made DC/0001 for 6 from the order, made invoice INV/4702 from the challan (the entry form opened with the party and the 6 pieces filled in and a banner naming the challan); afterwards the challan showed Done with the invoice listed under it, the order showed 4 pending, and the pending orders report showed 4 pending worth ₹840. Counter billing: typed an item name twice (quantity became 2, total ₹512), paid ₹200 by card and the rest in cash, saved as INV/4703, and today's totals showed 1 bill, ₹312 cash and ₹200 card. Added a price list on the pricing screen. At 390 px the orders list, counter and pricing screens had no sideways page scroll.
+  - **Not tested in a browser (covered by Vitest only):** the purchase side (purchase order, goods receipt, supplier's bill); cancel and close of a document; schemes and price-list rates being filled in on the bill entry form, and the bill-discount button; pack units on the item form and in bill entry; label printing and whether the printed barcode scans (no scanner was available: the barcode is checked for the right structure and check symbol only); hold and recall; Save & print; a real barcode scanner at the counter.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -184,7 +197,7 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
 ### Pending in Round 4
-- **Stage 4+:** Sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
+- **Stage 5+:** Stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
 
 ### Minor notes
 - N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
@@ -201,6 +214,16 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of Stage 4
+- Stock moves when the invoice or the supplier's bill is saved, not when a delivery challan or goods receipt is made. Goods sent on a challan but not yet invoiced still count as stock in hand; the challan list and pending report show them.
+- Quotations, orders, challans and goods receipts cannot be edited after saving: cancel and make a new one. They use a simple print of their own screen, not the print designer.
+- A bill made from a document is checked against what is pending when it is first saved; editing that bill later is not checked again (the document's pending quantity still follows the edited bill).
+- Price lists and schemes are suggestions on the entry form for sales bills. They are not applied to bills created by upload, to counter bills (except through the normal item rate), or enforced on save.
+- Schemes apply to every customer; a scheme cannot be limited to chosen parties.
+- Pack units fill the quantity only; the rate stays per the item's own unit.
+- Counter billing uses the item's sale rate and tax setting; it has no line discount, no scheme note and no customer display. Card and UPI money go to the ledgers chosen in Counter settings (cash in hand until chosen).
+- Labels use the item code as the barcode; items without a code print without one. Codes must be plain English letters, digits and signs.
 
 ### Known limits of Stage 3
 - A purchase line posted to a direct-expense ledger such as Freight Inward lowers gross profit, so gross profit is then sales minus returns minus cost of goods sold minus that expense. This was already so before Stage 3 (bill review and purchase entry both allow it).

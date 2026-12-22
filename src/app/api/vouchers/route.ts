@@ -15,6 +15,7 @@ import {
   previewItemVoucherWarnings,
 } from "@/lib/services/vouchers.ts";
 import { resolveVoucherCustomisation } from "@/lib/services/customisation.ts";
+import { assertVoucherFitsTradeDoc, linkVoucherToTradeDoc } from "@/lib/services/trade-docs.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const itemLineSchema = z.object({
@@ -40,6 +41,8 @@ const itemLineSchema = z.object({
       expiryDate: z.string().max(10).optional(),
       serialNo: z.string().max(120).optional(),
       godown: z.string().max(60).optional(),
+      altUnitCode: z.string().max(12).optional(),
+      altQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
     })
     .optional()
     .nullable(),
@@ -90,6 +93,8 @@ const createVoucherSchema = z.object({
   previewWarnings: z.boolean().optional(),
   confirmUnusualDate: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
+  /** Stage 4: the quotation, order, challan or goods receipt this bill is made from. */
+  sourceDocId: z.string().optional().nullable(),
   customValues: z.record(z.unknown()).optional().nullable(),
   charges: z
     .array(
@@ -206,6 +211,13 @@ export async function POST(req: NextRequest) {
         });
         return NextResponse.json({ warnings });
       }
+      if (body.sourceDocId) {
+        assertVoucherFitsTradeDoc(db, businessId, body.sourceDocId, {
+          partyId: body.partyId,
+          voucherType: body.voucherType,
+          lines: body.lines ?? [],
+        });
+      }
       const customisation = resolveVoucherCustomisation(db, businessId, body.voucherType, {
         customValues: body.customValues,
         lineCustomValues: (body.lines ?? []).map((l) => l.customValues),
@@ -234,6 +246,7 @@ export async function POST(req: NextRequest) {
         confirmUnusualDate: body.confirmUnusualDate,
         lines: body.lines ?? [],
       });
+      if (body.sourceDocId) linkVoucherToTradeDoc(db, businessId, result.voucher.id, body.sourceDocId);
       return NextResponse.json(result, { status: 201 });
     }
 

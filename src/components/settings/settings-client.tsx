@@ -411,6 +411,12 @@ export function SettingsClient({
             Print Designer
           </a>
           <a
+            href="/settings/pricing"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Price Lists &amp; Schemes
+          </a>
+          <a
             href="/settings/masters"
             className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
           >

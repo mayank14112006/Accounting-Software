@@ -36,6 +36,7 @@ export const BUILTIN_ENTRY_COLUMNS: readonly BuiltinColumnMeta[] = [
   { key: "expiry", defaultLabel: "Expiry", requiresFeature: "batches" },
   { key: "serial_no", defaultLabel: "Serial No." },
   { key: "godown", defaultLabel: "Godown", requiresFeature: "godowns" },
+  { key: "alt_qty", defaultLabel: "Packs" },
 ] as const;
 
 export const DEFAULT_VISIBLE_COLUMN_KEYS = new Set([
@@ -91,6 +92,8 @@ export const FEATURE_SWITCH_META: ReadonlyArray<{
   { key: "discounts", label: "Discounts", description: "Allow discount columns on bill lines. New bills carry no line discount when this is off." },
   { key: "batches", label: "Batches", description: "Allow batch and expiry columns on bill lines." },
   { key: "godowns", label: "Godowns", description: "Allow a godown column on bill lines." },
+  { key: "orders", label: "Quotations and orders", description: "Quotations, sales orders, delivery challans, purchase orders and goods receipts, with a report of what is pending. They never change accounts or stock." },
+  { key: "counterBilling", label: "Counter billing", description: "A fast billing screen for a shop counter: scan or type items, hold and recall a bill, take cash, card and UPI, and see the day's totals by counter." },
 ];
 
 export const DEFAULT_VOUCHER_TITLES: Record<string, string> = {
