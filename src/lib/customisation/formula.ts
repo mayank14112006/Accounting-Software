@@ -139,8 +139,8 @@ export function evaluateQtyFormula(
       const op = consume()!.value;
       const right = parseFactor();
       if (op === "/") {
-        if (right === 0) return 0;
-        left = left / right;
+        // Dividing by nothing gives nothing; the rest of the formula is still read.
+        left = right === 0 ? 0 : left / right;
       } else {
         left = left * right;
       }

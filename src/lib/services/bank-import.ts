@@ -698,9 +698,12 @@ export function listBatchVoucherTypesToPost(db: AppDb, businessId: string, batch
   const kinds = new Set<string>();
   for (const r of rows) {
     const byDirection = r.c > 0 ? "receipt" : "payment";
+    // A split line posts one receipt or payment for each part, whatever was suggested for the whole line.
+    if ((parseBankRowMeta(r.m).splits ?? []).length > 0) {
+      kinds.add(byDirection);
+      continue;
+    }
     kinds.add(r.t ?? byDirection);
-    // A split line posts one receipt or payment for each part.
-    if ((parseBankRowMeta(r.m).splits ?? []).length > 0) kinds.add(byDirection);
   }
   return [...kinds];
 }

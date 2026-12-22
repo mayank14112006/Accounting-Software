@@ -134,6 +134,8 @@ export function CounterClient({
       else if (data.items.length === 1) addItem(data.items[0]!);
       else if (data.items.length === 0) setError(`No item found for "${q}".`);
       else setChoices(data.items);
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(null);
     }
@@ -223,6 +225,8 @@ export function CounterClient({
       }
       setHeld(data.held);
       clearBill();
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(null);
     }
@@ -243,6 +247,8 @@ export function CounterClient({
       setParty({ id: p.partyId ?? "", name: p.partyName ?? "" });
       setCounter(h.counterName);
       setLastSale(null);
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(null);
     }
@@ -261,6 +267,8 @@ export function CounterClient({
       setSettings(data.settings);
       setCountersText(data.settings.counters.join(", "));
       if (!data.settings.counters.includes(counter)) setCounter(data.settings.counters[0]);
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(null);
     }

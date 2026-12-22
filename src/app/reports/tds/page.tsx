@@ -1,3 +1,6 @@
+import { pageActor } from "@/lib/request-context.ts";
+import { can } from "@/lib/permissions.ts";
+import { getApprovalSettings } from "@/lib/services/approvals.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getCurrentFyDatesIST, getTodayIST } from "@/lib/accounting/dates.ts";
@@ -26,6 +29,11 @@ export default async function TdsPage({ searchParams }: { searchParams: Promise<
       initialSections={listTdsSections(db, businessId)}
       tds={getTdsReport(db, businessId, fromDate, toDate)}
       tcs={getTcsReport(db, businessId, fromDate, toDate)}
+      canRecord={(() => {
+        const actor = pageActor();
+        const needing = getApprovalSettings(db, businessId).voucherTypes;
+        return actor.role !== "viewer" && can(actor, "money") && (can(actor, "approve") || !(needing.includes("payment") || needing.includes("receipt")));
+      })()}
     />
   );
 }

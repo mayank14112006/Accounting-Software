@@ -322,9 +322,10 @@ export function listGodownTransfers(db: AppDb, businessId: string, opts: { page?
 export function deleteGodownTransfer(db: AppDb, businessId: string, id: string): void {
   const sqlite = client(db);
   const t = sqlite.prepare("SELECT * FROM godown_transfers WHERE id = ? AND business_id = ?").get(id, businessId) as
-    | { item_id: string; batch_no: string; to_godown: string; qty_milli: number }
+    | { item_id: string; batch_no: string; to_godown: string; qty_milli: number; transfer_date: string }
     | undefined;
   if (!t) throw new NotFoundError("That transfer no longer exists.");
+  assertPeriodOpen(db, businessId, t.transfer_date);
   const there = getStockBuckets(db, businessId, { itemId: t.item_id })
     .filter((b) => b.batchNo === t.batch_no && b.godown.toLowerCase() === t.to_godown.toLowerCase())
     .reduce((s, b) => s + b.qtyMilli, 0);

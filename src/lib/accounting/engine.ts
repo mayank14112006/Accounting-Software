@@ -507,17 +507,33 @@ export function allocateNextVoucherNumber(
       .orderBy(sql`LENGTH(${vouchers.voucherNumber}) DESC`, desc(vouchers.voucherNumber))
       .limit(1)
       .get();
+    // The longest number is not always the highest: one number typed by hand with an extra zero
+    // (INV/00001) must not hide the real highest (INV/0500). So the highest number of the usual
+    // length is looked up too, straight off the number index, and the larger of the two is used.
+    const usualLength = prefix.length + series.padding + suffix.length;
+    const usual = db
+      .select({ vn: vouchers.voucherNumber })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.businessId, businessId),
+          eq(vouchers.voucherType, voucherType),
+          eq(vouchers.financialYearId, financialYearId),
+          like(vouchers.voucherNumber, `${prefix}%${suffix}`),
+          sql`length(${vouchers.voucherNumber}) = ${usualLength}`,
+          sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, ${series.padding}) NOT GLOB '*[^0-9]*'`
+        )
+      )
+      .orderBy(desc(vouchers.voucherNumber))
+      .limit(1)
+      .get();
 
-    let maxNum = 0;
-    if (row?.vn && row.vn.startsWith(prefix) && row.vn.endsWith(suffix)) {
-      const inner = row.vn.slice(
-        prefix.length,
-        suffix.length > 0 ? row.vn.length - suffix.length : row.vn.length
-      );
-      if (/^\d+$/.test(inner)) {
-        maxNum = Number.parseInt(inner, 10);
-      }
-    }
+    const numberOf = (vn: string | undefined | null): number => {
+      if (!vn || !vn.startsWith(prefix) || !vn.endsWith(suffix)) return 0;
+      const inner = vn.slice(prefix.length, suffix.length > 0 ? vn.length - suffix.length : vn.length);
+      return /^\d+$/.test(inner) ? Number.parseInt(inner, 10) : 0;
+    };
+    const maxNum = Math.max(numberOf(row?.vn), numberOf(usual?.vn));
     // With yearly restart, the series' saved number is where each year starts from
     candidateNum = Math.max(maxNum + 1, series.nextNumber);
   }

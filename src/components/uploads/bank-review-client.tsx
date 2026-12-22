@@ -65,6 +65,8 @@ interface BatchInfo {
 }
 
 interface BankReviewClientProps {
+  /** False for someone who may review a statement but not post receipts and payments. */
+  canPost?: boolean;
   initialBatch: BatchInfo;
   bankAccount: { bankName: string; accountNumberMasked: string | null } | null;
   initialRows: BankRowItem[];
@@ -94,6 +96,7 @@ export function BankReviewClient({
   mappingPreview,
   openBillsByParty = {},
   creditsByParty = {},
+  canPost = true,
 }: BankReviewClientProps) {
   const router = useRouter();
   const [batch, setBatch] = React.useState(initialBatch);
@@ -173,6 +176,8 @@ export function BankReviewClient({
       setRows(data.rows);
       if (Array.isArray(data.unreadableRows)) setUnreadableRows(data.unreadableRows);
       router.refresh();
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -213,6 +218,8 @@ export function BankReviewClient({
         return;
       }
       await reloadDetail();
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -233,6 +240,8 @@ export function BankReviewClient({
         setSkippedPostRows(data.skipped);
       }
       await reloadDetail();
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -254,6 +263,8 @@ export function BankReviewClient({
         return;
       }
       await reloadDetail();
+    } catch {
+      setError("That could not be done. Check that the app is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -608,6 +619,8 @@ export function BankReviewClient({
                     return;
                   }
                   await reloadDetail();
+                } catch {
+                  setError("That could not be done. Check that the app is running and try again.");
                 } finally {
                   setBusy(false);
                 }
@@ -628,13 +641,17 @@ export function BankReviewClient({
               {en.uploads.review.approveHigh} ({counts.highPending})
             </span>
           </Button>
-          <Button
-            size="sm"
-            onClick={() => void handlePost()}
-            disabled={busy || counts.confirmed === 0}
-          >
-            {en.uploads.review.postConfirmed} ({counts.confirmed})
-          </Button>
+          {canPost ? (
+            <Button
+              size="sm"
+              onClick={() => void handlePost()}
+              disabled={busy || counts.confirmed === 0}
+            >
+              {en.uploads.review.postConfirmed} ({counts.confirmed})
+            </Button>
+          ) : (
+            <span className="text-xs text-[var(--color-muted-foreground)]">Posting needs access to receipts and payments.</span>
+          )}
         </div>
       </div>
 
@@ -995,6 +1012,8 @@ function SplitDialog({
     setSaving(true);
     try {
       await onSave(out);
+    } catch {
+      setLocalError("That could not be done. Check that the app is running and try again.");
     } finally {
       setSaving(false);
     }
@@ -1129,6 +1148,8 @@ function SplitDialog({
                 setSaving(true);
                 try {
                   await onSave(null);
+                } catch {
+                  setLocalError("That could not be done. Check that the app is running and try again.");
                 } finally {
                   setSaving(false);
                 }

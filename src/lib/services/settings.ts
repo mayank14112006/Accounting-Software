@@ -13,6 +13,18 @@ import { parseRupeesToPaise } from "../accounting/money.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
 import { syncPartyOpeningBalanceAndBill } from "./parties.ts";
 
+const VOUCHER_KIND_WORDS: Record<string, string> = {
+  sales: "Sales invoice",
+  bill_of_supply: "Bill of supply",
+  credit_note: "Credit note",
+  purchase: "Purchase bill",
+  debit_note: "Debit note",
+  receipt: "Receipt",
+  payment: "Payment",
+  journal: "Journal",
+  contra: "Contra",
+};
+
 export interface GlobalSearchResult {
   parties: Array<{ id: string; name: string; subtitle: string; href: string }>;
   items: Array<{ id: string; name: string; subtitle: string; href: string }>;
@@ -98,7 +110,7 @@ export function globalSearch(
     .map((v) => ({
       id: v.id,
       name: v.voucherNumber,
-      subtitle: `${v.voucherType.replace("_", " ")} · ${v.voucherDate}`,
+      subtitle: `${VOUCHER_KIND_WORDS[v.voucherType] ?? "Voucher"} · ${v.voucherDate.slice(8, 10)}/${v.voucherDate.slice(5, 7)}/${v.voucherDate.slice(0, 4)}`,
       href: `/vouchers/${v.id}`,
     }));
 

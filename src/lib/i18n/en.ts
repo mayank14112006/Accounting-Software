@@ -174,7 +174,7 @@ export const en = {
       subtitle: "Manage linked bank ledgers and priority-ordered matching rules learned from your corrections.",
       addBankTitle: "Add Bank Account",
       bankName: "Bank name",
-      accountNo: "Account number (masked on storage)",
+      accountNo: "Account number (only the last 4 digits are shown)",
       ifsc: "IFSC code",
       branch: "Branch",
       addRuleTitle: "Add Classification Rule",

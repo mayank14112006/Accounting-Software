@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Review pass 3** — Complete (27 faults reported by two fresh reviewers; all fixed except the few recorded under "Known limits after review pass 3"; 12 new tests; 33/33 test files / 214/214 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). Because this pass still found faults, one more independent check is due before the work is called finished.
 - **Review pass 2** — Complete (23 faults reported, 21 fixed with tests, 2 recorded as known limits; 32/32 test files / 202/202 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Review pass 1** — Complete (27 faults found and fixed, each with a test; 31/31 test files / 187/187 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Stage 10: Trade packs** — Complete (31/31 test files / 174/174 tests including a 650-operation invariant run with three packs applied part-way, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). All ten stages of the round-4 plan are built. Next: the review passes.
@@ -316,6 +317,38 @@ Project build status across phases.
   - Checked on the running production build with 10,000 vouchers: a reports-only user got the sales register (200) but was refused Profit & Loss by its plain and its disguised address and the disguised Excel download (403); a billing user was refused the print page of a purchase bill, an opening balance (plain message), and the counter settings; a "preview only" receipt returned no warnings and the number of receipts stayed at 944; a party's phone number could still be saved by the billing user. With Stock and GST switched off in the test company, the Items screen showed only Name, Sale Rate and Actions, the item's stock ledger gave "not found", and both downloads were refused; both were switched back on. Uploads, reminders and interest pages answered in 37 to 118 ms.
   - **Not tested in a browser:** the own fields on the uploaded-bill review screen (no uploaded bill was waiting in the test data; covered by a new Vitest test of the posting); the name lock on the sign-in page; a restore with a damaged company file (both covered by Vitest).
 
+- **Review pass 3** (two fresh independent reviewers: one re-checked the 21 pass-2 fixes, one read the customisation core and the screens added since Stage 1):
+  - Fixed with a test first (`review3.test.ts`, 12 tests):
+    - A bill line could be posted to any ledger (stock, cash, a tax ledger) by choosing it as the "usual ledger" or sending it with the line. Now a sales line takes only an income ledger and a purchase line only an expense or fixed asset ledger, wherever it is chosen.
+    - A charge kept its GST on a new bill while GST was switched off.
+    - The next bill number followed the longest number, not the highest: one bill typed as INV/00001 hid INV/0500. Two series whose numbers could be mistaken for each other are now refused.
+    - A calculated quantity that divided by zero stopped the bill; it now gives zero. A field whose name began with a digit could not be used in a formula.
+    - Saving the bill columns while a feature was off lost that feature's columns for good.
+    - A party or item was still found in search by the value of a field that had been switched off or deleted.
+    - GSTR-1 "documents issued" was wrong for a series with a suffix.
+    - A chosen print layout dropped the GST columns of an old GST bill once GST was switched off.
+    - A split bank line asked for permissions it did not need; a godown transfer could be deleted in a locked period.
+    - An uploaded bill stayed "posted" after its voucher was cancelled.
+    - Saved report views were listed to people who could not run them.
+    - A voucher found in search was described as "bill_of supply · 2026-12-10"; it now reads "Bill of supply · 10/12/2026".
+  - Fixed and checked on the running app:
+    - The standard print layout put the full bill amount in the UPI code even after part-payment, and on purchase bills. It now uses what is still to be received, on sales bills only.
+    - The print designer preview carried item costs to people who may not see costs.
+    - A backup silently left out a company whose data file was missing; it now refuses with a plain message.
+    - Buttons that would only be refused are no longer shown: "Create invoices now" and "Charge interest" without access to sales bills, "Record TDS" and the bank statement "Post" without access to receipts and payments, "Confirm & Post Bill" without access to that kind of bill, and Edit on a TDS entry.
+    - Bank rules: the ledger is a type-to-search box, removing a rule asks first in the app's dialog and shows a busy state, a failed save says so, and "Regex" reads "Pattern (advanced)".
+    - Upload screen: "GEMINI_API_KEY not set" and the cost in dollars are gone; the daily limit and the quick bank account save show a busy state and say when they fail.
+    - Search (Ctrl+K): shows "Searching…" instead of "No matching records" while waiting, drops a slow earlier answer, and a failed company switch says so.
+    - Approvals: changing tab clears the other tab's rows at once and a slow earlier answer is dropped.
+    - Getting Paid: schedule ticks are busy while saving; a reminder is marked once per click and says so if marking fails.
+    - Pricing: removing a rate or taking a party off a list asks first; each list opens with empty boxes.
+    - Customise: the usual-ledger box offers only ledgers a bill line may use and shows the saved ledger by name.
+    - Counter billing and bank review: an action that cannot reach the app now shows a plain message instead of nothing.
+    - New-bill form: charges show no GST while GST is off, matching what is saved.
+    - Speed: the numbering fix first slowed saving; it was redone as two index lookups. The voucher-list search does less work per row (35 to 45 ms at 10,000 vouchers, was 51 to 65 ms).
+  - Run: `npm test` 33 files / 214 tests passed (the 10,000-voucher speed test passes alone and with all files running; under full load the save measured 81 ms against its 100 ms limit); typecheck 0 errors; build clean.
+  - Seen on the production build with 10,000 vouchers: viewer sees the notes instead of "Charge interest" and "Create invoices now" and no "Record TDS" card, owner still sees all three; upload and bank-rules wording; search answer "Sales invoice · 22/12/2026"; backup downloads; a bank rule was added with the search box and removed through the confirmation dialog; bank rules and pricing have no sideways scroll at 375 px. Touched screens opened in 0.06 to 0.4 s.
+  - Not clicked in the browser this pass: the pricing confirmations (the test data has no saved rates), the bill-review and bank-review "Post" notes for a limited role, the standard print UPI code after part-payment, the failed-network messages, and the approvals tab change under a slow connection. These are covered by typecheck and code reading only, except where a test is named above.
 - **Review pass 2** (two fresh independent reviewers: one re-checked the pass-1 fixes and every address for access gaps, one read Stages 2 to 7, which had not been independently reviewed before; each fault got a test first):
   - 23 faults were reported. 21 were fixed; 2 were kept as they are and are now written down as known limits (see "Known limits after review pass 2").
   - **Access (10 reported, all fixed):**
@@ -366,6 +399,12 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits after review pass 3
+- The GSTR-2B comparison screen pages its result in the browser, because the result is worked out from the uploaded file and is not stored.
+- A bill is still found in search by the value of one of its own fields after that field is switched off, until the bill is next saved. Parties and items are corrected at once.
+- The activity log records "recurring invoice removed" or "customer link withdrawn" even when nothing matched, and a new quotation or order is logged under the party rather than the document.
+- The "Record TDS" card is hidden, not removed, for someone without access to receipts and payments, so its list of open bills is still fetched in the background.
 
 ### Known limits after review pass 2
 - Interest on an overdue bill is worked out on what is still unpaid on the day it is charged, for all the days since the due date (or since interest was last charged). A part-payment made during those days therefore lowers the interest for the whole stretch. This was pointed out in review and left as it is, because it never charges more than is owed; charge interest before recording a large part-payment if the earlier balance should count.

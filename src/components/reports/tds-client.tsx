@@ -43,7 +43,10 @@ export function TdsClient({
   initialSections,
   tds,
   tcs,
+  canRecord = true,
 }: {
+  /** False for someone without access to receipts and payments: the report is shown, the entry form is not. */
+  canRecord?: boolean;
   today: string;
   fromDate: string;
   toDate: string;
@@ -193,7 +196,7 @@ export function TdsClient({
       {msg && <div role="status" className="rounded-[6px] border border-[#bbf7d0] bg-[var(--color-success-soft)] px-3 py-2 text-xs text-[var(--color-success)]">{msg}</div>}
       {err && <div role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">{err}</div>}
 
-      <Card className="no-print">
+      <Card className={canRecord ? "no-print" : "hidden"}>
         <CardHeader>
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Record TDS</CardTitle>
         </CardHeader>

@@ -182,3 +182,8 @@ Primary groups and standard ledgers seeded automatically:
 - Applying a trade pack posts nothing and changes no existing voucher. It only changes set-up: feature switches, the business's own fields, units, bill columns, a calculated quantity and a print layout.
 - A calculated quantity from a pack follows the Stage 1 rule: the formula in force when a bill is saved is stored with the bill, so later changes never alter an old bill.
 - Fields a pack adds are information only (drug schedule, salesman, route, size, colour, project). The only ones that affect an amount are the number fields that feed a calculated quantity.
+
+## 20. Ledger of a bill line (review pass 3)
+- A line on a sales invoice, bill of supply or credit note may post only to an income ledger. A line on a purchase bill or debit note may post only to an expense or fixed asset ledger.
+- A party, cash, bank, stock or tax ledger is never accepted on a bill line, whether it comes from the line, from the usual ledger of the voucher type, or from an edit.
+- While GST is switched off, a charge on a new bill carries no GST. Bills entered earlier keep what they had.

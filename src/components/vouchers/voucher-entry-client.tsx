@@ -828,10 +828,11 @@ export function VoucherEntryClient({
         rateOrAmount: c.calcType === "percentage" ? pctToBps(c.value) : toHundredths(c.value),
         effect: c.effect,
         timing: c.timing,
-        applyGst: c.applyGst,
-        gstRateBps: c.gstRateBps,
+        // While GST is switched off, a new bill carries no GST on its charges (the same rule the save applies).
+        applyGst: gstOn ? c.applyGst : false,
+        gstRateBps: gstOn ? c.gstRateBps : 0,
       })),
-    [chargeDrafts]
+    [chargeDrafts, gstOn]
   );
 
   const bill = React.useMemo(() => {
@@ -1335,7 +1336,7 @@ export function VoucherEntryClient({
         <span className="flex-1 min-w-0 truncate text-[var(--color-muted-foreground)]">
           {c.effect === "deduct" ? "Less: " : ""}
           {c.name}
-          {c.applyGst && !isTaxExemptDoc ? ` (+ GST ${formatBps(c.gstRateBps)})` : ""}
+          {c.applyGst && gstOn && !isTaxExemptDoc ? ` (+ GST ${formatBps(c.gstRateBps)})` : ""}
         </span>
         <Input
           className="h-7 w-20 text-xs tabular-nums-money"

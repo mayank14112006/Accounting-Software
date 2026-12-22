@@ -135,11 +135,13 @@ export function AppShell({
   const newMenuItems = NEW_MENU_ITEMS.filter((i) => actor.role !== "viewer" && can(actor, permissionForVoucherType(i.type)));
   const mayUpload = actor.role !== "viewer" && can(actor, "uploads");
   const [switching, setSwitching] = React.useState(false);
+  const [switchError, setSwitchError] = React.useState<string | null>(null);
   const [signingOut, setSigningOut] = React.useState(false);
 
   const switchCompany = async (id: string) => {
     if (!id || id === companyId) return;
     setSwitching(true);
+    setSwitchError(null);
     try {
       const res = await fetch("/api/team/companies/switch", {
         method: "POST",
@@ -155,6 +157,7 @@ export function AppShell({
     } catch {
       // fall through and let the person try again
     }
+    setSwitchError("That company could not be opened. Please try again.");
     setSwitching(false);
   };
 
@@ -187,6 +190,7 @@ export function AppShell({
         <div className="truncate font-medium text-[var(--color-foreground)]">{businessName}</div>
       )}
       <div>{switching ? "Opening company…" : fyLabel}</div>
+      {switchError && <div role="alert" className="text-[var(--color-danger)]">{switchError}</div>}
       {user && (
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--color-border)]">
           <div className="min-w-0">
@@ -222,6 +226,7 @@ export function AppShell({
   const [newMenuOpen, setNewMenuOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [searching, setSearching] = React.useState(false);
   const [searchResults, setSearchResults] = React.useState<{
     parties: Array<{ id: string; name: string; subtitle: string; href: string }>;
     items: Array<{ id: string; name: string; subtitle: string; href: string }>;
@@ -234,13 +239,24 @@ export function AppShell({
       setSearchResults({ parties: [], items: [], vouchers: [], accounts: [] });
       return;
     }
+    // Only the answer to the latest typing is shown: an earlier, slower answer is dropped.
+    let current = true;
+    setSearching(true);
     const timer = setTimeout(() => {
       fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`)
-        .then((r) => r.json())
-        .then((d) => setSearchResults(d))
-        .catch(() => {});
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (current && d && Array.isArray(d.parties)) setSearchResults(d);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (current) setSearching(false);
+        });
     }, 120);
-    return () => clearTimeout(timer);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [searchOpen, searchQuery]);
 
   const firstSearchHit = React.useMemo(() => {
@@ -615,7 +631,11 @@ export function AppShell({
                   </div>
                 );
               })}
+              {searchQuery.trim() && searching && searchResults.parties.length + searchResults.items.length + searchResults.vouchers.length + searchResults.accounts.length === 0 && (
+                <div className="py-6 text-center text-xs text-[var(--color-muted-foreground)]">Searching…</div>
+              )}
               {searchQuery.trim() &&
+                !searching &&
                 searchResults.parties.length === 0 &&
                 searchResults.items.length === 0 &&
                 searchResults.vouchers.length === 0 &&

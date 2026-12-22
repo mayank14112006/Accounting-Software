@@ -27,9 +27,14 @@ export async function GET(req: NextRequest) {
     }
     // Every other company's data file goes into the same backup.
     for (const company of listCompanyFiles()) {
-      if (fs.existsSync(company.fullPath)) {
-        entries.push({ name: `companies/${company.fileName}`, data: fs.readFileSync(company.fullPath) });
+      // A backup that left a company out could not be restored, so it is not made at all.
+      if (!fs.existsSync(company.fullPath)) {
+        return NextResponse.json(
+          { error: "The data file of one of your companies is missing from this computer, so a complete backup cannot be made. Restore that company from an earlier backup first." },
+          { status: 409 }
+        );
       }
+      entries.push({ name: `companies/${company.fileName}`, data: fs.readFileSync(company.fullPath) });
     }
 
     const uploadsDir = resolveUploadsDir();

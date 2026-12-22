@@ -327,12 +327,33 @@ export function CustomiseClient({ initial }: { initial: CustomiseSettings }) {
     return json.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
   }, []);
 
-  const searchLineLedgers = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
-    const res = await fetch(`/api/accounts?onlyNonParty=true&limit=20&search=${encodeURIComponent(q)}`);
-    if (!res.ok) return [];
-    const json = (await res.json()) as { accounts: Array<{ id: string; name: string; groupName: string }> };
-    return json.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
-  }, []);
+  // Only ledgers a bill line may post to: income ledgers for sales, expense and fixed asset ledgers for purchases.
+  const lineLedgerContext = vType === "purchase" || vType === "debit_note" ? "purchase_line" : "sales_line";
+  const searchLineLedgers = React.useCallback(
+    async (q: string): Promise<ComboboxOption[]> => {
+      const res = await fetch(`/api/accounts?context=${lineLedgerContext}&limit=20&search=${encodeURIComponent(q)}`);
+      if (!res.ok) return [];
+      const json = (await res.json()) as { accounts: Array<{ id: string; name: string; groupName: string }> };
+      return json.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
+    },
+    [lineLedgerContext]
+  );
+  // The saved ledger is shown by its name.
+  const savedLedgerId = behaviour?.defaultLedgerId ?? null;
+  React.useEffect(() => {
+    if (!savedLedgerId || ledgerLabel) return;
+    let current = true;
+    void fetch(`/api/accounts?context=${lineLedgerContext}&limit=200`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { accounts?: Array<{ id: string; name: string }> } | null) => {
+        const found = json?.accounts?.find((a) => a.id === savedLedgerId);
+        if (current && found) setLedgerLabel(found.name);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [savedLedgerId, ledgerLabel, lineLedgerContext]);
 
   const editCharge = (c: ChargeDefDTO) =>
     setChargeForm({
@@ -788,7 +809,7 @@ export function CustomiseClient({ initial }: { initial: CustomiseSettings }) {
                       <SearchCombobox
                         id="vb-ledger"
                         value={behaviour.defaultLedgerId ?? ""}
-                        selectedLabel={ledgerLabel || (behaviour.defaultLedgerId ? "Chosen ledger" : "")}
+                        selectedLabel={ledgerLabel || (behaviour.defaultLedgerId ? "Loading…" : "")}
                         placeholder="None"
                         onSearch={searchLineLedgers}
                         onSelect={(val, opt) => {

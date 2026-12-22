@@ -1,3 +1,6 @@
+import { pageActor } from "@/lib/request-context.ts";
+import { maySeeCosts } from "@/lib/permissions.ts";
+import { withoutLineCosts } from "@/lib/services/voucher-api.ts";
 import { desc, eq, and } from "drizzle-orm";
 import { getDb } from "@/db/index.ts";
 import { vouchers } from "@/db/schema/accounting.ts";
@@ -16,6 +19,7 @@ export const dynamic = "force-dynamic";
 
 export default function PrintDesignerPage() {
   const db = getDb();
+  const seeCosts = maySeeCosts(pageActor());
   const { businessId } = ensureDefaultWorkspace(db);
 
   // The preview uses the latest real bill of each kind when there is one.
@@ -36,7 +40,7 @@ export default function PrintDesignerPage() {
         voucher: d.voucher,
         business: d.business,
         party: d.party,
-        lines: d.lines,
+        lines: seeCosts ? d.lines : withoutLineCosts(d.lines),
         pendingPaise: getVoucherSettlement(db, latest.id)?.pendingPaise ?? null,
       };
     } else {

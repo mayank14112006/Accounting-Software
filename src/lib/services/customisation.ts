@@ -1,3 +1,4 @@
+import { assertBillLineLedger } from "./line-ledger.ts";
 import { and, asc, eq } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { settings } from "@/db/schema/core.ts";
@@ -14,6 +15,7 @@ import {
   BUILTIN_ENTRY_COLUMNS,
   buildDefaultColumns,
   DEFAULT_FEATURE_SWITCHES,
+  DEFAULT_VISIBLE_COLUMN_KEYS,
   DEFAULT_VOUCHER_TITLES,
   type CustomFieldLevel,
   type CustomFieldType,
@@ -100,12 +102,16 @@ export interface VoucherSeriesDTO {
 }
 
 export function normalizeFieldKey(raw: string): string {
-  return raw
+  const key = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 40);
+    .slice(0, 38);
+  // A label in another script leaves nothing, and a name starting with a digit cannot be used in a
+  // quantity formula; both get a plain prefix so the field always works.
+  if (!key) return raw.trim() ? `f_${Array.from(raw.trim()).reduce((h, ch) => (h * 31 + ch.codePointAt(0)!) % 1_000_000, 7)}` : "";
+  return /^[0-9]/.test(key) ? `f_${key}` : key;
 }
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -366,7 +372,28 @@ export function updateCustomField(
     .where(eq(customFieldDefinitions.id, fieldId))
     .run();
   const updated = db.select().from(customFieldDefinitions).where(eq(customFieldDefinitions.id, fieldId)).get()!;
+  if (patch.isActive !== undefined && (existing.level === "party" || existing.level === "item")) rebuildMasterSearchText(db, businessId, existing.level);
   return mapFieldRow(updated);
+}
+
+/**
+ * Parties and items are found by the values of the business's own fields. When a field is
+ * switched off, switched back on or removed, what each party or item can be found by is worked
+ * out again from the fields in use, so a hidden field is hidden from search too. Values are kept.
+ */
+function rebuildMasterSearchText(db: AppDb, businessId: string, level: "party" | "item"): void {
+  const sqlite = (db as unknown as { $client?: import("better-sqlite3").Database; session?: { client?: import("better-sqlite3").Database } });
+  const conn = sqlite.$client ?? sqlite.session?.client;
+  if (!conn) return;
+  const table = level === "party" ? "parties" : "items";
+  const active = new Set(listCustomFields(db, businessId, { level }).map((f) => f.fieldKey));
+  const rows = conn.prepare(`SELECT id, custom_values_json AS j FROM ${table} WHERE business_id = ? AND custom_values_json IS NOT NULL`).all(businessId) as Array<{ id: string; j: string }>;
+  const update = conn.prepare(`UPDATE ${table} SET custom_search_text = ? WHERE id = ?`);
+  for (const r of rows) {
+    const values = parseCustomValues(r.j);
+    const shown = Object.fromEntries(Object.entries(values).filter(([k]) => active.has(k)));
+    update.run(customValuesSearchText(shown) || null, r.id);
+  }
 }
 
 export function deleteCustomField(db: AppDb, businessId: string, fieldId: string) {
@@ -377,6 +404,7 @@ export function deleteCustomField(db: AppDb, businessId: string, fieldId: string
     .get();
   if (!existing) throw new NotFoundError("Custom field not found.");
   db.delete(customFieldDefinitions).where(eq(customFieldDefinitions.id, fieldId)).run();
+  if (existing.level === "party" || existing.level === "item") rebuildMasterSearchText(db, businessId, existing.level);
   writeAuditLog(db, {
     businessId,
     entityType: "custom_field",
@@ -513,9 +541,24 @@ export function saveEntryColumns(
   db: AppDb,
   businessId: string,
   voucherType: VoucherType,
-  columns: EntryColumnConfig[]
+  incoming: EntryColumnConfig[]
 ): EntryColumnConfig[] {
-  const visibleCount = columns.filter((c) => c.visible).length;
+  // A column whose feature is switched off is shown to the screen as hidden. What the user chose
+  // for it before is kept, so switching the feature back on brings the column back.
+  const featuresNow = getFeatureSwitches(db, businessId);
+  const builtin = new Map(BUILTIN_ENTRY_COLUMNS.map((b) => [b.key, b]));
+  const maskedNow = (key: string) => {
+    const needs = builtin.get(key)?.requiresFeature;
+    return Boolean(needs && !featuresNow[needs]);
+  };
+  const storedRow = db
+    .select({ columnsJson: voucherColumnLayouts.columnsJson })
+    .from(voucherColumnLayouts)
+    .where(and(eq(voucherColumnLayouts.businessId, businessId), eq(voucherColumnLayouts.voucherType, voucherType)))
+    .get();
+  const storedVisible = new Map((storedRow ? safeParseJson<EntryColumnConfig[]>(storedRow.columnsJson, []) : []).map((c) => [c.key, c.visible]));
+  const columns = incoming.map((c) => (maskedNow(c.key) ? { ...c, visible: storedVisible.get(c.key) ?? DEFAULT_VISIBLE_COLUMN_KEYS.has(c.key) } : c));
+  const visibleCount = columns.filter((c) => c.visible && !maskedNow(c.key)).length;
   if (visibleCount < 3 || visibleCount > 15) {
     throw new ValidationError("Choose between 3 and 15 columns for the bill line table.");
   }
@@ -782,11 +825,12 @@ export function saveVoucherBehaviour(
     })
       .filter((f) => f.fieldType === "number")
       .map((f) => f.fieldKey);
-    const check = validateQtyFormula(input.qtyFormula, lineNumFields.length > 0 ? lineNumFields : undefined);
+    const check = validateQtyFormula(input.qtyFormula, lineNumFields);
     if (!check.valid) {
       throw new ValidationError(check.error ?? "Invalid quantity formula.");
     }
   }
+  if (input.defaultLedgerId) assertBillLineLedger(db, businessId, voucherType, input.defaultLedgerId);
   const current = getVoucherBehaviour(db, businessId, voucherType);
   const now = new Date().toISOString();
   const next = {
@@ -869,6 +913,13 @@ function assertSeriesDistinct(
     .filter((s) => s.id !== ignoreId);
   if (others.some((s) => s.name.trim().toLowerCase() === next.name.trim().toLowerCase())) {
     throw new ValidationError(`A numbering series named "${next.name.trim()}" already exists for this voucher type.`);
+  }
+  // "B" and "B2": the number B20001 of the second would be read as number 20001 of the first.
+  const reads = (a: { prefix: string; suffix: string }, b: { prefix: string; suffix: string }) =>
+    a.suffix === b.suffix && b.prefix !== a.prefix && b.prefix.startsWith(a.prefix) && /^[0-9]+$/.test(b.prefix.slice(a.prefix.length));
+  const overlap = others.find((s) => reads(s, next) || reads(next, s));
+  if (overlap) {
+    throw new ValidationError(`Numbers of this series could be mistaken for numbers of the series "${overlap.name}". End the prefix with a letter or a sign such as "/" or "-".`);
   }
   if (others.some((s) => s.prefix === next.prefix && s.suffix === next.suffix)) {
     throw new ValidationError(
@@ -1096,7 +1147,9 @@ export function resolveVoucherCustomisation(
     }
   }
 
-  const charges = [...(input.charges ?? [])];
+  // While GST is switched off, a new bill carries no GST on its charges either. An edited bill keeps what it was entered with.
+  const gstOffForNewBill = !stored && !getFeatureSwitches(db, businessId).gst;
+  const charges = [...(input.charges ?? [])].map((ch) => (gstOffForNewBill ? { ...ch, applyGst: false, gstRateBps: 0 } : ch));
   for (const ch of charges) {
     if (!ch.name.trim()) throw new ValidationError("Every charge needs a name.");
     const acc = db
@@ -1161,5 +1214,8 @@ export function prepareMasterCustomValues(
   const clean = cleanCustomValues(values);
   validateCustomFieldValues(listCustomFields(db, businessId, { level }), clean);
   if (Object.keys(clean).length === 0) return { json: null, searchText: null };
-  return { json: JSON.stringify(clean), searchText: customValuesSearchText(clean) || null };
+  // Found only by the values of fields in use; the values of a switched-off field are kept but not searched.
+  const inUse = new Set(listCustomFields(db, businessId, { level }).map((f) => f.fieldKey));
+  const searchable = Object.fromEntries(Object.entries(clean).filter(([k]) => inUse.has(k)));
+  return { json: JSON.stringify(clean), searchText: customValuesSearchText(searchable) || null };
 }

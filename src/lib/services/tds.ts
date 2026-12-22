@@ -103,8 +103,12 @@ export function computeTdsPaise(basePaise: number, rateBps: number): number {
  * The payment or receipt behind a TDS entry cannot be edited: the entry's section, base amount
  * and tax would no longer match it. It is cancelled and recorded again instead.
  */
+export function isTdsVoucher(db: AppDb, voucherId: string): boolean {
+  return Boolean(sqliteOf(db).prepare("SELECT 1 FROM tds_entries WHERE voucher_id = ?").get(voucherId));
+}
+
 export function assertNotTdsVoucher(db: AppDb, voucherId: string): void {
-  if (sqliteOf(db).prepare("SELECT 1 FROM tds_entries WHERE voucher_id = ?").get(voucherId)) {
+  if (isTdsVoucher(db, voucherId)) {
     throw new ValidationError("A TDS entry cannot be changed. Cancel it and record it again with the right figures.");
   }
 }

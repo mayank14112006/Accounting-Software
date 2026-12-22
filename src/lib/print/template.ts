@@ -247,6 +247,9 @@ export interface PrintFeatureSwitches {
 const COLUMN_FEATURE: Record<string, keyof PrintFeatureSwitches> = {
   hsn_sac: "gst",
   gst_pct: "gst",
+  tax_amount: "gst",
+  tax_inclusive: "gst",
+  taxable_value: "gst",
   cess: "gst",
   tax_type: "gst",
   batch: "batches",
@@ -257,9 +260,11 @@ const COLUMN_FEATURE: Record<string, keyof PrintFeatureSwitches> = {
   discount_amt: "discounts",
 };
 
-function columnSwitchedOff(key: string, features?: PrintFeatureSwitches): boolean {
+function columnSwitchedOff(key: string, features?: PrintFeatureSwitches, billCarries?: PrintFeatureSwitches): boolean {
   const feature = COLUMN_FEATURE[key];
-  return Boolean(feature && features && features[feature] === false);
+  if (!feature || !features || features[feature] !== false) return false;
+  // Old bills print as they were entered: the column stays when the bill itself has that data.
+  return billCarries?.[feature] !== true;
 }
 
 /**
@@ -277,12 +282,14 @@ export function resolvePrintColumns(
   meta: Pick<VoucherMeta, "columns" | "lineFields">,
   earlierColumns: readonly ColumnSnapshot[],
   /** Feature switches as they are now. A column chosen in a layout is left out while its feature is off. */
-  features?: PrintFeatureSwitches
+  features?: PrintFeatureSwitches,
+  /** What this bill itself carries. A bill entered with GST (or batches, and so on) always prints those columns. */
+  billCarries?: PrintFeatureSwitches
 ): Array<ColumnSnapshot & { widthPct: number }> {
   const thermal = isThermalPaper(config.paper);
   if (config.columnsMode === "custom") {
     const chosen = config.columns
-      .filter((c) => c.visible && !columnSwitchedOff(c.key, features))
+      .filter((c) => c.visible && !columnSwitchedOff(c.key, features, billCarries))
       .map((c) => ({ key: c.key, label: c.label, widthPct: c.widthPct }));
     // A layout with nothing ticked would print a bill with no item table; the bill's own columns are used instead.
     if (chosen.length > 0) return chosen;

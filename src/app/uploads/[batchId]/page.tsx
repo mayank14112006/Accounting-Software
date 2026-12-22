@@ -1,3 +1,6 @@
+import { pageActor } from "@/lib/request-context.ts";
+import { can } from "@/lib/permissions.ts";
+import { getApprovalSettings } from "@/lib/services/approvals.ts";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -53,6 +56,11 @@ export default async function UploadBatchReviewPage({
 
   return (
     <BankReviewClient
+      canPost={(() => {
+        const actor = pageActor();
+        const needing = getApprovalSettings(db, businessId).voucherTypes;
+        return actor.role !== "viewer" && can(actor, "money") && (can(actor, "approve") || !(needing.includes("payment") || needing.includes("receipt")));
+      })()}
       initialBatch={detail.batch}
       bankAccount={detail.bankAccount}
       initialRows={detail.rows}

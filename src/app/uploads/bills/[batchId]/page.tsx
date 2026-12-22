@@ -1,3 +1,6 @@
+import { pageActor } from "@/lib/request-context.ts";
+import { can, permissionForVoucherType } from "@/lib/permissions.ts";
+import { getApprovalSettings } from "@/lib/services/approvals.ts";
 import { listCustomFields } from "@/lib/services/customisation.ts";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
@@ -69,6 +72,11 @@ export default async function BillReviewPage({
       gstRateConfig={gstRateConfig}
       units={units.map((u) => ({ id: u.id, code: u.code, name: u.name }))}
       queueBatches={queueBatches}
+      canPostTypes={(() => {
+        const actor = pageActor();
+        const needing = getApprovalSettings(db, businessId).voucherTypes;
+        return (["purchase", "sales"] as const).filter((t) => actor.role !== "viewer" && can(actor, permissionForVoucherType(t)) && (can(actor, "approve") || !needing.includes(t)));
+      })()}
       ownFields={{
         purchase: { header: listCustomFields(db, businessId, { level: "voucher_header", voucherType: "purchase" }), line: listCustomFields(db, businessId, { level: "voucher_line", voucherType: "purchase" }) },
         sales: { header: listCustomFields(db, businessId, { level: "voucher_header", voucherType: "sales" }), line: listCustomFields(db, businessId, { level: "voucher_line", voucherType: "sales" }) },

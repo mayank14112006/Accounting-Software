@@ -1,5 +1,6 @@
 "use client";
 
+import { upiAmountForPrint } from "@/lib/print/template";
 import * as React from "react";
 import Link from "next/link";
 import { ArrowLeft, Printer } from "lucide-react";
@@ -221,17 +222,19 @@ export function InvoicePrintClient({
   ]);
 
   const qr = React.useMemo(() => {
-    if (!business.upiId) return null;
+    // What is still to be received, and only on a bill the customer pays (the same rule as the designed layouts).
+    const amountPaise = upiAmountForPrint(voucher.voucherType, voucher.grandTotalPaise, pendingPaise);
+    if (!business.upiId || amountPaise === null) return null;
     const uri = buildUpiPaymentUri({
       upiId: business.upiId,
       payeeName: business.name,
-      amountPaise: voucher.grandTotalPaise,
+      amountPaise,
       note: voucher.voucherNumber,
     });
     const matrix = generateQrMatrix(uri);
     if (!matrix) return null;
     return { size: matrix.length, path: qrMatrixToSvgPath(matrix), uri };
-  }, [business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber]);
+  }, [business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber, voucher.voucherType, pendingPaise]);
 
   const meta = React.useMemo(() => parseVoucherMeta(voucher.metadataJson), [voucher.metadataJson]);
   // A title the business chose for itself is printed; otherwise the usual heading.

@@ -7,7 +7,7 @@ import { ValidationError } from "@/lib/accounting/errors.ts";
 import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
 import { listCostCentres } from "@/lib/services/cost-centres.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
-import { deleteView, getBuilderOptions, listSavedViews, saveView } from "@/lib/services/report-builder.ts";
+import { deleteView, getBuilderOptions, listSavedViews, listSavedViewsFor, saveView } from "@/lib/services/report-builder.ts";
 
 /** What the report builder offers, and its saved views. Refused while "Insight and automation" is off. */
 
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     requireInsights(features.insights);
     return NextResponse.json({
       datasets: getBuilderOptions(features, { accountsAccess: can(requestActor(), "reportsFinancial") }),
-      views: listSavedViews(db, businessId),
+      views: listSavedViewsFor(db, businessId, { accountsAccess: can(requestActor(), "reportsFinancial") }),
       costCentres: features.costCentres ? listCostCentres(db, businessId, { includeInactive: true }) : [],
     });
   } catch (error) {

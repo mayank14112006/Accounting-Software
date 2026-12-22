@@ -169,7 +169,12 @@ export function PricingClient({ initialPriceLists, initialSchemes }: { initialPr
           {lists.map((l) => (
             <div key={l.id} className="border border-[var(--color-border)] rounded-[6px]">
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[var(--color-surface-muted)]">
-                <button type="button" className="text-sm font-medium text-left" aria-expanded={openListId === l.id} onClick={() => setOpenListId(openListId === l.id ? null : l.id)}>
+                <button type="button" className="text-sm font-medium text-left" aria-expanded={openListId === l.id} onClick={() => {
+                  // Each list starts with empty boxes, so an item picked under one list is never added to another by mistake.
+                  setRate({ itemId: "", itemName: "", minQty: "", rate: "" });
+                  setPartyPick({ id: "", name: "" });
+                  setOpenListId(openListId === l.id ? null : l.id);
+                }}>
                   {l.name}
                   <span className="ml-2 text-xs font-normal text-[var(--color-muted-foreground)]">
                     {l.items.length} rates · {l.parties.length} parties
@@ -215,7 +220,7 @@ export function PricingClient({ initialPriceLists, initialSchemes }: { initialPr
                             <TableCell className="tabular-nums-money">{r.minQtyMilli > 0 ? formatQty(r.minQtyMilli) : "Any"}</TableCell>
                             <TableCell className="tabular-nums-money">{formatRate(r.rateTenK)}</TableCell>
                             <TableCell className="text-right">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Remove rate for ${r.itemName}`} onClick={() => void post("delRate", { action: "deleteRate", id: r.id }, "Rate removed.")}>
+                              <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Remove rate for ${r.itemName}`} disabled={busy !== null} onClick={() => setConfirm({ title: `Remove the rate for ${r.itemName}?`, description: "The item goes back to its usual rate for parties on this list. Bills already entered are not changed.", body: { action: "deleteRate", id: r.id } })}>
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
                             </TableCell>
@@ -256,7 +261,7 @@ export function PricingClient({ initialPriceLists, initialSchemes }: { initialPr
                       {l.parties.map((p) => (
                         <Badge key={p.id} variant="neutral">
                           {p.name}
-                          <button type="button" className="ml-1.5" aria-label={`Take ${p.name} off this list`} onClick={() => void post("party", { action: "setPartyPriceList", partyId: p.id, priceListId: null }, "Party removed from the list.")}>
+                          <button type="button" className="ml-1.5" aria-label={`Take ${p.name} off this list`} disabled={busy !== null} onClick={() => setConfirm({ title: `Take ${p.name} off this list?`, description: "New bills for this party will use the usual rates. Bills already entered are not changed.", body: { action: "setPartyPriceList", partyId: p.id, priceListId: null } })}>
                             ×
                           </button>
                         </Badge>
@@ -414,12 +419,12 @@ export function PricingClient({ initialPriceLists, initialSchemes }: { initialPr
         open={Boolean(confirm)}
         title={confirm?.title ?? ""}
         description={confirm?.description ?? ""}
-        confirmLabel="Delete"
+        confirmLabel="Remove"
         variant="danger"
         busy={busy === "confirm"}
         onConfirm={() => {
           if (!confirm) return;
-          void post("confirm", confirm.body, "Deleted.").then(() => setConfirm(null));
+          void post("confirm", confirm.body, "Removed.").then(() => setConfirm(null));
         }}
         onCancel={() => setConfirm(null)}
       />

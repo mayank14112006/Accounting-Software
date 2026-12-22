@@ -312,16 +312,29 @@ export function buildGstr1(db: AppDb, businessId: string, period: string): Gstr1
   // lowest to its highest number (compared as numbers, so INV/10000 comes after INV/9999).
   const issuedRows = sqlite
     .prepare(
-      `SELECT voucher_type AS type, voucher_number AS number, status FROM vouchers
-       WHERE business_id = ? AND voucher_type IN ('sales', 'bill_of_supply', 'credit_note') AND voucher_date >= ? AND voucher_date <= ?`
+      `SELECT v.voucher_type AS type, v.voucher_number AS number, v.status AS status, s.prefix AS prefix, s.suffix AS suffix
+       FROM vouchers v LEFT JOIN voucher_series s ON s.id = v.series_id
+       WHERE v.business_id = ? AND v.voucher_type IN ('sales', 'bill_of_supply', 'credit_note') AND v.voucher_date >= ? AND v.voucher_date <= ?`
     )
-    .all(businessId, fromDate, toDate) as Array<{ type: string; number: string; status: string }>;
+    .all(businessId, fromDate, toDate) as Array<{ type: string; number: string; status: string; prefix: string | null; suffix: string | null }>;
   const seriesByDoc = new Map<number, Map<string, { first: string; firstN: number; last: string; lastN: number; total: number; cancelled: number }>>();
   for (const r of issuedRows) {
     const docNum = docName[r.type]?.[0] ?? 1;
-    const digits = /(\d+)$/.exec(r.number);
-    const prefix = digits ? r.number.slice(0, r.number.length - digits[1]!.length) : r.number;
-    const n = digits ? Number(digits[1]) : 0;
+    // The running number sits between the series' prefix and suffix (T/0001/25-26). A number typed
+    // by hand, or one whose series is gone, is read by its last run of digits.
+    let prefix: string;
+    let n: number;
+    const p = r.prefix ?? "";
+    const sfx = r.suffix ?? "";
+    const inner = r.prefix !== null && r.number.startsWith(p) && r.number.endsWith(sfx) ? r.number.slice(p.length, r.number.length - sfx.length) : null;
+    if (inner !== null && /^\d+$/.test(inner)) {
+      prefix = `${p}\u0001${sfx}`;
+      n = Number(inner);
+    } else {
+      const digits = /(\d+)$/.exec(r.number);
+      prefix = digits ? r.number.slice(0, r.number.length - digits[1]!.length) : r.number;
+      n = digits ? Number(digits[1]) : 0;
+    }
     const series = seriesByDoc.get(docNum) ?? new Map();
     const s = series.get(prefix) ?? { first: r.number, firstN: n, last: r.number, lastN: n, total: 0, cancelled: 0 };
     if (n < s.firstN) {

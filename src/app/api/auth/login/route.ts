@@ -51,8 +51,11 @@ export async function POST(req: NextRequest) {
     const username = (body.username ?? "").trim().toLowerCase();
     // A second brake that does not depend on where the request says it comes from.
     // Only real sign-in names get a counter of their own; made-up names share one, so the list cannot be filled with them.
-    const nameKey = nameLockKey(!username || username === "owner" || teamUsernameExists(username, db) ? username : "(unknown)");
-    const nameLock = getLoginLockStatus(db, businessId, nameKey);
+    // A made-up name has no counter at all: it always gets the ordinary "incorrect" answer, so the answer never tells
+    // whether a name exists. (Guessing at made-up names can never succeed, so there is nothing to slow down.)
+    const realName = !username || username === "owner" || teamUsernameExists(username, db);
+    const nameKey = nameLockKey(username);
+    const nameLock = realName ? getLoginLockStatus(db, businessId, nameKey) : { locked: false, retryAfterSeconds: 0, attempts: 0 };
     if (nameLock.locked) {
       const mins = Math.max(1, Math.ceil(nameLock.retryAfterSeconds / 60));
       return NextResponse.json({ error: `Too many wrong passwords for this sign-in name. Sign-in with it is locked for ${mins} minute(s).` }, { status: 429 });
@@ -61,7 +64,7 @@ export async function POST(req: NextRequest) {
     const passwordOk = username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
     if (!passwordOk) {
       const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
-      recordFailedLoginAttempt(db, businessId, nameKey, NAME_MAX_FAILED_ATTEMPTS);
+      if (realName) recordFailedLoginAttempt(db, businessId, nameKey, NAME_MAX_FAILED_ATTEMPTS);
       const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
       await new Promise((r) => setTimeout(r, delayMs));
       if (failed.locked) {

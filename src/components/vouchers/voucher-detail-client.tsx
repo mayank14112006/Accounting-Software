@@ -92,6 +92,8 @@ interface VoucherDetailProps {
   showJournal?: boolean;
   /** False when the signed-in person may not change or cancel this voucher. */
   canChange?: boolean;
+  /** False for a voucher that can be cancelled but not edited (a TDS entry). */
+  canEdit?: boolean;
   /** Stage 9: the cost centre marked on the voucher; null when none or when the feature is off. */
   costCentreName?: string | null;
 }
@@ -120,6 +122,7 @@ export function VoucherDetailClient({
   sharePdf = null,
   showJournal = true,
   canChange = true,
+  canEdit = true,
   costCentreName = null,
 }: VoucherDetailProps) {
   const router = useRouter();
@@ -250,12 +253,14 @@ export function VoucherDetailClient({
           )}
           {voucher.status === "posted" && canChange && (
             <>
-              <Link href={`/vouchers/${voucher.id}/edit`}>
-                <Button variant="outline" size="sm">
-                  <Pencil className="h-3.5 w-3.5" />
-                  <span>Edit</span>
-                </Button>
-              </Link>
+              {canEdit && (
+                <Link href={`/vouchers/${voucher.id}/edit`}>
+                  <Button variant="outline" size="sm">
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </Button>
+                </Link>
+              )}
               <Button variant="danger" size="sm" onClick={() => setCancelOpen(true)}>
                 <Ban className="h-3.5 w-3.5" />
                 <span>{en.vouchers.detail.cancelVoucher}</span>

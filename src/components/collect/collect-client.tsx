@@ -95,12 +95,17 @@ export function RemindersTab({
     router.refresh();
   };
 
+  const marking = React.useRef(new Set<string>());
   const mark = async (r: ReminderRow, status: "sent" | "skipped", channel?: "whatsapp" | "email" | "other") => {
+    // A second click on the same reminder while the first is being saved does nothing.
+    if (marking.current.has(r.id)) return;
+    marking.current.add(r.id);
     setBusy(`m-${r.id}`);
     setErr(null);
     const res = await postCollect({ action: "markReminder", id: r.id, status, channel: channel ?? null });
+    marking.current.delete(r.id);
     setBusy(null);
-    if (!res.ok) return setErr(res.error);
+    if (!res.ok) return setErr(`${res.error} The reminder is still in the list; mark it sent again once the message has gone.`);
     setRows((prev) => prev.filter((x) => x.id !== r.id));
     setTotal((t) => Math.max(0, t - 1));
     // When the page has been worked through, bring in the next reminders.
@@ -144,17 +149,17 @@ export function RemindersTab({
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={schedule.beforeDue} onChange={(e) => void save({ beforeDue: e.target.checked }, "b")} />
+              <input type="checkbox" checked={schedule.beforeDue} disabled={busy !== null} onChange={(e) => void save({ beforeDue: e.target.checked }, "b")} />
               <span>Before the due date, by</span>
               <Input className="h-8 w-14 text-xs tabular-nums-money" aria-label="Days before the due date" inputMode="numeric" value={before} onChange={(e) => setBefore(e.target.value)} />
               <span>days</span>
             </label>
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={schedule.onDue} onChange={(e) => void save({ onDue: e.target.checked }, "o")} />
+              <input type="checkbox" checked={schedule.onDue} disabled={busy !== null} onChange={(e) => void save({ onDue: e.target.checked }, "o")} />
               <span>On the due date</span>
             </label>
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={schedule.afterDue} onChange={(e) => void save({ afterDue: e.target.checked }, "a")} />
+              <input type="checkbox" checked={schedule.afterDue} disabled={busy !== null} onChange={(e) => void save({ afterDue: e.target.checked }, "a")} />
               <span>After the due date, every</span>
               <Input className="h-8 w-14 text-xs tabular-nums-money" aria-label="Days between reminders after the due date" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} />
               <span>days</span>
@@ -294,7 +299,7 @@ const FREQ_WORDS = { weekly: "Every week", monthly: "Every month", quarterly: "E
 const newKey = () => Math.random().toString(36).slice(2, 10);
 const emptyLine = (): LineDraft => ({ key: newKey(), itemId: "", itemLabel: "", qty: "1", rate: "", gstRateBps: 1800 });
 
-export function RecurringTab({ initial, today }: { initial: RecurringDTO[]; today: string }) {
+export function RecurringTab({ initial, today, canPost = true }: { initial: RecurringDTO[]; today: string; /** False for someone who may not make sales bills: the "create" button is not shown. */ canPost?: boolean }) {
   const router = useRouter();
   const [list, setList] = React.useState(initial);
   const [form, setForm] = React.useState({ name: "", partyId: "", partyName: "", frequency: "monthly", startDate: today, endDate: "" });
@@ -391,9 +396,13 @@ export function RecurringTab({ initial, today }: { initial: RecurringDTO[]; toda
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Recurring invoices</CardTitle>
-          <Button size="sm" disabled={dueTotal === 0 || busy === "run"} onClick={() => setConfirmRun(true)}>
-            {dueTotal === 0 ? "Nothing is due" : `Create ${dueTotal} invoice(s) now`}
-          </Button>
+          {canPost ? (
+            <Button size="sm" disabled={dueTotal === 0 || busy === "run"} onClick={() => setConfirmRun(true)}>
+              {dueTotal === 0 ? "Nothing is due" : `Create ${dueTotal} invoice(s) now`}
+            </Button>
+          ) : (
+            <span className="text-xs text-[var(--color-muted-foreground)]">Creating these invoices needs access to sales bills.</span>
+          )}
         </CardHeader>
         <Table>
           <TableHeader>
@@ -562,9 +571,12 @@ export function RecurringTab({ initial, today }: { initial: RecurringDTO[]; toda
 
 export function InterestTab({
   initial,
+  canPost = true,
 }: {
   /** One page of the overdue bills that carry interest, with the total for all of them. */
   initial: { rows: InterestRow[]; totalPaise: number; settings: InterestSettings; totalCount: number; page: number; pageSize: number; totalPages: number };
+  /** False for someone who may not make sales bills: interest is shown but cannot be charged. */
+  canPost?: boolean;
 }) {
   const router = useRouter();
   const [data, setData] = React.useState(initial);
@@ -631,9 +643,13 @@ export function InterestTab({
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Interest that can be charged today: {formatINR(data.totalPaise)}</CardTitle>
-          <Button size="sm" disabled={data.totalCount === 0 || busy === "charge"} onClick={() => setConfirm(true)}>
-            Charge interest
-          </Button>
+          {canPost ? (
+            <Button size="sm" disabled={data.totalCount === 0 || busy === "charge"} onClick={() => setConfirm(true)}>
+              Charge interest
+            </Button>
+          ) : (
+            <span className="text-xs text-[var(--color-muted-foreground)]">Charging interest needs access to sales bills.</span>
+          )}
         </CardHeader>
         <Table>
           <TableHeader>

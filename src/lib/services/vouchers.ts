@@ -1,3 +1,4 @@
+import { assertBillLineLedger } from "./line-ledger.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
@@ -329,6 +330,8 @@ export function createItemVoucher(
 
     // Compute per-line GST using Phase 1 integer engine
     const linesIn = applyQtyFormula(input.lines, input.customisation?.qtyFormula);
+    // A line may post only to a ledger meant for bill lines (never stock, cash, bank, a party or GST).
+    for (const l of linesIn) if (l.accountId) assertBillLineLedger(tdb, input.businessId, input.voucherType, l.accountId);
     assertNoExpiredBatchSold(
       tdb,
       input.businessId,
@@ -1323,6 +1326,15 @@ function releaseBankLineOf(db: AppDb, businessId: string, voucherId: string): vo
   const sqlite = (db as unknown as { $client?: import("better-sqlite3").Database; session?: { client?: import("better-sqlite3").Database } });
   const conn = sqlite.$client ?? sqlite.session?.client;
   if (!conn) return;
+  // An uploaded bill posted as this voucher goes back to be reviewed too, so it can be posted again.
+  const bill = conn.prepare("SELECT id, batch_id AS batchId FROM extracted_documents WHERE business_id = ? AND posted_voucher_id = ? AND review_status = 'posted'").get(businessId, voucherId) as
+    | { id: string; batchId: string }
+    | undefined;
+  if (bill) {
+    const at = new Date().toISOString();
+    conn.prepare("UPDATE extracted_documents SET review_status = 'pending', posted_voucher_id = NULL, updated_at = ? WHERE id = ?").run(at, bill.id);
+    conn.prepare("UPDATE upload_batches SET status = 'ready_to_review', posted_rows = 0, updated_at = ? WHERE id = ? AND status = 'posted'").run(at, bill.batchId);
+  }
   const row = conn
     .prepare(
       `SELECT id, batch_id AS batchId, posted_voucher_id AS v, raw_json AS m FROM bank_rows
@@ -1345,7 +1357,10 @@ function releaseBankLineOf(db: AppDb, businessId: string, voucherId: string): vo
   const now = new Date().toISOString();
   conn.prepare("UPDATE bank_rows SET review_status = 'pending', posted_voucher_id = NULL, updated_at = ? WHERE id = ?").run(now, row.id);
   conn
-    .prepare("UPDATE upload_batches SET posted_rows = MAX(0, posted_rows - 1), status = CASE WHEN status = 'posted' THEN 'partial_posted' ELSE status END, updated_at = ? WHERE id = ?")
+    .prepare(
+      `UPDATE upload_batches SET posted_rows = MAX(0, posted_rows - 1),
+         status = CASE WHEN posted_rows <= 1 THEN 'ready_to_review' WHEN status = 'posted' THEN 'partial_posted' ELSE status END, updated_at = ? WHERE id = ?`
+    )
     .run(now, row.batchId);
 }
 
@@ -1665,7 +1680,7 @@ export function listVouchersPaged(
   if (q) {
     const like = `%${q}%`;
     whereParts.push(
-      "(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(v.narration, '')) LIKE ? OR LOWER(COALESCE(v.party_bill_no, '')) LIKE ? OR COALESCE(v.custom_search_text, '') LIKE ?)"
+      "(v.voucher_number LIKE ? OR p.name LIKE ? OR v.narration LIKE ? OR v.party_bill_no LIKE ? OR v.custom_search_text LIKE ?)"
     );
     params.push(like, like, like, like, like);
   }
@@ -2161,6 +2176,7 @@ export function editPostedVoucher(
           : customisationFromStoredMeta(existing.metadataJson);
       if ((input.lines ?? []).length === 0) throw new ValidationError("Add at least one line item.");
       const linesInput = applyQtyFormula(input.lines ?? [], customisation.qtyFormula);
+      for (const l of linesInput) if (l.accountId) assertBillLineLedger(tdb, businessId, existing.voucherType, l.accountId);
       assertNoExpiredBatchSold(
         tdb,
         businessId,

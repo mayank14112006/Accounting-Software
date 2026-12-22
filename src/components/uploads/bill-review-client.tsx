@@ -151,6 +151,8 @@ interface BillReviewClientProps {
   gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
   units: UnitOption[];
   queueBatches?: QueueBatch[];
+  /** The kinds of bill this person may post from here. */
+  canPostTypes?: Array<"purchase" | "sales">;
   /** The business's own fields from Settings > Customise, for each kind of bill this screen can post. */
   ownFields?: Record<"purchase" | "sales", { header: CustomFieldDef[]; line: CustomFieldDef[] }>;
 }
@@ -182,6 +184,7 @@ export function BillReviewClient({
   units,
   queueBatches = [],
   ownFields,
+  canPostTypes = ["purchase", "sales"],
 }: BillReviewClientProps) {
   const router = useRouter();
   const [headerValues, setHeaderValues] = React.useState<Record<string, string>>({});
@@ -1225,9 +1228,15 @@ export function BillReviewClient({
                   <Button size="sm">View posted voucher</Button>
                 </Link>
               ) : (
-                <Button onClick={() => void handlePost(false)} disabled={busy || !partyId}>
-                  {busy ? en.common.saving : "Confirm & Post Bill"}
-                </Button>
+                canPostTypes.includes(voucherType) ? (
+                  <Button onClick={() => void handlePost(false)} disabled={busy || !partyId}>
+                    {busy ? en.common.saving : "Confirm & Post Bill"}
+                  </Button>
+                ) : (
+                  <span className="text-xs text-[var(--color-muted-foreground)]">
+                    Posting this needs access to {voucherType === "purchase" ? "purchase" : "sales"} bills.
+                  </span>
+                )
               )}
             </div>
           </CardContent>

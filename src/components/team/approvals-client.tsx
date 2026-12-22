@@ -71,11 +71,15 @@ export function ApprovalsClient({ justSent }: { justSent: boolean }) {
   const [busy, setBusy] = React.useState<"approve" | "reject" | "settings" | null>(null);
   const [types, setTypes] = React.useState<string[] | null>(null);
 
+  const latest = React.useRef(0);
   const load = React.useCallback(async (s: string, p: number) => {
+    const mine = ++latest.current;
     setLoading(true);
     try {
       const res = await fetch(`/api/approvals?status=${s}&page=${p}`);
       const json = await res.json();
+      // Only the answer to the latest choice of tab or page is shown.
+      if (mine !== latest.current) return;
       if (!res.ok) {
         setErr(json.error ?? "The list could not be loaded.");
         return;
@@ -83,9 +87,9 @@ export function ApprovalsClient({ justSent }: { justSent: boolean }) {
       setData(json as ListData);
       setTypes((prev) => prev ?? (json as ListData).settings.voucherTypes);
     } catch {
-      setErr("The list could not be loaded. Check that the app is running and try again.");
+      if (mine === latest.current) setErr("The list could not be loaded. Check that the app is running and try again.");
     } finally {
-      setLoading(false);
+      if (mine === latest.current) setLoading(false);
     }
   }, []);
 
@@ -184,6 +188,8 @@ export function ApprovalsClient({ justSent }: { justSent: boolean }) {
             size="sm"
             variant={status === s.key ? "default" : "outline"}
             onClick={() => {
+              // The other tab's rows are cleared at once, so they are never shown under this heading.
+              if (s.key !== status) setData((d) => (d ? { ...d, rows: [], totalCount: 0 } : d));
               setStatus(s.key);
               setPage(1);
               setOpen(null);
@@ -208,7 +214,7 @@ export function ApprovalsClient({ justSent }: { justSent: boolean }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {loading && !data && (
+              {loading && (!data || data.rows.length === 0) && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-sm text-[var(--color-muted-foreground)] py-6">Loading…</TableCell>
                 </TableRow>

@@ -110,9 +110,21 @@ export function UploadsClient({
     }
   };
 
+  const [addingBank, setAddingBank] = React.useState(false);
   const handleQuickAddBank = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingBank) return;
     setError(null);
+    setAddingBank(true);
+    try {
+      await quickAddBank();
+    } catch {
+      setError("The bank account could not be added. Check that the app is running and try again.");
+    } finally {
+      setAddingBank(false);
+    }
+  };
+  const quickAddBank = async () => {
     const res = await fetch("/api/bank-accounts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -194,17 +206,31 @@ export function UploadsClient({
     }
   };
 
+  const [savingLimit, setSavingLimit] = React.useState(false);
   const saveAiLimit = async () => {
     const val = Number.parseInt(limitInput, 10);
-    if (!Number.isFinite(val) || val < 0) return;
-    const res = await fetch("/api/ai/usage", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dailyLimit: val }),
-    });
-    if (res.ok) {
-      const d = await res.json();
+    if (!Number.isFinite(val) || val < 0) {
+      setError("Enter the daily limit as a whole number of 0 or more.");
+      return;
+    }
+    setSavingLimit(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/ai/usage", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dailyLimit: val }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(d.error ?? "The daily limit could not be saved.");
+        return;
+      }
       setAiUsage((prev) => ({ ...prev, ...d }));
+    } catch {
+      setError("The daily limit could not be saved. Check that the app is running and try again.");
+    } finally {
+      setSavingLimit(false);
     }
   };
 
@@ -231,18 +257,16 @@ export function UploadsClient({
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <Sparkles className="h-3.5 w-3.5 text-[var(--color-primary)]" />
-              <span>Gemini AI ({aiUsage.model})</span>
+              <span>AI bill and statement reading</span>
             </span>
             <Badge variant={aiUsage.configured ? "success" : "warning"}>
-              {aiUsage.configured ? "Key configured" : "GEMINI_API_KEY not set"}
+              {aiUsage.configured ? "Switched on" : "Not set up (add a key in Settings)"}
             </Badge>
             <span>
               Today: <strong className="tabular-nums">{aiUsage.docsUsedToday}</strong> /{" "}
               <strong className="tabular-nums">{aiUsage.dailyLimit}</strong> docs
             </span>
-            <span className="text-[var(--color-subtle-foreground)]">
-              Est. cost: ${(aiUsage.estimatedCostMicroUsdToday / 1000000).toFixed(4)}
-            </span>
+
           </div>
           <div className="flex items-center gap-2">
             <Label htmlFor="ai-limit" className="text-xs">Daily limit</Label>
@@ -254,8 +278,8 @@ export function UploadsClient({
               onChange={(e) => setLimitInput(e.target.value)}
               className="h-7 w-20 text-xs tabular-nums"
             />
-            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void saveAiLimit()}>
-              {en.common.save}
+            <Button size="sm" variant="outline" className="h-7 text-xs" disabled={savingLimit} onClick={() => void saveAiLimit()}>
+              {savingLimit ? en.common.saving : en.common.save}
             </Button>
           </div>
         </div>
@@ -334,7 +358,7 @@ export function UploadsClient({
               <Input required placeholder={en.uploads.rules.bankName} value={newBankName} onChange={(e) => setNewBankName(e.target.value)} />
               <Input placeholder={en.uploads.rules.accountNo} value={newBankAcctNo} onChange={(e) => setNewBankAcctNo(e.target.value)} />
               <Input placeholder={en.uploads.rules.ifsc} value={newBankIfsc} onChange={(e) => setNewBankIfsc(e.target.value.toUpperCase())} />
-              <Button type="submit" size="sm">{en.common.save}</Button>
+              <Button type="submit" size="sm" disabled={addingBank}>{addingBank ? en.common.saving : en.common.save}</Button>
             </form>
           )}
 

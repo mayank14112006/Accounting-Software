@@ -473,6 +473,22 @@ export function listSavedViews(db: AppDb, businessId: string): SavedView[] {
   return rows.map((r) => ({ id: r.id, name: r.name, definition: JSON.parse(r.d) as ReportDefinition, updatedAt: r.updatedAt }));
 }
 
+/**
+ * The saved views a person can actually run. Without the accounts reports, receipts, payments,
+ * journals and contras are taken out of a view; a view left with nothing is not offered.
+ */
+export function listSavedViewsFor(db: AppDb, businessId: string, opts: { accountsAccess: boolean }): SavedView[] {
+  const all = listSavedViews(db, businessId);
+  if (opts.accountsAccess) return all;
+  const out: SavedView[] = [];
+  for (const v of all) {
+    const allowed = v.definition.filters.voucherTypes.filter((t) => !ACCOUNTS_ONLY_TYPES.includes(t));
+    if (allowed.length === 0) continue;
+    out.push({ ...v, definition: { ...v.definition, filters: { ...v.definition.filters, voucherTypes: allowed } } });
+  }
+  return out;
+}
+
 /** Saves a view under a name. Saving again under the same name replaces it only when `replace` is set. */
 export function saveView(db: AppDb, businessId: string, input: { name: string; definition: unknown; replace?: boolean }, features: FeatureSwitches, savedBy?: string): SavedView {
   const name = (input.name ?? "").trim();
