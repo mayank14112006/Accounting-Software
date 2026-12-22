@@ -176,3 +176,9 @@ Primary groups and standard ledgers seeded automatically:
 - A cost centre is a label on a voucher. It never changes the voucher's journal lines, stock or bills. For any dates, the cost centres (with "Not assigned") add up to the Profit & Loss net profit.
 - Budget actual for an income ledger = credits less debits in the year to date; for an expense ledger = debits less credits. An expense is over budget when its actual is more than its budget.
 - A rule never sends anything and never posts anything. The most it does is place a reminder in the Getting Paid list, once per bill, for the user to send.
+
+## 19. Trade Packs (Stage 10)
+
+- Applying a trade pack posts nothing and changes no existing voucher. It only changes set-up: feature switches, the business's own fields, units, bill columns, a calculated quantity and a print layout.
+- A calculated quantity from a pack follows the Stage 1 rule: the formula in force when a bill is saved is stored with the bill, so later changes never alter an old bill.
+- Fields a pack adds are information only (drug schedule, salesman, route, size, colour, project). The only ones that affect an amount are the number fields that feed a calculated quantity.

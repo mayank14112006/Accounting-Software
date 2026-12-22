@@ -435,6 +435,12 @@ export function SettingsClient({
               Users &amp; Companies
             </a>
           )}
+          <a
+            href="/settings/trade-packs"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Trade Packs
+          </a>
           {costCentresOn && (
             <a
               href="/settings/cost-centres"

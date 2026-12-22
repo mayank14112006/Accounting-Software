@@ -210,6 +210,7 @@ const ENTITY_WORDS: Record<string, string> = {
   report_view: "Report view",
   cost_centre: "Cost centre",
   budget: "Budget",
+  trade_pack: "Trade pack",
   account_group: "Ledger group",
   bank_account: "Bank account",
   bank_rule: "Bank statement rule",

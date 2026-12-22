@@ -198,6 +198,8 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
   if (p === "/api/report-builder" || p === "/api/report-builder/run") return ["reportsOther"];
   if (p === "/api/insights") return read ? ["dashboard"] : ["settings"];
   if (p === "/api/cost-centres") return read ? "any" : ["settings"];
+  // Stage 10
+  if (p === "/api/trade-packs") return ["settings"];
   const exportMatch = /^\/api\/reports\/([^/]+)\/export$/.exec(p);
   if (exportMatch) return reportRule(exportMatch[1]!);
   if (p === "/api/settings/audit") return ["compliance"];
