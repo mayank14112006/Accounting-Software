@@ -3,6 +3,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
 import { getPrintPrefs } from "@/lib/services/settings.ts";
+import { getVoucherSettlement, resolvePrintTemplates } from "@/lib/services/print-templates.ts";
 import { InvoicePrintClient } from "@/components/vouchers/invoice-print-client";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +32,8 @@ export default async function VoucherPrintPage({
       party={detail.party}
       lines={detail.lines}
       initialPrintPrefs={initialPrintPrefs}
+      savedTemplates={resolvePrintTemplates(db, businessId, detail.voucher.voucherType, detail.voucher.partyId)}
+      pendingPaise={getVoucherSettlement(db, detail.voucher.id)?.pendingPaise ?? null}
     />
   );
 }

@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers). Next: **Stage 2: Print designer**.
+- **Stage 2: Print designer** — Complete (23/23 test files / 117/117 tests, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). Next: **Stage 3: Reading bills and statements**.
+- **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
 - **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`).
 - **R1 (`caf077f`):** Close retest gaps (N1 to N13) — Complete.
 - **Fix 7 (`8f91f5d`):** Interface clean-up — Complete.
@@ -152,6 +153,17 @@ Project build status across phases.
     - Speed with 10,000 vouchers (server response): new bill 70 ms, edit 54 ms, detail 27 ms, print 29 ms, Customise 34 ms, Sales Register 65 ms, parties 69 ms, items 75 ms, dashboard 62 ms.
     - At 390 px width: new bill, bill detail, Customise and Parties had no sideways page scroll; the line table scrolls inside its own box. One cramped heading box on Customise was found and widened.
   - **Not tested in a browser (covered by Vitest only, or not covered):** adding a numbering series and picking it on a bill; charges that deduct or apply after tax; the Features switches; party and item own-field inputs; date, yes/no, pick list, phone and link field types; required-field refusals; print-after-save; thermal print of a custom layout; the Excel cell for the custom value (only the heading was read back); purchase, credit note and debit note layouts.
+- **Stage 2: Print designer (Settings > Print designer):**
+  - Any number of named templates per kind of bill (sales, bill of supply, purchase, credit note, debit note), with a live preview beside the settings that uses the latest real bill of that kind (or a sample bill when none exists).
+  - Columns: print the bill's own columns or choose them per template (which print, order, width %, heading); smallest number of rows; repeat the headings on every page.
+  - Branding: logo, header picture, footer picture, signature, accent colour, text size, watermark words or picture, top and bottom lines.
+  - Blocks: amount in words, separate CGST/SGST/IGST, HSN tax summary, bank details, UPI QR, terms, own bill fields, transport details box, received and balance, "You saved".
+  - Paper: A4, A5, thermal 2, 3 and 4 inch, portrait or landscape; 1 to 4 copies with labels (Original, Duplicate, Triplicate).
+  - One usual template per kind of bill and an optional one per party (set from the print page). With no saved template nothing changes: bills print in the standard layout with its quick options, so the feature is off for existing data.
+  - Added `src/lib/services/stage2-print-designer.test.ts` (6 tests): no template = standard layout; three templates on one bill with usual and per-party choice; choices survive closing and reopening the database; unsafe or out-of-range values are replaced; a 40-line bill keeps all lines and its HSN summary adds up to the bill; received/balance and "You saved" amounts.
+  - Checks run: `npm test` 23/23 files, 117/117 tests (the 500-operation invariant runs of Stage 0 and Stage 1 still pass; Stage 2 posts nothing to the books); `tsc --noEmit` 0 errors; `next build` clean.
+  - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): created a template on the designer screen (3 copies with labels, HSN summary, received and balance) and saved it; a 40-line sales bill opened on the print page with 3 labelled copies, all 40 lines, the heading row set to repeat, totals after the last line and a page break between copies; switched the same bill to an A5 landscape template (page set to A5 landscape) and a 3 inch thermal template (80 mm wide, columns Item, Qty, Rate, Total); set the thermal template as always used for that customer and it was chosen again after reloading. The designer showed the preview beside the settings; at 390 px the designer had no sideways page scroll.
+  - **Not tested:** real paper output. The page-break behaviour was checked from the page's print rules (repeating heading group, totals kept together, one copy per page), not by printing a 40-line bill on a printer or to PDF. Picture uploads, custom column widths, the transport box, terms and "You saved" were not clicked through in the browser (covered by Vitest for saving and amounts only). Templates for purchase, credit note and debit note were not opened in the browser.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -161,7 +173,6 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
 ### Pending in Round 4
-- **Stage 2:** Print designer (named templates, live preview, branding, blocks, paper sizes, copy labels, party default).
 - **Stage 3+:** Bill/statement learning & GSTR-2B matching, sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
 
 ### Minor notes
@@ -179,3 +190,10 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of Stage 2
+- Pictures in a template must be PNG, JPG or WebP and smaller than 300 KB each.
+- The standard layout (used when no template is saved) keeps its three fixed styles and tick-boxes; only saved templates use the designer's options.
+- The preview shows one copy; the print page shows all copies.
+- Thermal paper prints the narrow columns only (item, quantity, rate, total) unless the template chooses its own columns.
+- Receipts, payments, journals and contras have no print layout.

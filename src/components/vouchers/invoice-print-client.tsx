@@ -5,6 +5,10 @@ import Link from "next/link";
 import { ArrowLeft, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { InvoiceSheet } from "@/components/print/invoice-sheet";
+import { DEFAULT_COPY_LABELS, pageCss } from "@/lib/print/template";
+import type { PrintTemplateDTO } from "@/lib/services/print-templates";
 import { en } from "@/lib/i18n/en";
 import {
   amountInWordsINR,
@@ -45,6 +49,7 @@ interface InvoicePrintProps {
     grandTotalPaise: number;
     status: string;
     metadataJson: string | null;
+    partyId: string | null;
   };
   business: {
     name: string;
@@ -102,6 +107,9 @@ interface InvoicePrintProps {
     footerText: string;
     watermark: string;
   };
+  /** Templates saved in the print designer for this kind of bill, and the one to open with. */
+  savedTemplates?: { templates: PrintTemplateDTO[]; selectedId: string | null; partyDefaultId: string | null };
+  pendingPaise?: number | null;
 }
 
 export function InvoicePrintClient({
@@ -110,7 +118,38 @@ export function InvoicePrintClient({
   party,
   lines,
   initialPrintPrefs,
+  savedTemplates,
+  pendingPaise = null,
 }: InvoicePrintProps) {
+  const designed = savedTemplates?.templates ?? [];
+  const [designedId, setDesignedId] = React.useState<string>(savedTemplates?.selectedId ?? "");
+  const [partyDefaultId, setPartyDefaultId] = React.useState<string | null>(savedTemplates?.partyDefaultId ?? null);
+  const [partyBusy, setPartyBusy] = React.useState(false);
+  const [partyError, setPartyError] = React.useState<string | null>(null);
+  const designedTemplate = designed.find((t) => t.id === designedId) ?? null;
+
+  const savePartyDefault = async (templateId: string | null) => {
+    if (!voucher.partyId) return;
+    setPartyBusy(true);
+    setPartyError(null);
+    try {
+      const res = await fetch("/api/print-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "setPartyDefault", partyId: voucher.partyId, voucherType: voucher.voucherType, templateId }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setPartyError(json.error ?? "Could not save. Please try again.");
+        return;
+      }
+      setPartyDefaultId(templateId);
+    } catch {
+      setPartyError("Could not save. Check that the app is running and try again.");
+    } finally {
+      setPartyBusy(false);
+    }
+  };
   const [template, setTemplate] = React.useState<TemplateId>(
     initialPrintPrefs?.template ?? ((business.defaultTemplate as TemplateId) || "a4_classic")
   );
@@ -248,7 +287,37 @@ export function InvoicePrintClient({
                 <span>{en.common.back}</span>
               </Button>
             </Link>
-            {(["a4_classic", "a4_modern", "thermal_80mm"] as const).map((t) => (
+            {designed.length > 0 && (
+              <Select
+                className="h-8 w-52 text-xs"
+                aria-label="Print layout"
+                value={designedId}
+                onChange={(e) => setDesignedId(e.target.value)}
+              >
+                <option value="">Standard layout</option>
+                {designed.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                    {t.isDefault ? " (usual)" : ""}
+                  </option>
+                ))}
+              </Select>
+            )}
+            {designedTemplate && party && voucher.partyId && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={partyBusy}
+                onClick={() => void savePartyDefault(partyDefaultId === designedTemplate.id ? null : designedTemplate.id)}
+              >
+                {partyBusy
+                  ? "Saving..."
+                  : partyDefaultId === designedTemplate.id
+                    ? `Stop always using this for ${party.name}`
+                    : `Always use this for ${party.name}`}
+              </Button>
+            )}
+            {!designedTemplate && (["a4_classic", "a4_modern", "thermal_80mm"] as const).map((t) => (
               <Button
                 key={t}
                 size="sm"
@@ -277,6 +346,17 @@ export function InvoicePrintClient({
           </div>
         </div>
 
+        {partyError && <div role="alert" className="text-xs text-[var(--color-danger)]">{partyError}</div>}
+        {designedTemplate ? (
+          <p className="text-xs text-[var(--color-muted-foreground)]">
+            Printing with your saved layout &quot;{designedTemplate.name}&quot;
+            {designedTemplate.config.copies > 1 ? `, ${designedTemplate.config.copies} copies` : ""}. Change it under{" "}
+            <Link href="/settings/print" className="text-[var(--color-primary)] hover:underline">
+              Settings &gt; Print designer
+            </Link>
+            .
+          </p>
+        ) : (
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="inline-flex items-center gap-1.5">
             <input type="checkbox" checked={showHsn} onChange={(e) => setShowHsn(e.target.checked)} />
@@ -325,9 +405,33 @@ export function InvoicePrintClient({
             onChange={(e) => setFooterText(e.target.value)}
           />
         </div>
+        )}
       </div>
 
+      {designedTemplate && (
+        <>
+          <style>{pageCss(designedTemplate.config)}</style>
+          <div className="overflow-x-auto">
+            {Array.from({ length: designedTemplate.config.copies }, (_, i) => (
+              <div key={i} className="print-copy mx-auto w-fit border border-[var(--color-border)] mb-4">
+                <InvoiceSheet
+                  data={{ voucher, business, party, lines, pendingPaise }}
+                  config={designedTemplate.config}
+                  copyLabel={
+                    designedTemplate.config.showCopyLabels
+                      ? designedTemplate.config.copyLabels[i] ?? DEFAULT_COPY_LABELS[i]
+                      : undefined
+                  }
+                  pageBreakAfter={i < designedTemplate.config.copies - 1}
+                />
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       {/* Printable Invoice Sheet */}
+      {!designedTemplate && (
       <div
         className={
           isThermal
@@ -656,6 +760,7 @@ export function InvoicePrintClient({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

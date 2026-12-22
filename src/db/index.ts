@@ -131,6 +131,25 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 2: print designer
+    `CREATE TABLE IF NOT EXISTS print_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      voucher_type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      config_json TEXT NOT NULL,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_print_templates_biz_type ON print_templates (business_id, voucher_type)`,
+    `CREATE TABLE IF NOT EXISTS party_print_defaults (
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+      voucher_type TEXT NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      template_id TEXT NOT NULL REFERENCES print_templates(id) ON DELETE CASCADE,
+      PRIMARY KEY (party_id, voucher_type)
+    )`,
   ];
   for (const sql of statements) {
     try {

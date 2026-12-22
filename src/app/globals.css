@@ -94,4 +94,15 @@ body {
   .no-print {
     display: none !important;
   }
+  /* Saved print layouts: no screen frame, nothing clipped, one copy per page. */
+  .print-copy {
+    border: none !important;
+    margin: 0 !important;
+    width: auto !important;
+  }
+  .invoice-sheet {
+    overflow: visible !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
 }
