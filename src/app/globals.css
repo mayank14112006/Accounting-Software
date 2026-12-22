@@ -16,6 +16,9 @@
   --color-subtle-foreground: #64748b;
 
   /* Single primary brand color: deep slate-teal */
+  /* Chart lines: checked for colour-blind separation on this surface. */
+  --chart-series-1: #257de0;
+  --chart-series-2: #f47230;
   --color-primary: #0f5c6e;
   --color-primary-hover: #0b4a59;
   --color-primary-foreground: #ffffff;
@@ -55,6 +58,8 @@ body {
   --color-muted-foreground: #a3b3c9;
   --color-subtle-foreground: #7e92ad;
 
+  --chart-series-1: #338ced;
+  --chart-series-2: #e76624;
   --color-primary: #2da6bf;
   --color-primary-hover: #258fa5;
   --color-primary-foreground: #071318;

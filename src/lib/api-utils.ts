@@ -34,7 +34,9 @@ export function requireApiAuth(req: NextRequest): NextResponse | null {
     return NextResponse.json({ error: "You do not have access to this. Ask the owner if you need it.", code: "FORBIDDEN" }, { status: 403 });
   }
   const changes = method !== "GET" && method !== "HEAD";
-  if (changes && isReadOnly(actor) && pathname !== "/api/preferences" && pathname !== "/api/team/companies/switch") {
+  // A view-only person may still set their own display choices, choose a company, and run a report (which only reads).
+  const readOnlyAllowed = ["/api/preferences", "/api/team/companies/switch", "/api/report-builder/run"];
+  if (changes && isReadOnly(actor) && !readOnlyAllowed.includes(pathname)) {
     return NextResponse.json({ error: "Your sign-in is view only, so changes are not allowed.", code: "FORBIDDEN" }, { status: 403 });
   }
   enterRequest({ actor, companyId: resolveCompanyId(actor, req.cookies.get(COMPANY_COOKIE_NAME)?.value) });

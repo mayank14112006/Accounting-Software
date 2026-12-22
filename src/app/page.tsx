@@ -21,6 +21,10 @@ import { headers } from "next/headers";
 import { ensureDailyReminderRun } from "@/lib/services/collect.ts";
 import { formatDateDDMMYYYY, formatINR, splitDrCr } from "@/lib/accounting/money.ts";
 import { DemoControls } from "@/components/dashboard/demo-controls";
+import { TrendChart } from "@/components/dashboard/trend-chart";
+import { ensureDailyRuleRun, getAlertSummary, getCashPosition, getSalesPurchaseTrend, getTodoCards, getTopCustomers, getTopItems } from "@/lib/services/insights.ts";
+import { pageActor } from "@/lib/request-context.ts";
+import { allows, pageRule } from "@/lib/permissions.ts";
 import { en } from "@/lib/i18n/en";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +37,31 @@ export default async function HomePage() {
   if (getFeatureSwitches(db, businessId).gettingPaid) {
     const h = await headers();
     ensureDailyReminderRun(db, businessId, getTodayIST(), { baseUrl: `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host") ?? "localhost"}` });
+  }
+  // Stage 9: the extra home-screen sections, the alerts and the daily rule run, when "Insight and automation" is on.
+  const features = getFeatureSwitches(db, businessId);
+  const actor = pageActor();
+  const today = getTodayIST();
+  let insights: {
+    trend: ReturnType<typeof getSalesPurchaseTrend>;
+    topCustomers: ReturnType<typeof getTopCustomers>;
+    topItems: ReturnType<typeof getTopItems>;
+    cash: ReturnType<typeof getCashPosition>;
+    todo: ReturnType<typeof getTodoCards>;
+    alerts: ReturnType<typeof getAlertSummary>;
+  } | null = null;
+  if (features.insights) {
+    const h = await headers();
+    ensureDailyRuleRun(db, businessId, today, { baseUrl: `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host") ?? "localhost"}` });
+    insights = {
+      trend: getSalesPurchaseTrend(db, businessId, today),
+      topCustomers: getTopCustomers(db, businessId, today),
+      topItems: getTopItems(db, businessId, today),
+      cash: getCashPosition(db, businessId),
+      // A card is shown only when the person may open the screen it leads to.
+      todo: getTodoCards(db, businessId, today).filter((c) => allows(pageRule(c.href.split("?")[0]!), actor)),
+      alerts: getAlertSummary(db, businessId, today).filter((a) => a.count > 0),
+    };
   }
   const summary = getDashboardSummary(db, businessId);
   const currentYm = getTodayIST().slice(0, 7);
@@ -166,6 +195,135 @@ export default async function HomePage() {
           </Link>
         ))}
       </div>
+
+      {insights && (
+        <>
+          {(insights.todo.length > 0 || insights.alerts.length > 0) && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-subtle-foreground)]">To do</h2>
+                <Link href="/alerts" className="text-xs text-[var(--color-primary)] hover:underline">
+                  Alerts and rules
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {insights.alerts
+                  .filter((a) => a.kind === "credit_limit")
+                  .map((a) => (
+                    <Link key={a.kind} href="/alerts?kind=credit_limit" className="block">
+                      <Card className="h-full hover:border-[var(--color-primary)] transition-colors">
+                        <CardContent className="p-3">
+                          <div className="text-xs text-[var(--color-muted-foreground)]">{a.label}</div>
+                          <div className="mt-1 flex items-baseline justify-between gap-2">
+                            <span className="text-lg font-semibold tabular-nums">{a.count.toLocaleString("en-IN")}</span>
+                            {a.amountPaise !== null && <span className="text-xs tabular-nums text-[var(--color-muted-foreground)]">{formatINR(a.amountPaise)} over</span>}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    </Link>
+                  ))}
+                {insights.todo.map((c) => (
+                  <Link key={c.key} href={c.href} className="block">
+                    <Card className="h-full hover:border-[var(--color-primary)] transition-colors">
+                      <CardContent className="p-3">
+                        <div className="text-xs text-[var(--color-muted-foreground)]">{c.label}</div>
+                        <div className="mt-1 flex items-baseline justify-between gap-2">
+                          <span className="text-lg font-semibold tabular-nums">{c.count.toLocaleString("en-IN")}</span>
+                          {c.amountPaise !== null && <span className="text-xs tabular-nums text-[var(--color-muted-foreground)]">{formatINR(c.amountPaise)}</span>}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-[var(--color-foreground)] font-semibold">Sales and purchases, last 12 months</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <TrendChart data={insights.trend} />
+            </CardContent>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-[var(--color-foreground)] font-semibold">Top customers, last 12 months</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {insights.topCustomers.length === 0 ? (
+                  <p className="text-xs text-[var(--color-muted-foreground)]">No sales in the last 12 months.</p>
+                ) : (
+                  <ol className="space-y-2 text-xs">
+                    {insights.topCustomers.map((r) => (
+                      <li key={r.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5 last:border-0">
+                        <Link href={`/parties/${r.id}`} className="font-medium hover:text-[var(--color-primary)] truncate">
+                          {r.name}
+                        </Link>
+                        <span className="tabular-nums font-medium shrink-0">{formatINR(r.amountPaise)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-[var(--color-foreground)] font-semibold">Top items, last 12 months</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {insights.topItems.length === 0 ? (
+                  <p className="text-xs text-[var(--color-muted-foreground)]">No items sold in the last 12 months.</p>
+                ) : (
+                  <ol className="space-y-2 text-xs">
+                    {insights.topItems.map((r) => (
+                      <li key={r.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5 last:border-0">
+                        <Link href={`/items/${r.id}`} className="font-medium hover:text-[var(--color-primary)] truncate">
+                          {r.name}
+                        </Link>
+                        <span className="tabular-nums font-medium shrink-0">{formatINR(r.amountPaise)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-[var(--color-foreground)] font-semibold">Cash position</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ul className="space-y-2 text-xs">
+                  {insights.cash.accounts.map((a) => {
+                    const side = splitDrCr(a.balancePaise);
+                    return (
+                      <li key={a.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5">
+                        <span className="truncate">{a.name}</span>
+                        <span className="tabular-nums font-medium shrink-0">{formatINR(side.amountPaise, { side: side.side })}</span>
+                      </li>
+                    );
+                  })}
+                  <li className="flex items-center justify-between gap-2 font-semibold">
+                    <span>Cash and bank together</span>
+                    <span className="tabular-nums">{formatINR(splitDrCr(insights.cash.totalPaise).amountPaise, { side: splitDrCr(insights.cash.totalPaise).side })}</span>
+                  </li>
+                  <li className="flex items-center justify-between gap-2 text-[var(--color-muted-foreground)]">
+                    <span>To collect from customers</span>
+                    <span className="tabular-nums">{formatINR(summary.moneyToCollectPaise)}</span>
+                  </li>
+                  <li className="flex items-center justify-between gap-2 text-[var(--color-muted-foreground)]">
+                    <span>To pay to suppliers</span>
+                    <span className="tabular-nums">{formatINR(summary.moneyToPayPaise)}</span>
+                  </li>
+                </ul>
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      )}
 
       {/* Top Overdue Customers & Recent Uploads */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

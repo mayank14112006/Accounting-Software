@@ -1,6 +1,7 @@
 import { getDb } from "@/db/index.ts";
 import { pageActor } from "@/lib/request-context.ts";
 import { can } from "@/lib/permissions.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import {
   getBusinessProfile,
@@ -30,6 +31,7 @@ export default function SettingsPage() {
       initialUsers={users}
       isOwner={actor.role === "owner"}
       canSeeLog={canSeeLog}
+      costCentresOn={getFeatureSwitches(db, businessId).costCentres}
     />
   );
 }

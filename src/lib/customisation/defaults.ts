@@ -71,6 +71,7 @@ export interface FeatureSwitches {
   eInvoice: boolean;
   tds: boolean;
   gettingPaid: boolean;
+  insights: boolean;
 }
 
 export const DEFAULT_FEATURE_SWITCHES: FeatureSwitches = {
@@ -86,6 +87,7 @@ export const DEFAULT_FEATURE_SWITCHES: FeatureSwitches = {
   eInvoice: false,
   tds: false,
   gettingPaid: false,
+  insights: false,
 };
 
 /** Only switches that already change something on screen are offered. */
@@ -104,6 +106,8 @@ export const FEATURE_SWITCH_META: ReadonlyArray<{
   { key: "counterBilling", label: "Counter billing", description: "A fast billing screen for a shop counter: scan or type items, hold and recall a bill, take cash, card and UPI, and see the day's totals by counter." },
   { key: "eInvoice", label: "e-invoice and e-way bill files", description: "On a sales bill to a registered buyer, buttons that make the e-invoice and e-way bill files for you to upload on the government portals. Nothing is sent from this app." },
   { key: "tds", label: "TDS and TCS", description: "Record tax deducted at source, collect TCS on sales as a charge, and see both by section and party." },
+  { key: "costCentres", label: "Cost centres and budgets", description: "Mark a bill, receipt, payment or journal with a cost centre (a branch, a project, a salesman), see income and expense by cost centre, and set yearly budgets for ledgers and compare them with what was actually spent or earned. A cost centre never changes how an entry is posted." },
+  { key: "insights", label: "Insight and automation", description: "On the home screen: sales and purchases for the last 12 months, top customers and items, cash position and a to-do list. A report builder with saved views, alerts for credit limits, low stock and overdue bills, and simple rules such as queueing a reminder when a bill is 7 days overdue." },
   { key: "gettingPaid", label: "Getting paid", description: "Share bills and statements as PDF files, payment reminders on a schedule, recurring invoices, interest on overdue bills, and a view-only link where a customer sees their own account." },
 ];
 

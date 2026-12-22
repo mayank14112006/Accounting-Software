@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  BellRing,
   ChevronDown,
   ClipboardList,
   FileSpreadsheet,
@@ -64,6 +65,7 @@ const ORDERS_ITEM: NavItem = { href: "/orders", key: "orders", icon: ClipboardLi
 const COUNTER_ITEM: NavItem = { href: "/counter", key: "counter", icon: ScanLine };
 const COLLECT_ITEM: NavItem = { href: "/collect", key: "collect", icon: HandCoins };
 const APPROVALS_ITEM: NavItem = { href: "/approvals", key: "approvals", icon: ShieldCheck };
+const ALERTS_ITEM: NavItem = { href: "/alerts", key: "alerts", icon: BellRing };
 
 const MOBILE_MORE_ITEMS: NavItem[] = [
   SIDEBAR_ITEMS[1]!, // Upload & Review
@@ -93,7 +95,7 @@ export interface AppShellProps {
   initialTheme?: "light" | "dark";
   initialUiMode?: "simple" | "pro";
   /** Optional screens the business has switched on. */
-  features?: { orders: boolean; counterBilling: boolean; gettingPaid?: boolean };
+  features?: { orders: boolean; counterBilling: boolean; gettingPaid?: boolean; insights?: boolean };
   /** Who is signed in. The menu shows only what this person may open. */
   user?: { name: string; role: Role; permissions: Permission[] };
   /** Companies this person may open, and the one being worked in. */
@@ -123,6 +125,7 @@ export function AppShell({
     ...(features?.counterBilling ? [COUNTER_ITEM] : []),
     ...(features?.gettingPaid ? [COLLECT_ITEM] : []),
     ...(approvals?.enabled ? [APPROVALS_ITEM] : []),
+    ...(features?.insights ? [ALERTS_ITEM] : []),
   ];
   // Optional screens sit just above Reports and Settings. Screens the person may not open are left out.
   const sidebarItems: NavItem[] = [...SIDEBAR_ITEMS.slice(0, 7), ...extraItems, ...SIDEBAR_ITEMS.slice(7)].filter(mayOpen);

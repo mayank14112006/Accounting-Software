@@ -3,6 +3,8 @@ import { pageActor } from "@/lib/request-context.ts";
 import { voucherChangeRefusal } from "@/lib/permissions.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
+import { getVoucherCostCentre, listCostCentres } from "@/lib/services/cost-centres.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, type VoucherType } from "@/lib/accounting/engine.ts";
 import { getPartyById, listParties } from "@/lib/services/parties.ts";
@@ -39,6 +41,11 @@ export default async function EditVoucherPage({
   }
 
   const gstRates = getGstRateSettings(db, businessId);
+  // Stage 9: the cost centres on offer, plus the one already on this voucher even if it is no longer offered.
+  const costCentresOn = getFeatureSwitches(db, businessId).costCentres;
+  const currentCentre = costCentresOn ? getVoucherCostCentre(db, detail.voucher.id) : null;
+  const centreChoices = costCentresOn ? listCostCentres(db, businessId) : [];
+  if (currentCentre && !centreChoices.some((c) => c.id === currentCentre.id)) centreChoices.push(currentCentre);
 
   // Include initial slice plus any entities referenced by this voucher so labels show immediately
   const partiesBase = listParties(db, businessId, { limit: 25 });
@@ -89,6 +96,8 @@ export default async function EditVoucherPage({
 
   return (
     <VoucherEntryClient
+      costCentres={costCentresOn ? centreChoices : []}
+      initialCostCentreId={costCentresOn ? (currentCentre?.id ?? null) : null}
       initialType={detail.voucher.voucherType as VoucherType}
       businessStateCode={stateCode}
       parties={partiesBase}

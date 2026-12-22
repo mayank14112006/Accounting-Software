@@ -8,6 +8,7 @@ import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { createItemVoucher, createReceiptOrPayment, previewItemVoucherWarnings } from "./vouchers.ts";
 import { resolveVoucherCustomisation } from "./customisation.ts";
 import { assertVoucherFitsTradeDoc, linkVoucherToTradeDoc } from "./trade-docs.ts";
+import { setVoucherCostCentre } from "./cost-centres.ts";
 
 /**
  * What the "save voucher" address accepts, and the one function that posts it. The same function
@@ -90,6 +91,8 @@ export const createVoucherSchema = z.object({
   idempotencyKey: z.string().optional().nullable(),
   applyRoundOff: z.boolean().optional(),
   previewWarnings: z.boolean().optional(),
+  /** Stage 9: a cost centre to mark the voucher with. Information only. */
+  costCentreId: z.string().max(60).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
   allowExpiredBatch: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
@@ -127,6 +130,18 @@ export type CreateVoucherBody = z.infer<typeof createVoucherSchema>;
 
 /** Posts a voucher from a checked request body. Returns what the address answers with. */
 export function postVoucherBody(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+  if (!body.costCentreId || body.previewWarnings) return postVoucherBodyInner(db, businessId, body);
+  // The voucher and its cost centre are saved together or not at all.
+  return db.transaction((tx) => {
+    const t = tx as unknown as AppDb;
+    const result = postVoucherBodyInner(t, businessId, body);
+    const voucher = result.json.voucher as { id?: string } | undefined;
+    if (voucher?.id) setVoucherCostCentre(t, businessId, voucher.id, body.costCentreId);
+    return result;
+  });
+}
+
+function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
   if (
     body.voucherType === "sales" ||
     body.voucherType === "bill_of_supply" ||

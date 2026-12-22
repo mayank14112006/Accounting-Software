@@ -43,7 +43,7 @@ export default async function RootLayout({
   let prefs = { locale: "en" as "en" | "hi", theme: "light" as "light" | "dark", uiMode: "simple" as "simple" | "pro" };
   let isAuthenticated = false;
   let needsSetup = true;
-  let menuFeatures = { orders: false, counterBilling: false, gettingPaid: false };
+  let menuFeatures = { orders: false, counterBilling: false, gettingPaid: false, insights: false };
 
   let hasTeam = false;
   let session: PageSession = { actor: null, companyId: MAIN_COMPANY_ID, companies: [] };
@@ -67,7 +67,7 @@ export default async function RootLayout({
       businessName = company.businessName;
       fyLabel = company.fyLabel;
       const switches = getFeatureSwitches(companyDb, company.businessId);
-      menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling, gettingPaid: switches.gettingPaid };
+      menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling, gettingPaid: switches.gettingPaid, insights: switches.insights };
       approvals = getApprovalMenuState(companyDb, company.businessId);
     }
   } catch {

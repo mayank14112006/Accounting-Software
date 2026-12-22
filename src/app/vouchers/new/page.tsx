@@ -2,6 +2,8 @@ import { getDb } from "@/db/index.ts";
 import { pageActor } from "@/lib/request-context.ts";
 import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
 import { getApprovalSettings } from "@/lib/services/approvals.ts";
+import { listCostCentres } from "@/lib/services/cost-centres.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { ensureDefaultWorkspace, type VoucherType } from "@/lib/accounting/engine.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { listParties } from "@/lib/services/parties.ts";
@@ -102,6 +104,7 @@ export default async function NewVoucherPage({
     <VoucherEntryClient
       allowedTypes={myTypes.length === VOUCHER_TYPES.length ? undefined : myTypes}
       approvalTypes={approvalTypes}
+      costCentres={getFeatureSwitches(db, businessId).costCentres ? listCostCentres(db, businessId) : []}
       initialType={prefill && typeFromDoc ? typeFromDoc : initialType}
       prefill={prefill}
       pricingEnabled={hasPricingRules(db, businessId) || hasPackUnits}

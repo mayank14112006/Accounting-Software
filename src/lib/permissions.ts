@@ -132,7 +132,7 @@ export function permissionForTradeSide(side: string): Permission {
   return side === "purchase" ? "purchases" : "sales";
 }
 
-export const FINANCIAL_REPORT_KEYS = new Set(["trial-balance", "profit-loss", "balance-sheet", "day-book", "cash-bank", "ledger", "tally-xml"]);
+export const FINANCIAL_REPORT_KEYS = new Set(["trial-balance", "profit-loss", "balance-sheet", "day-book", "cash-bank", "ledger", "tally-xml", "cost-centres", "budgets"]);
 
 /**
  * What an address needs:
@@ -194,6 +194,10 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
     return file === "einvoice" || file === "eway" ? ["sales", "compliance"] : ["compliance"];
   }
   if (p === "/api/gstr2b") return ["reportsOther"];
+  // Stage 9
+  if (p === "/api/report-builder" || p === "/api/report-builder/run") return ["reportsOther"];
+  if (p === "/api/insights") return read ? ["dashboard"] : ["settings"];
+  if (p === "/api/cost-centres") return read ? "any" : ["settings"];
   const exportMatch = /^\/api\/reports\/([^/]+)\/export$/.exec(p);
   if (exportMatch) return reportRule(exportMatch[1]!);
   if (p === "/api/settings/audit") return ["compliance"];
@@ -220,6 +224,8 @@ export function pageRule(pathname: string, search = ""): Rule {
   if (startsWith(p, "/parties")) return ["parties"];
   if (startsWith(p, "/items")) return ["items"];
   if (startsWith(p, "/collect")) return ["collect"];
+  if (startsWith(p, "/alerts")) return ["dashboard"];
+  if (p === "/settings/cost-centres") return ["settings"];
   if (p === "/reports") return ["reportsOther", "reportsFinancial", "compliance", "items"];
   if (startsWith(p, "/reports/ledger")) return ["reportsFinancial"];
   const report = /^\/reports\/([^/]+)/.exec(p);

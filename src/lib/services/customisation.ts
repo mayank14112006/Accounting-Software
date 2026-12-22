@@ -151,6 +151,7 @@ export function getFeatureSwitches(db: AppDb, businessId: string): FeatureSwitch
     eInvoice: typeof parsed.eInvoice === "boolean" ? parsed.eInvoice : DEFAULT_FEATURE_SWITCHES.eInvoice,
     tds: typeof parsed.tds === "boolean" ? parsed.tds : DEFAULT_FEATURE_SWITCHES.tds,
     gettingPaid: typeof parsed.gettingPaid === "boolean" ? parsed.gettingPaid : DEFAULT_FEATURE_SWITCHES.gettingPaid,
+    insights: typeof parsed.insights === "boolean" ? parsed.insights : DEFAULT_FEATURE_SWITCHES.insights,
   };
 }
 

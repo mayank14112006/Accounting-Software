@@ -37,6 +37,8 @@ const SECTIONS = [
     items: [
       { key: "profit-loss", title: "Profit & Loss", desc: "Direct/indirect income, expenses & net profit", icon: TrendingUp },
       { key: "balance-sheet", title: "Balance Sheet", desc: "Assets vs liabilities, equity & current profit", icon: BarChart3 },
+      { key: "cost-centres", title: "Cost Centres", desc: "Income, expense and what is left for each cost centre", icon: TrendingUp },
+      { key: "budgets", title: "Budget against Actual", desc: "This year's budgets beside what was actually earned and spent", icon: Scale },
     ],
   },
   {
@@ -44,6 +46,7 @@ const SECTIONS = [
     items: [
       { key: "outstanding-receivable", title: "Receivables Aging", desc: "0–30 / 31–60 / 61–90 / 90+ overdue buckets", icon: Clock },
       { key: "outstanding-payable", title: "Payables Aging", desc: "Supplier bills pending & due dates", icon: Clock },
+      { key: "builder", title: "Report Builder", desc: "Your own report: choose columns, filters and grouping, compare periods, save it as a view", icon: FileSpreadsheet },
       { key: "sales-register", title: "Sales Register", desc: "Posted sales, BOS & credit notes with GST", icon: ReceiptText },
       { key: "purchase-register", title: "Purchase Register", desc: "Posted purchases & debit notes with ITC", icon: ShoppingCart },
       { key: "stock-summary", title: "Stock Summary", desc: "Weighted-average valuation & low stock", icon: Package },
@@ -72,7 +75,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => allows(pageRule(`/reports/${i.key}`), actor) && ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
+      (i) => allows(pageRule(`/reports/${i.key}`), actor) && (i.key !== "builder" || features.insights) && ((i.key !== "cost-centres" && i.key !== "budgets") || features.costCentres) && ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
     ),
   })).filter((s) => s.items.length > 0);
   return (

@@ -87,7 +87,10 @@ export function SettingsClient({
   initialUsers,
   isOwner = true,
   canSeeLog = true,
+  costCentresOn = false,
 }: {
+  /** Stage 9: shows the link to cost centres and budgets while that feature is switched on. */
+  costCentresOn?: boolean;
   /** Backup, restore, the owner password and users are for the owner only. */
   isOwner?: boolean;
   /** The edit log needs its own permission. */
@@ -430,6 +433,14 @@ export function SettingsClient({
               className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
             >
               Users &amp; Companies
+            </a>
+          )}
+          {costCentresOn && (
+            <a
+              href="/settings/cost-centres"
+              className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+            >
+              Cost Centres &amp; Budgets
             </a>
           )}
           <a

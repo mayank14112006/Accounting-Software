@@ -213,6 +213,10 @@ interface VoucherEntryClientProps {
   allowedTypes?: VoucherType[];
   /** Stage 8: kinds that will be sent for approval when this person saves them. */
   approvalTypes?: VoucherType[];
+  /** Stage 9: cost centres to choose from. Empty when the feature is off, and then nothing is shown. */
+  costCentres?: Array<{ id: string; name: string }>;
+  /** Stage 9: the cost centre already on the voucher being edited. */
+  initialCostCentreId?: string | null;
 }
 
 interface AltUnitOption {
@@ -392,7 +396,10 @@ export function VoucherEntryClient({
   godowns = [],
   allowedTypes,
   approvalTypes = [],
+  costCentres = [],
+  initialCostCentreId = null,
 }: VoucherEntryClientProps) {
+  const [costCentreId, setCostCentreId] = React.useState<string>(initialCostCentreId ?? "");
   const router = useRouter();
   const isEditing = Boolean(editVoucher);
   const activeRates = gstRateConfig?.activeRatesBps ?? [...DEFAULT_ACTIVE_GST_RATE_BPS];
@@ -1024,6 +1031,7 @@ export function VoucherEntryClient({
         ...(!isEditing && seriesId && !voucherNumber.trim() ? { seriesId } : {}),
         ...(!isEditing && prefill && isItemMode ? { sourceDocId: prefill.sourceDocId } : {}),
         narration: narration.trim() || null,
+        ...(costCentres.length > 0 ? { costCentreId: costCentreId || null } : {}),
         idempotencyKey,
         ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
         ...(allowExpiredRef.current ? { allowExpiredBatch: true } : {}),
@@ -1219,6 +1227,8 @@ export function VoucherEntryClient({
     parseLine,
     lineDefs,
     typeConfig,
+    costCentres,
+    costCentreId,
   ]);
 
   // Track whether the user has typed or changed anything so Esc/Cancel asks before discarding
@@ -2291,6 +2301,25 @@ export function VoucherEntryClient({
                   </Badge>
                 </div>
               </div>
+            </div>
+          )}
+
+          {costCentres.length > 0 && (
+            <div className="space-y-1 max-w-xs">
+              <Label htmlFor="vch-cost-centre">Cost centre</Label>
+              <select
+                id="vch-cost-centre"
+                value={costCentreId}
+                onChange={(e) => setCostCentreId(e.target.value)}
+                className="h-9 w-full rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm"
+              >
+                <option value="">None</option>
+                {costCentres.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

@@ -10,6 +10,7 @@ import { apiErrorResponse, assertMayChangeVoucher, requestActor, requireApiAuth 
 import { ForbiddenError } from "@/lib/accounting/errors.ts";
 import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
 import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
+import { setVoucherCostCentre } from "@/lib/services/cost-centres.ts";
 
 const ITEM_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
@@ -29,6 +30,8 @@ const editVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   reason: z.string().max(300).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
+  /** Stage 9: left out, the cost centre stays as it is; null clears it. */
+  costCentreId: z.string().max(60).optional().nullable(),
   allowExpiredBatch: z.boolean().optional(),
   customValues: z.record(z.unknown()).optional().nullable(),
   charges: z
@@ -136,7 +139,7 @@ export async function PUT(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = editVoucherSchema.parse(await req.json());
-    const { charges, customValues, ...rest } = body;
+    const { charges, customValues, costCentreId, ...rest } = body;
     const current = getVoucherDetail(db, businessId, id).voucher;
     assertMayChangeVoucher(current, voucherNeedsApproval(db, businessId, current.voucherType));
     const customisation = ITEM_TYPES.has(current.voucherType)
@@ -154,6 +157,7 @@ export async function PUT(req: NextRequest,
       enforceDateGuard: true,
       confirmUnusualDate: body.confirmUnusualDate,
     });
+    if (costCentreId !== undefined) setVoucherCostCentre(db, businessId, id, costCentreId);
     return NextResponse.json({ voucher });
   } catch (error) {
     return apiErrorResponse(error);

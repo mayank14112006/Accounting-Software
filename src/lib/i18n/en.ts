@@ -51,6 +51,7 @@ export const en = {
     counter: "Counter Billing",
     collect: "Getting Paid",
     approvals: "Approvals",
+    alerts: "Alerts & Rules",
     newMenu: "+ New",
     uploadFab: "Upload",
     searchPlaceholder: "Search parties, bills, items...",

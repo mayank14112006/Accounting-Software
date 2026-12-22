@@ -92,6 +92,8 @@ interface VoucherDetailProps {
   showJournal?: boolean;
   /** False when the signed-in person may not change or cancel this voucher. */
   canChange?: boolean;
+  /** Stage 9: the cost centre marked on the voucher; null when none or when the feature is off. */
+  costCentreName?: string | null;
 }
 
 /** How the line table looked before a bill remembered its own columns. */
@@ -118,6 +120,7 @@ export function VoucherDetailClient({
   sharePdf = null,
   showJournal = true,
   canChange = true,
+  costCentreName = null,
 }: VoucherDetailProps) {
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
@@ -207,6 +210,7 @@ export function VoucherDetailClient({
                 {party.name}
               </Link>
             )}
+            {costCentreName && <span>Cost centre: {costCentreName}</span>}
           </div>
         </div>
 

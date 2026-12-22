@@ -3,6 +3,7 @@ import { pageActor } from "@/lib/request-context.ts";
 import { can, canAny, maySeeCosts, permissionForVoucherType, voucherChangeRefusal } from "@/lib/permissions.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
+import { getVoucherCostCentre } from "@/lib/services/cost-centres.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
@@ -46,6 +47,7 @@ export default async function VoucherDetailPage({
       journalLines={maySeeCosts(actor) ? detail.journalLines : []}
       showJournal={maySeeCosts(actor)}
       canChange={changeRefusal === null}
+      costCentreName={getFeatureSwitches(db, businessId).costCentres ? (getVoucherCostCentre(db, detail.voucher.id)?.name ?? null) : null}
       allocations={detail.allocations}
       waUrl={waUrl}
       showGovernmentFiles={getFeatureSwitches(db, businessId).eInvoice && canAny(actor, ["sales", "compliance"])}

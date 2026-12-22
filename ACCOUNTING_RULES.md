@@ -168,3 +168,11 @@ Primary groups and standard ledgers seeded automatically:
 - Approval can never be side-stepped: while a kind of voucher needs approval, only an approver may post it in any other way (counter billing, uploads, recurring invoices, interest, TDS, stock counts) or change or cancel a posted one.
 - Each company is a separate set of books. Nothing is shared between companies except the people who may sign in. The invariants hold within each company on its own; there are no inter-company entries.
 - The edit log records the signed-in person for every entry, change and cancellation, and still cannot be changed or switched off.
+
+## 18. Insight and Automation (Stage 9)
+
+- The home-screen figures, reports from the report builder, alerts and budgets only read the books. None of them posts anything.
+- Sales in the trend, top customers and the report builder = sales invoices + bills of supply - credit notes; purchases = purchase bills - debit notes; posted vouchers only.
+- A cost centre is a label on a voucher. It never changes the voucher's journal lines, stock or bills. For any dates, the cost centres (with "Not assigned") add up to the Profit & Loss net profit.
+- Budget actual for an income ledger = credits less debits in the year to date; for an expense ledger = debits less credits. An expense is over budget when its actual is more than its budget.
+- A rule never sends anything and never posts anything. The most it does is place a reminder in the Getting Paid list, once per bill, for the user to send.

@@ -174,6 +174,58 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       voucher_id TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_approval_requests_status_stage8 ON approval_requests (business_id, status, requested_at)`,
+    // Stage 9: insight and automation (saved report views, cost centres, budgets, rules)
+    `CREATE TABLE IF NOT EXISTS report_views (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL COLLATE NOCASE,
+      definition_json TEXT NOT NULL,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_report_views_name_stage9 ON report_views (business_id, name)`,
+    `CREATE TABLE IF NOT EXISTS cost_centres (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL COLLATE NOCASE,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_cost_centres_name_stage9 ON cost_centres (business_id, name)`,
+    `CREATE TABLE IF NOT EXISTS voucher_cost_centres (
+      voucher_id TEXT PRIMARY KEY NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+      business_id TEXT NOT NULL,
+      cost_centre_id TEXT NOT NULL REFERENCES cost_centres(id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_voucher_cost_centres_centre_stage9 ON voucher_cost_centres (business_id, cost_centre_id)`,
+    `CREATE TABLE IF NOT EXISTS budgets (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      fy_start TEXT NOT NULL,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      cost_centre_id TEXT NOT NULL DEFAULT '',
+      amount_paise INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_budgets_stage9 ON budgets (business_id, fy_start, account_id, cost_centre_id)`,
+    `CREATE TABLE IF NOT EXISTS automation_rules (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      trigger_kind TEXT NOT NULL,
+      days INTEGER NOT NULL DEFAULT 0,
+      action_kind TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      last_run_date TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_automation_rules_stage9 ON automation_rules (business_id, trigger_kind, days, action_kind)`,
+    `CREATE TABLE IF NOT EXISTS rule_hits (
+      rule_id TEXT NOT NULL REFERENCES automation_rules(id) ON DELETE CASCADE,
+      subject_id TEXT NOT NULL,
+      hit_date TEXT NOT NULL,
+      PRIMARY KEY (rule_id, subject_id)
+    )`,
     // Stage 7: getting paid (reminders, recurring invoices, interest, view-only customer links)
     `CREATE TABLE IF NOT EXISTS reminder_log (
       id TEXT PRIMARY KEY NOT NULL,
