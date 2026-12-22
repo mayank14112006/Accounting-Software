@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Stage 2: Print designer** — Complete (23/23 test files / 117/117 tests, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). Next: **Stage 3: Reading bills and statements**.
+- **Stage 3: Reading bills and statements** — Complete (24/24 test files / 123/123 tests including a 500-operation invariant run with split bank lines and undo, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run). Next: **Stage 4: Sales and purchase cycle**.
+- **Stage 2: Print designer** — Complete (23/23 test files / 117/117 tests, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px).
 - **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
 - **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`).
 - **R1 (`caf077f`):** Close retest gaps (N1 to N13) — Complete.
@@ -164,6 +165,16 @@ Project build status across phases.
   - Checks run: `npm test` 23/23 files, 117/117 tests (the 500-operation invariant runs of Stage 0 and Stage 1 still pass; Stage 2 posts nothing to the books); `tsc --noEmit` 0 errors; `next build` clean.
   - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): created a template on the designer screen (3 copies with labels, HSN summary, received and balance) and saved it; a 40-line sales bill opened on the print page with 3 labelled copies, all 40 lines, the heading row set to repeat, totals after the last line and a page break between copies; switched the same bill to an A5 landscape template (page set to A5 landscape) and a 3 inch thermal template (80 mm wide, columns Item, Qty, Rate, Total); set the thermal template as always used for that customer and it was chosen again after reloading. The designer showed the preview beside the settings; at 390 px the designer had no sideways page scroll.
   - **Not tested:** real paper output. The page-break behaviour was checked from the page's print rules (repeating heading group, totals kept together, one copy per page), not by printing a 40-line bill on a printer or to PDF. Picture uploads, custom column widths, the transport box, terms and "You saved" were not clicked through in the browser (covered by Vitest for saving and amounts only). Templates for purchase, credit note and debit note were not opened in the browser.
+- **Stage 3: Reading bills and statements:**
+  - **Learns from corrections:** when a read bill is posted, the supplier picked for the printed name or GSTIN and the item or ledger picked for each printed line are remembered for that supplier (`bill_learned_mappings`). The supplier's next bill opens with the supplier, items and ledgers already filled in and says how many lines were filled from earlier bills.
+  - **PDF statements without AI:** a typed (not scanned) PDF statement is read here by its printed lines; money in or out is taken from the running balance, which also proves every line was read. Only when that check does not pass (or the PDF is scanned) is the AI reader used, as before. Same balance check, same review screen. Bank charges, interest and cash withdrawals are suggested by rule for PDF statements too.
+  - **Many bills at once:** the Upload & Review page shows "Bills to review" with counts of Ready, Needs attention and Failed, each a filter, and a "Review next bill" button. Ready means supplier and every line are known, the total adds up and it is not a repeat.
+  - **GSTR-2B matching** (Reports > GSTR-2B Matching): upload the portal's JSON or Excel file (or a CSV list); every supplier bill is shown as Matched, Amounts differ, Not in your books or Not filed by supplier, matched by GSTIN and bill number (ignoring punctuation, case and zeros in front of the number) with a ₹1 tolerance. Nothing is posted from this screen.
+  - **Split a bank line:** a Split button on each statement line shares it between several bills (of one or more parties), on-account amounts and ledgers. Each party gets its own receipt or payment so bills are settled properly; ledger parts go in one more voucher; together they equal the bank line. Undo cancels all of them.
+  - Added `src/lib/services/stage3-reading.test.ts` (6 tests) and the shared `test-kit.ts` (throwaway database, the five invariants per party, a random mix of operations each stage extends). The gate ran 500 random operations including split lines with bills, on-account parts and ledgers, ordinary bank imports, edits, cancellations and undo of the statement.
+  - Checks run: `npm test` 24/24 files, 123/123 tests; `tsc --noEmit` 0 errors; `next build` clean.
+  - Used in a browser on the production build (`localhost:3020`, throwaway database with 10,000 vouchers): a 3-line statement showed Balanced; the Split dialog shared a ₹2,500 receipt between a customer (₹2,400 on account) and Interest Received (₹100), showed "The parts add up to the bank amount", and posting made two receipts (₹2,400 and ₹100) with the line marked Posted; the GSTR-2B screen showed an uploaded statement with its counts and the bill "Not in your books"; the Reports page lists GSTR-2B Matching.
+  - **Not tested:** reading a real bank's PDF (the test uses a PDF built in the test with typical columns; banks print statements in many layouts and some will fall back to the AI reader); a real GSTR-2B download from the portal (the JSON and Excel layouts are built in the test from the published field names); the "Bills to review" counts and the learned-lines note in the browser (reading a bill needs an AI key, so these are covered by Vitest only); the timing targets "20-line bill and 200-line statement reviewed and posted in under two minutes" were not timed with a person; the files in the browser check were sent to the app's own upload address from the page rather than through the file picker.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -173,7 +184,7 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
 ### Pending in Round 4
-- **Stage 3+:** Bill/statement learning & GSTR-2B matching, sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
+- **Stage 4+:** Sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
 
 ### Minor notes
 - N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
@@ -190,6 +201,13 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of Stage 3
+- A purchase line posted to a direct-expense ledger such as Freight Inward lowers gross profit, so gross profit is then sales minus returns minus cost of goods sold minus that expense. This was already so before Stage 3 (bill review and purchase entry both allow it).
+- PDF statements are read without AI only when each line carries an amount and a running balance; statements without a balance column go to the AI reader.
+- GSTR-2B matching covers supplier invoices (B2B). Credit and debit notes, imports and amendments in the file are not compared.
+- A split bank line needs at least two parts and at most 30. A part cannot be negative, so a receipt that arrived net of a deduction is entered as the amount received.
+- The list of uploads is not paged.
 
 ### Known limits of Stage 2
 - Pictures in a template must be PNG, JPG or WebP and smaller than 300 KB each.

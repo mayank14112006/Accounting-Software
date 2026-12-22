@@ -21,7 +21,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
-import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
+import { formatDateDDMMYYYY, formatINR, parseRupeesToPaise } from "@/lib/accounting/money";
+import { Split, Trash2 } from "lucide-react";
 
 interface AccountOption {
   id: string;
@@ -46,6 +47,7 @@ interface BankRowItem {
   confidenceBps: number;
   reviewStatus: string;
   postedVoucherId: string | null;
+  rawJson?: string | null;
 }
 
 interface BatchInfo {
@@ -101,6 +103,7 @@ export function BankReviewClient({
   const [busy, setBusy] = React.useState(false);
   const [confirmUndoOpen, setConfirmUndoOpen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [splitRow, setSplitRow] = React.useState<BankRowItem | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
   const accountOptions = React.useMemo<ComboboxOption[]>(
     () => accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName })),
@@ -699,6 +702,16 @@ export function BankReviewClient({
                         >
                           {en.uploads.review.skipBtn}
                         </Button>
+                        <Button
+                          size="sm"
+                          variant={splitCount(row) > 0 ? "default" : "ghost"}
+                          className="h-7 px-2 text-[11px]"
+                          title="Share this line between several bills or ledgers"
+                          onClick={() => setSplitRow(row)}
+                        >
+                          <Split className="h-3 w-3" />
+                          <span>{splitCount(row) > 0 ? `Split in ${splitCount(row)}` : "Split"}</span>
+                        </Button>
                       </div>
                     )}
                   </TableCell>
@@ -727,7 +740,7 @@ export function BankReviewClient({
                   <TableCell>
                     <Select
                       className="h-7 text-xs w-28"
-                      disabled={isPosted}
+                      disabled={isPosted || splitCount(row) > 0}
                       value={row.suggestedVoucherType ?? (isCredit ? "receipt" : "payment")}
                       onChange={(e) =>
                         void patchRow(row.id, { suggestedVoucherType: e.target.value })
@@ -750,14 +763,19 @@ export function BankReviewClient({
                           placeholder="Search ledger..."
                           initialOptions={accountOptions.slice(0, 25)}
                           onSearch={searchAccounts}
-                          disabled={isPosted}
+                          disabled={isPosted || splitCount(row) > 0}
                           onSelect={(val) => {
                             if (!val) return;
                             void patchRow(row.id, { suggestedAccountId: val }, row.narration);
                           }}
                         />
                       </div>
-                      {!isPosted && row.suggestedPartyId && (() => {
+                      {splitCount(row) > 0 && (
+                        <div className="text-[10px] text-[var(--color-muted-foreground)] px-1">
+                          Shared between {splitCount(row)} parts. Open Split to change.
+                        </div>
+                      )}
+                      {!isPosted && splitCount(row) === 0 && row.suggestedPartyId && (() => {
                         const rowVType = row.suggestedVoucherType ?? (isCredit ? "receipt" : "payment");
                         const targetDir = rowVType === "receipt" ? "receivable" : rowVType === "payment" ? "payable" : null;
                         const matchingBills = (openBillsByParty[row.suggestedPartyId] ?? []).filter(
@@ -809,6 +827,22 @@ export function BankReviewClient({
         </Table>
       </Card>
 
+      {splitRow && (
+        <SplitDialog
+          row={splitRow}
+          asOfDate={(() => {
+            // Bills raised after the bank date can be settled too, as on the row itself.
+            const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+            return today > splitRow.txnDate ? today : splitRow.txnDate;
+          })()}
+          onClose={() => setSplitRow(null)}
+          onSave={async (parts) => {
+            await patchRow(splitRow.id, { splits: parts });
+            setSplitRow(null);
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={confirmUndoOpen}
         title="Undo import"
@@ -819,6 +853,298 @@ export function BankReviewClient({
         onConfirm={() => void executeUndo()}
         onCancel={() => setConfirmUndoOpen(false)}
       />
+    </div>
+  );
+}
+
+interface SplitPartDraft {
+  key: string;
+  kind: "party" | "ledger";
+  partyId: string;
+  partyName: string;
+  billId: string;
+  accountId: string;
+  accountName: string;
+  amount: string;
+}
+
+interface SplitPartSaved {
+  partyId?: string | null;
+  billReferenceId?: string | null;
+  accountId?: string | null;
+  amountPaise: number;
+}
+
+function savedSplits(row: BankRowItem): SplitPartSaved[] {
+  if (!row.rawJson) return [];
+  try {
+    const meta = JSON.parse(row.rawJson) as { splits?: SplitPartSaved[] };
+    return Array.isArray(meta?.splits) ? meta.splits : [];
+  } catch {
+    return [];
+  }
+}
+
+function splitCount(row: BankRowItem): number {
+  return savedSplits(row).length;
+}
+
+const partKey = () => Math.random().toString(36).slice(2, 10);
+
+/** Shares one bank line between several bills of one or more parties, or several ledgers. */
+function SplitDialog({
+  row,
+  asOfDate,
+  onClose,
+  onSave,
+}: {
+  row: BankRowItem;
+  asOfDate: string;
+  onClose: () => void;
+  onSave: (parts: SplitPartSaved[] | null) => Promise<void>;
+}) {
+  const isInflow = row.creditPaise > 0;
+  const total = isInflow ? row.creditPaise : row.debitPaise;
+  const existing = React.useMemo(() => savedSplits(row), [row]);
+  const [parts, setParts] = React.useState<SplitPartDraft[]>(() =>
+    existing.length > 0
+      ? existing.map((p) => ({
+          key: partKey(),
+          kind: p.partyId ? "party" : "ledger",
+          partyId: p.partyId ?? "",
+          partyName: p.partyId ? "Chosen party" : "",
+          billId: p.billReferenceId ?? "",
+          accountId: p.accountId ?? "",
+          accountName: p.accountId ? "Chosen ledger" : "",
+          amount: String(p.amountPaise / 100),
+        }))
+      : [
+          { key: partKey(), kind: "party", partyId: "", partyName: "", billId: "", accountId: "", accountName: "", amount: "" },
+          { key: partKey(), kind: "ledger", partyId: "", partyName: "", billId: "", accountId: "", accountName: "", amount: "" },
+        ]
+  );
+  const [billsByParty, setBillsByParty] = React.useState<
+    Record<string, Array<{ id: string; refNumber: string; pendingAmountPaise: number }>>
+  >({});
+  const [saving, setSaving] = React.useState(false);
+  const [localError, setLocalError] = React.useState<string | null>(null);
+
+  const patchPart = (key: string, patch: Partial<SplitPartDraft>) =>
+    setParts((p) => p.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+
+  const loadBills = React.useCallback(
+    async (partyId: string) => {
+      if (!partyId || billsByParty[partyId]) return;
+      const qs = new URLSearchParams({
+        asOfDate,
+        direction: isInflow ? "receivable" : "payable",
+        excludeCredits: "true",
+      });
+      const res = await fetch(`/api/parties/${partyId}/open-bills?${qs.toString()}`);
+      const data = res.ok ? await res.json() : { bills: [] };
+      setBillsByParty((prev) => ({ ...prev, [partyId]: data.bills ?? [] }));
+    },
+    [asOfDate, isInflow, billsByParty]
+  );
+
+  React.useEffect(() => {
+    for (const p of existing) if (p.partyId) void loadBills(p.partyId);
+    // Bills for parts saved earlier are loaded once when the dialog opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const searchParties = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/parties?limit=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { parties: Array<{ id: string; name: string; type: string }> };
+    return data.parties.map((p) => ({ value: p.id, label: p.name, sublabel: p.type }));
+  }, []);
+  const searchLedgers = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/accounts?onlyNonParty=true&limit=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { accounts: Array<{ id: string; name: string; groupName: string }> };
+    return data.accounts.map((a) => ({ value: a.id, label: a.name, sublabel: a.groupName }));
+  }, []);
+
+  const paiseOf = (text: string): number => {
+    try {
+      return text.trim() ? parseRupeesToPaise(text) : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const allocated = parts.reduce((s, p) => s + paiseOf(p.amount), 0);
+  const remaining = total - allocated;
+
+  const save = async () => {
+    setLocalError(null);
+    const out: SplitPartSaved[] = [];
+    for (const [i, p] of parts.entries()) {
+      const amountPaise = paiseOf(p.amount);
+      if (amountPaise <= 0) return setLocalError(`Part ${i + 1}: enter an amount greater than zero.`);
+      if (p.kind === "party") {
+        if (!p.partyId) return setLocalError(`Part ${i + 1}: choose a party.`);
+        out.push({ partyId: p.partyId, billReferenceId: p.billId || null, amountPaise });
+      } else {
+        if (!p.accountId) return setLocalError(`Part ${i + 1}: choose a ledger.`);
+        out.push({ accountId: p.accountId, amountPaise });
+      }
+    }
+    if (out.length < 2) return setLocalError("A split needs at least two parts.");
+    if (remaining !== 0) return setLocalError("The parts must add up to the bank amount.");
+    setSaving(true);
+    try {
+      await onSave(out);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Split bank line">
+      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold">Split this bank line</h2>
+          <p className="text-xs text-[var(--color-muted-foreground)]">
+            {formatDateDDMMYYYY(row.txnDate)} · {row.narration} · {isInflow ? "Money in" : "Money out"}{" "}
+            <span className="font-medium text-[var(--color-foreground)]">{formatINR(total)}</span>
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          {parts.map((p, i) => (
+            <div key={p.key} className="grid grid-cols-1 sm:grid-cols-[110px_minmax(0,1fr)_minmax(0,1fr)_110px_32px] gap-2 items-center">
+              <Select
+                className="h-8 text-xs"
+                aria-label={`Part ${i + 1} goes to`}
+                value={p.kind}
+                onChange={(e) => patchPart(p.key, { kind: e.target.value as SplitPartDraft["kind"], partyId: "", partyName: "", billId: "", accountId: "", accountName: "" })}
+              >
+                <option value="party">Party</option>
+                <option value="ledger">Ledger</option>
+              </Select>
+              {p.kind === "party" ? (
+                <>
+                  <SearchCombobox
+                    value={p.partyId}
+                    selectedLabel={p.partyName}
+                    placeholder="Search party..."
+                    inputClassName="h-8 text-xs"
+                    onSearch={searchParties}
+                    onSelect={(val, opt) => {
+                      patchPart(p.key, { partyId: val, partyName: opt?.label ?? "", billId: "" });
+                      void loadBills(val);
+                    }}
+                  />
+                  <Select
+                    className="h-8 text-xs"
+                    aria-label={`Part ${i + 1} bill`}
+                    value={p.billId}
+                    disabled={!p.partyId}
+                    onChange={(e) => {
+                      const bill = (billsByParty[p.partyId] ?? []).find((b) => b.id === e.target.value);
+                      patchPart(p.key, {
+                        billId: e.target.value,
+                        ...(bill && !p.amount.trim() ? { amount: String(Math.min(bill.pendingAmountPaise, Math.max(0, remaining)) / 100) } : {}),
+                      });
+                    }}
+                  >
+                    <option value="">On account (no bill)</option>
+                    {(billsByParty[p.partyId] ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.refNumber} ({formatINR(b.pendingAmountPaise)})
+                      </option>
+                    ))}
+                  </Select>
+                </>
+              ) : (
+                <div className="sm:col-span-2">
+                  <SearchCombobox
+                    value={p.accountId}
+                    selectedLabel={p.accountName}
+                    placeholder="Search ledger..."
+                    inputClassName="h-8 text-xs"
+                    onSearch={searchLedgers}
+                    onSelect={(val, opt) => patchPart(p.key, { accountId: val, accountName: opt?.label ?? "" })}
+                  />
+                </div>
+              )}
+              <Input
+                className="h-8 text-xs tabular-nums-money"
+                aria-label={`Part ${i + 1} amount in rupees`}
+                inputMode="decimal"
+                placeholder="0.00"
+                value={p.amount}
+                onChange={(e) => patchPart(p.key, { amount: e.target.value })}
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                aria-label={`Remove part ${i + 1}`}
+                disabled={parts.length <= 2}
+                onClick={() => setParts((prev) => prev.filter((x) => x.key !== p.key))}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setParts((prev) => [
+                ...prev,
+                { key: partKey(), kind: "party", partyId: "", partyName: "", billId: "", accountId: "", accountName: "", amount: remaining > 0 ? String(remaining / 100) : "" },
+              ])
+            }
+          >
+            Add part
+          </Button>
+          <span className={remaining === 0 ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}>
+            {remaining === 0
+              ? "The parts add up to the bank amount."
+              : remaining > 0
+                ? `${formatINR(remaining)} still to share out.`
+                : `${formatINR(-remaining)} more than the bank amount.`}
+          </span>
+        </div>
+
+        {localError && (
+          <div role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+            {localError}
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--color-border)]">
+          {existing.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onSave(null);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              Remove the split
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button size="sm" disabled={saving || remaining !== 0} onClick={() => void save()}>
+            {saving ? "Saving..." : "Save split"}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

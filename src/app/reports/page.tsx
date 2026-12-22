@@ -51,6 +51,7 @@ const SECTIONS = [
     title: "GST & Accountant Exports",
     items: [
       { key: "gst-summary", title: "GST Summary (GSTR-1 / 3B / HSN)", desc: "B2B, B2C, ITC, net payable & HSN table", icon: FileSpreadsheet },
+      { key: "gstr2b", title: "GSTR-2B Matching", desc: "Compare purchase bills with what suppliers filed", icon: FileSpreadsheet },
     ],
   },
 ];
@@ -63,7 +64,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => (i.key !== "stock-summary" || features.stock) && (i.key !== "gst-summary" || features.gst)
+      (i) => (i.key !== "stock-summary" || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b") || features.gst)
     ),
   })).filter((s) => s.items.length > 0);
   return (

@@ -12,6 +12,18 @@ const patchRowSchema = z.object({
   reviewStatus: z.enum(["pending", "confirmed", "skipped"]).optional(),
   saveRulePattern: z.string().max(160).optional().nullable(),
   reconcileBillId: z.string().optional().nullable(),
+  splits: z
+    .array(
+      z.object({
+        partyId: z.string().optional().nullable(),
+        billReferenceId: z.string().optional().nullable(),
+        accountId: z.string().optional().nullable(),
+        amountPaise: z.number().int().positive(),
+      })
+    )
+    .max(30)
+    .optional()
+    .nullable(),
 });
 
 export async function PATCH(req: NextRequest,

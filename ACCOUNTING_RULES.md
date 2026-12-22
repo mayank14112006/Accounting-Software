@@ -126,3 +126,9 @@ Primary groups and standard ledgers seeded automatically:
 - **Discount %** is converted to a rupee discount on the line (rounded to the paisa) and then treated exactly like a typed discount.
 - **Numbering:** each voucher type may have several series; each series counts on its own and, when set to restart yearly, restarts at its start number in each financial year.
 - The five invariants hold whatever is configured; the Stage 1 gate test runs 500 mixed operations with random custom fields, calculated quantities, charges and free quantities and checks every invariant per party.
+
+## 12. Reading Bills and Statements (Stage 3)
+
+- A bank line split into parts posts vouchers that together equal the line exactly: one receipt or payment per party (each bill part settles that bill; any other party part is kept on account) and one voucher for the ledger parts. Parts must add up to the bank line before the split can be saved.
+- A PDF statement read without AI is accepted only when opening balance plus credits minus debits equals the closing balance and every line moves the balance by its own amount.
+- GSTR-2B matching, learned mappings and the bill review queue never post to the books.

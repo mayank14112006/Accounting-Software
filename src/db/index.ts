@@ -131,6 +131,20 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 3: what was learned from corrected bills
+    `CREATE TABLE IF NOT EXISTS bill_learned_mappings (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      party_id TEXT REFERENCES parties(id) ON DELETE CASCADE,
+      source_key TEXT NOT NULL,
+      target_party_id TEXT REFERENCES parties(id) ON DELETE CASCADE,
+      item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+      account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+      hits INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_bill_learned_lookup ON bill_learned_mappings (business_id, kind, party_id, source_key)`,
     // Stage 2: print designer
     `CREATE TABLE IF NOT EXISTS print_templates (
       id TEXT PRIMARY KEY NOT NULL,

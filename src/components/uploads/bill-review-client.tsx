@@ -89,6 +89,8 @@ interface EditableLine {
   gstRateBps: string;
   confidence: number;
   bbox?: BBox;
+  /** Which read line this row started from (absent for rows added by hand). */
+  sourceIndex?: number;
 }
 
 interface BillReviewClientProps {
@@ -134,7 +136,9 @@ interface BillReviewClientProps {
       };
       fieldBoxes?: Record<string, BBox>;
     } | null;
-    lineMatches: Array<{ itemId: string | null; score: number }>;
+    lineMatches: Array<{ itemId: string | null; score: number; accountId?: string | null; learned?: boolean }>;
+    learnedLineCount?: number;
+    refs?: { parties: PartyOption[]; items: ItemOption[]; accounts: AccountOption[] };
   };
   businessStateCode: string;
   initialParties: PartyOption[];
@@ -178,13 +182,15 @@ export function BillReviewClient({
   const [doc, setDoc] = React.useState(initialDoc);
 
   const partyCacheRef = React.useRef<Map<string, PartyOption>>(
-    new Map(initialParties.map((p) => [p.id, p]))
+    new Map([...initialParties, ...(initialDoc.refs?.parties ?? [])].map((p) => [p.id, p]))
   );
   const itemCacheRef = React.useRef<Map<string, ItemOption>>(
-    new Map(initialItems.map((i) => [i.id, i]))
+    new Map([...initialItems, ...(initialDoc.refs?.items ?? [])].map((i) => [i.id, i]))
   );
   const accountCacheRef = React.useRef<Map<string, AccountOption>>(
-    new Map([...initialPurchaseAccounts, ...initialSalesAccounts].map((a) => [a.id, a]))
+    new Map(
+      [...initialPurchaseAccounts, ...initialSalesAccounts, ...(initialDoc.refs?.accounts ?? [])].map((a) => [a.id, a])
+    )
   );
 
   const [partyList, setPartyList] = React.useState<PartyOption[]>(initialParties);
@@ -210,7 +216,8 @@ export function BillReviewClient({
     return initialDoc.parsedBill.lines.map((l, idx) => ({
       key: `ln_${idx}_${Math.random().toString(36).slice(2, 7)}`,
       itemId: initialDoc.lineMatches[idx]?.itemId ?? "",
-      accountId: "",
+      accountId: initialDoc.lineMatches[idx]?.accountId ?? "",
+      sourceIndex: idx,
       name: l.name,
       hsnSac: l.hsnSac ?? "",
       qty: String(l.qty),
@@ -272,6 +279,9 @@ export function BillReviewClient({
       const data = await res.json();
       setBatch(data.batch);
       setDoc(data.doc);
+      for (const p of data.doc.refs?.parties ?? []) partyCacheRef.current.set(p.id, p);
+      for (const it of data.doc.refs?.items ?? []) itemCacheRef.current.set(it.id, it);
+      for (const a of data.doc.refs?.accounts ?? []) accountCacheRef.current.set(a.id, a);
       if (data.batch.status === "ready_to_review" && data.doc.parsedBill) {
         setPartyId(data.doc.matchedPartyId ?? "");
         setBillNumber(data.doc.parsedBill.billNumber ?? "");
@@ -295,7 +305,8 @@ export function BillReviewClient({
             ) => ({
               key: `ln_${i}_${Math.random().toString(36).slice(2, 7)}`,
               itemId: data.doc.lineMatches[i]?.itemId ?? "",
-              accountId: "",
+              accountId: data.doc.lineMatches[i]?.accountId ?? "",
+              sourceIndex: i,
               name: l.name,
               hsnSac: l.hsnSac ?? "",
               qty: String(l.qty),
@@ -599,6 +610,7 @@ export function BillReviewClient({
             rateTenK: parseRateToTenK(l.rate || "0"),
             discountPaise: parseRupeesToPaise(l.discount || "0"),
             gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0,
+            ...(typeof l.sourceIndex === "number" ? { sourceLineIndex: l.sourceIndex } : {}),
           })),
         }),
       });
@@ -945,6 +957,11 @@ export function BillReviewClient({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[var(--color-foreground)]">
                   Line items ({lines.length})
+                  {(doc.learnedLineCount ?? 0) > 0 && (
+                    <span className="ml-2 font-normal text-[var(--color-success)]">
+                      {doc.learnedLineCount} filled in from this supplier&apos;s earlier bills
+                    </span>
+                  )}
                 </span>
                 <Button
                   type="button"

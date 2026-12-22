@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { extractPdfLines, parsePdfStatementLines } from "../bank/pdf-statement.ts";
+import { learnFromPostedBill, lookupLearnedLines, lookupLearnedSupplier } from "./bill-learning.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { attachments, businesses } from "@/db/schema/core.ts";
 import { accounts, parties, vouchers } from "@/db/schema/accounting.ts";
@@ -255,6 +257,11 @@ export async function processBillExtraction(
       { name: data.partyName, gstin: data.partyGstin },
       allParties
     );
+    // A supplier the user picked by hand on an earlier bill is recognised from then on.
+    if (!partyMatch.partyId) {
+      const learnedPartyId = lookupLearnedSupplier(db, params.businessId, data.partyName, data.partyGstin);
+      if (learnedPartyId) partyMatch.partyId = learnedPartyId;
+    }
 
     // Duplicate check by (party + bill number)
     let duplicateOfVoucherId: string | null = null;
@@ -416,19 +423,6 @@ export async function processBankPdfUpload(
       .run();
   }
 
-  const usage = getAiUsageSummary(db, params.businessId);
-  if (usage.limitReached) {
-    db.update(uploadBatches)
-      .set({
-        status: "failed_retry",
-        errorMessage: `Daily AI document limit reached (${usage.docsUsedToday}/${usage.dailyLimit}).`,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(uploadBatches.id, batchId))
-      .run();
-    return { batchId, status: "failed_retry" as const };
-  }
-
   const pdfRes = await extractPdfText(params.buffer, params.password);
   if (pdfRes.needsPassword) {
     db.update(uploadBatches)
@@ -444,25 +438,69 @@ export async function processBankPdfUpload(
     return { batchId, status: "failed_retry" as const };
   }
 
+  // Stage 3: a typed (not scanned) statement is read here, without AI, whenever its running
+  // balance proves that every line was read. Anything else goes to the AI reader as before.
+  const localLines = pdfRes.isScanned ? null : await extractPdfLines(params.buffer, params.password);
+  const local = localLines ? parsePdfStatementLines(localLines) : null;
+  const useLocal = local !== null && local.balanceCheckPassed;
+
+  if (!useLocal) {
+    const usage = getAiUsageSummary(db, params.businessId);
+    if (usage.limitReached) {
+      db.update(uploadBatches)
+        .set({
+          status: "failed_retry",
+          errorMessage: `Daily AI document limit reached (${usage.docsUsedToday}/${usage.dailyLimit}).`,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(uploadBatches.id, batchId))
+        .run();
+      return { batchId, status: "failed_retry" as const };
+    }
+  }
+
   try {
-    const aiCfg = getGeminiConfig(db, params.businessId);
-    const { data, meta } = await extractBankPdfWithGemini({
-      buffer: params.buffer,
-      extractedText: pdfRes.isScanned ? null : pdfRes.text,
-      fetchImpl: params.fetchImpl,
-      apiKeyOverride: aiCfg.apiKey,
-      modelOverride: aiCfg.model,
-    });
-    logAiUsage(db, {
-      businessId: params.businessId,
-      model: meta.model,
-      batchId,
-      inputTokens: meta.inputTokens,
-      outputTokens: meta.outputTokens,
-      status: meta.retried ? "retry" : "success",
-    });
+    let data: Awaited<ReturnType<typeof extractBankPdfWithGemini>>["data"];
+    if (useLocal) {
+      data = {
+        rows: local.rows.map((r) => ({
+          date: r.txnDate,
+          narration: r.narration,
+          referenceNo: null,
+          debit: r.debitPaise / 100,
+          credit: r.creditPaise / 100,
+          balance: r.balancePaise / 100,
+        })),
+        openingBalance: local.openingBalancePaise !== null ? local.openingBalancePaise / 100 : null,
+        closingBalance: local.closingBalancePaise !== null ? local.closingBalancePaise / 100 : null,
+      } as typeof data;
+    } else {
+      const aiCfg = getGeminiConfig(db, params.businessId);
+      const res = await extractBankPdfWithGemini({
+        buffer: params.buffer,
+        extractedText: pdfRes.isScanned ? null : pdfRes.text,
+        fetchImpl: params.fetchImpl,
+        apiKeyOverride: aiCfg.apiKey,
+        modelOverride: aiCfg.model,
+      });
+      data = res.data;
+      logAiUsage(db, {
+        businessId: params.businessId,
+        model: res.meta.model,
+        batchId,
+        inputTokens: res.meta.inputTokens,
+        outputTokens: res.meta.outputTokens,
+        status: res.meta.retried ? "retry" : "success",
+      });
+    }
 
     const suspenseAcc = getAccountByCode(db, params.businessId, "SUSPENSE");
+    const findAccountId = (code: string): string | undefined =>
+      db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(and(eq(accounts.businessId, params.businessId), eq(accounts.code, code)))
+        .get()?.id;
     const activeRules = db
       .select()
       .from(bankRules)
@@ -523,6 +561,13 @@ export async function processBankPdfUpload(
         rules: activeRules,
         parties: partyList,
         suspenseAccountId: suspenseAcc.id,
+        // Bank charges, interest and cash withdrawals are suggested without AI, as for CSV and Excel.
+        builtinAccounts: {
+          bankChargesAccountId: findAccountId("BANK_CHARGES"),
+          interestPaidAccountId: findAccountId("INTEREST_PAID"),
+          interestReceivedAccountId: findAccountId("INTEREST_RECEIVED"),
+          cashAccountId: findAccountId("CASH"),
+        },
       });
       if (match.matchSource !== "suspense") matchedRows += 1;
       totalDr += debitPaise;
@@ -709,17 +754,71 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
     }
   }
 
-  const lineMatches = parsedBill
+  const fuzzyMatches = parsedBill
     ? parsedBill.lines.map((l) => matchExtractedItem({ name: l.name, hsnSac: l.hsnSac }, allItems))
     : [];
+
+  // Stage 3: what was corrected on this supplier's earlier bills is filled in first.
+  const matchedPartyId =
+    doc.matchedPartyId ??
+    (parsedBill ? lookupLearnedSupplier(db, businessId, parsedBill.partyName, parsedBill.partyGstin) : null);
+  const learned =
+    parsedBill && matchedPartyId
+      ? lookupLearnedLines(db, businessId, matchedPartyId, parsedBill.lines.map((l) => l.name))
+      : [];
+  const lineMatches = fuzzyMatches.map((m, i) => {
+    const known = learned[i];
+    if (known?.itemId) return { itemId: known.itemId, score: 1, accountId: null as string | null, learned: true };
+    if (known?.accountId) return { itemId: null, score: 1, accountId: known.accountId as string | null, learned: true };
+    return { ...m, accountId: null as string | null, learned: false };
+  });
+
+  // Names for anything pre-filled, so the screen can show them without another search.
+  const refItemIds = [...new Set(lineMatches.map((m) => m.itemId).filter((x): x is string => Boolean(x)))];
+  const refAccountIds = [...new Set(lineMatches.map((m) => m.accountId).filter((x): x is string => Boolean(x)))];
+  const refs = {
+    parties: matchedPartyId
+      ? db
+          .select({ id: parties.id, name: parties.name, stateCode: parties.stateCode })
+          .from(parties)
+          .where(eq(parties.id, matchedPartyId))
+          .all()
+      : [],
+    items: refItemIds.length
+      ? db
+          .select({
+            id: items.id,
+            name: items.name,
+            hsnSac: items.hsnSac,
+            gstRateBps: items.gstRateBps,
+            baseUnitId: items.baseUnitId,
+            purchaseRateTenK: items.purchaseRateTenK,
+            saleRateTenK: items.saleRateTenK,
+          })
+          .from(items)
+          .where(and(eq(items.businessId, businessId), inArray(items.id, refItemIds)))
+          .all()
+      : [],
+    accounts: refAccountIds.length
+      ? db
+          .select({ id: accounts.id, name: accounts.name })
+          .from(accounts)
+          .where(and(eq(accounts.businessId, businessId), inArray(accounts.id, refAccountIds)))
+          .all()
+          .map((a) => ({ ...a, groupName: "" }))
+      : [],
+  };
 
   return {
     batch: { ...batch, fileName: att.originalName, mimeType: att.mimeType },
     doc: {
       ...doc,
+      matchedPartyId,
       hasTotalMismatch: doc.hasTotalMismatch === 1,
       parsedBill,
       lineMatches,
+      learnedLineCount: lineMatches.filter((m) => m.learned).length,
+      refs,
     },
     businessStateCode: biz.stateCode,
   };
@@ -748,6 +847,8 @@ export function confirmAndPostExtractedBill(
       taxability?: "taxable" | "exempt" | "nil_rated" | "non_gst";
       gstRateBps: number;
       cessRateBps?: number;
+      /** Which read line this posted line came from, so the correction can be remembered. */
+      sourceLineIndex?: number | null;
     }>;
   }
 ) {
@@ -827,6 +928,26 @@ export function confirmAndPostExtractedBill(
     newValue: { voucherId: result.voucher.id, voucherNumber: result.voucher.voucherNumber },
   });
 
+  // Stage 3: remember the supplier, item and ledger choices for this supplier's next bill.
+  try {
+    const read = doc.aiRawJson ? extractedBillSchema.safeParse(JSON.parse(doc.aiRawJson)) : null;
+    const readBill = read?.success ? read.data : null;
+    learnFromPostedBill(db, businessId, {
+      partyId: payload.partyId,
+      printedPartyName: readBill?.partyName,
+      printedGstin: readBill?.partyGstin,
+      lines: payload.lines
+        .filter((l) => typeof l.sourceLineIndex === "number" && readBill?.lines[l.sourceLineIndex!])
+        .map((l) => ({
+          printedName: readBill!.lines[l.sourceLineIndex!]!.name,
+          itemId: l.itemId,
+          accountId: l.accountId,
+        })),
+    });
+  } catch {
+    // Remembering is a convenience; it must never stop a bill that has been posted.
+  }
+
   return result;
 }
 
@@ -854,6 +975,38 @@ export function listRecentBillBatches(db: AppDb, businessId: string) {
     .orderBy(desc(uploadBatches.createdAt))
     .all()
     .map((r) => ({ ...r.batch, fileName: r.fileName }));
+}
+
+export type BillQueueState = "ready" | "attention" | "failed" | "reading" | "done";
+
+/**
+ * Sorts every uploaded bill into what the user has to do with it: ready to post as read, needs a
+ * look (something unmatched, a total that does not add up, a repeat, or typing by hand), failed
+ * to read, still being read, or already dealt with.
+ */
+export function getBillQueue(db: AppDb, businessId: string) {
+  const states: Record<string, BillQueueState> = {};
+  const counts = { ready: 0, attention: 0, failed: 0, reading: 0 };
+  for (const b of listRecentBillBatches(db, businessId)) {
+    let state: BillQueueState;
+    if (b.status === "failed_retry") state = "failed";
+    else if (b.status === "uploaded" || b.status === "reading") state = "reading";
+    else if (b.status === "needs_manual_entry") state = "attention";
+    else if (b.status === "ready_to_review") {
+      try {
+        const d = getBillBatchDetail(db, businessId, b.id).doc;
+        const allLinesKnown =
+          d.lineMatches.length > 0 && d.lineMatches.every((m) => Boolean(m.itemId) || Boolean(m.accountId));
+        state =
+          d.matchedPartyId && allLinesKnown && !d.hasTotalMismatch && !d.duplicateOfVoucherId ? "ready" : "attention";
+      } catch {
+        state = "attention";
+      }
+    } else state = "done";
+    states[b.id] = state;
+    if (state !== "done") counts[state] += 1;
+  }
+  return { states, counts };
 }
 
 // Re-export unused bankAccounts check cleanly

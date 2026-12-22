@@ -52,14 +52,25 @@ interface UploadsClientProps {
   initialBanks: BankOption[];
   initialBatches: BatchRow[];
   initialAiUsage: AiUsageInfo;
+  billQueue?: {
+    states: Record<string, "ready" | "attention" | "failed" | "reading" | "done">;
+    counts: { ready: number; attention: number; failed: number; reading: number };
+  };
 }
 
 export function UploadsClient({
   initialBanks,
   initialBatches,
   initialAiUsage,
+  billQueue,
 }: UploadsClientProps) {
   const router = useRouter();
+  const [queueFilter, setQueueFilter] = React.useState<"all" | "ready" | "attention" | "failed">("all");
+  const shownBatches =
+    queueFilter === "all" ? initialBatches : initialBatches.filter((b) => billQueue?.states[b.id] === queueFilter);
+  const nextToReview =
+    initialBatches.find((b) => billQueue?.states[b.id] === "ready") ??
+    initialBatches.find((b) => billQueue?.states[b.id] === "attention");
   const [uploadKind, setUploadKind] = React.useState<"bank_statement" | "bill">("bank_statement");
   const [banks, setBanks] = React.useState(initialBanks);
   const [bankAccountId, setBankAccountId] = React.useState(initialBanks[0]?.id ?? "");
@@ -387,6 +398,42 @@ export function UploadsClient({
         </CardContent>
       </Card>
 
+      {/* Bills waiting for review */}
+      {billQueue && billQueue.counts.ready + billQueue.counts.attention + billQueue.counts.failed + billQueue.counts.reading > 0 && (
+        <Card>
+          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-sm text-[var(--color-foreground)]">Bills to review</span>
+              {(
+                [
+                  ["ready", "Ready", billQueue.counts.ready],
+                  ["attention", "Needs attention", billQueue.counts.attention],
+                  ["failed", "Failed", billQueue.counts.failed],
+                ] as const
+              ).map(([key, label, count]) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  variant={queueFilter === key ? "default" : "outline"}
+                  aria-pressed={queueFilter === key}
+                  onClick={() => setQueueFilter(queueFilter === key ? "all" : key)}
+                >
+                  {label}: {count}
+                </Button>
+              ))}
+              {billQueue.counts.reading > 0 && (
+                <span className="text-[var(--color-muted-foreground)]">{billQueue.counts.reading} still being read</span>
+              )}
+            </div>
+            {nextToReview && (
+              <Link href={`/uploads/bills/${nextToReview.id}`}>
+                <Button size="sm">Review next bill</Button>
+              </Link>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Recent Import Batches */}
       <Card className="overflow-hidden">
         <CardHeader>
@@ -407,14 +454,14 @@ export function UploadsClient({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {initialBatches.length === 0 ? (
+            {shownBatches.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="text-center py-8 text-[var(--color-muted-foreground)]">
                   {en.uploads.noBatches}
                 </TableCell>
               </TableRow>
             ) : (
-              initialBatches.map((b) => {
+              shownBatches.map((b) => {
                 const href = b.confirmedType === "bill" ? `/uploads/bills/${b.id}` : `/uploads/${b.id}`;
                 return (
                   <TableRow key={b.id}>
@@ -437,6 +484,12 @@ export function UploadsClient({
                       >
                         {en.uploads.statuses[b.status as keyof typeof en.uploads.statuses] ?? b.status}
                       </Badge>
+                      {billQueue?.states[b.id] === "ready" && (
+                        <Badge variant="success" className="ml-1">Ready</Badge>
+                      )}
+                      {billQueue?.states[b.id] === "attention" && b.status === "ready_to_review" && (
+                        <Badge variant="warning" className="ml-1">Needs attention</Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Link href={href}>

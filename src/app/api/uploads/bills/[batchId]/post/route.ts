@@ -26,6 +26,7 @@ const postSchema = z.object({
         taxability: z.enum(["taxable", "exempt", "nil_rated", "non_gst"]).optional(),
         gstRateBps: z.number().int().min(0).max(10000),
         cessRateBps: z.number().int().min(0).max(10000).optional(),
+        sourceLineIndex: z.number().int().min(0).max(1000).optional().nullable(),
       })
     )
     .min(1),

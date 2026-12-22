@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { formatINR } from "../accounting/money.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -764,6 +765,76 @@ export async function getUploadBatchDetail(
   };
 }
 
+/** One share of a bank line: either a party (optionally against one of its bills) or a ledger. */
+export interface BankRowSplitPart {
+  partyId?: string | null;
+  billReferenceId?: string | null;
+  accountId?: string | null;
+  amountPaise: number;
+}
+
+export function parseBankRowMeta(rawJson: string | null | undefined): Record<string, unknown> & {
+  splits?: BankRowSplitPart[];
+  postedVoucherIds?: string[];
+  reconcileBillId?: string | null;
+} {
+  if (!rawJson) return {};
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    return { raw: parsed };
+  } catch {
+    return {};
+  }
+}
+
+function validateBankRowSplits(
+  db: AppDb,
+  businessId: string,
+  parts: readonly BankRowSplitPart[],
+  rowAmountPaise: number
+): BankRowSplitPart[] {
+  if (parts.length < 2) throw new ValidationError("A split needs at least two parts.");
+  if (parts.length > 30) throw new ValidationError("A bank line can be split into at most 30 parts.");
+  const clean: BankRowSplitPart[] = [];
+  let sum = 0;
+  for (const [i, part] of parts.entries()) {
+    const n = i + 1;
+    if (!Number.isInteger(part.amountPaise) || part.amountPaise <= 0) {
+      throw new ValidationError(`Part ${n}: enter an amount greater than zero.`);
+    }
+    if (part.partyId) {
+      const party = db
+        .select({ id: parties.id })
+        .from(parties)
+        .where(and(eq(parties.id, part.partyId), eq(parties.businessId, businessId)))
+        .get();
+      if (!party) throw new ValidationError(`Part ${n}: that party no longer exists.`);
+      clean.push({ partyId: part.partyId, billReferenceId: part.billReferenceId || null, amountPaise: part.amountPaise });
+    } else if (part.accountId) {
+      const acc = db
+        .select({ id: accounts.id, isPartyLedger: accounts.isPartyLedger })
+        .from(accounts)
+        .where(and(eq(accounts.id, part.accountId), eq(accounts.businessId, businessId)))
+        .get();
+      if (!acc) throw new ValidationError(`Part ${n}: that ledger no longer exists.`);
+      if (acc.isPartyLedger === 1) {
+        throw new ValidationError(`Part ${n}: choose the party instead of the party's ledger.`);
+      }
+      clean.push({ accountId: part.accountId, amountPaise: part.amountPaise });
+    } else {
+      throw new ValidationError(`Part ${n}: choose a party or a ledger.`);
+    }
+    sum += part.amountPaise;
+  }
+  if (sum !== rowAmountPaise) {
+    throw new ValidationError(
+      `The parts add up to ${formatINR(sum)} but the bank line is ${formatINR(rowAmountPaise)}. They must be equal.`
+    );
+  }
+  return clean;
+}
+
 export function updateBankRow(
   db: AppDb,
   businessId: string,
@@ -776,6 +847,8 @@ export function updateBankRow(
     reviewStatus?: "pending" | "confirmed" | "skipped";
     saveRulePattern?: string | null;
     reconcileBillId?: string | null;
+    /** Stage 3: one bank line shared between several bills or ledgers; null removes the split. */
+    splits?: BankRowSplitPart[] | null;
   }
 ) {
   const row = db
@@ -822,13 +895,27 @@ export function updateBankRow(
     nextRawJson = JSON.stringify(meta);
   }
 
+  let nextStatus = patch.reviewStatus ?? row.reviewStatus;
+  if (patch.splits !== undefined) {
+    const meta = parseBankRowMeta(nextRawJson);
+    if (patch.splits === null || patch.splits.length === 0) {
+      delete meta.splits;
+    } else {
+      const rowAmount = row.creditPaise > 0 ? row.creditPaise : row.debitPaise;
+      meta.splits = validateBankRowSplits(db, businessId, patch.splits, rowAmount);
+      delete meta.reconcileBillId;
+      nextStatus = patch.reviewStatus ?? "confirmed";
+    }
+    nextRawJson = JSON.stringify(meta);
+  }
+
   db.update(bankRows)
     .set({
       suggestedAccountId: nextAccountId,
       suggestedPartyId: nextPartyId,
       suggestedVoucherType: nextVoucherType,
-      reviewStatus: patch.reviewStatus ?? row.reviewStatus,
-      matchSource: isManualEdit ? "manual" : row.matchSource,
+      reviewStatus: nextStatus,
+      matchSource: isManualEdit || (patch.splits !== undefined && patch.splits !== null) ? "manual" : row.matchSource,
       confidenceBps: isManualEdit ? 10000 : row.confidenceBps,
       rawJson: nextRawJson,
       updatedAt: new Date().toISOString(),
@@ -960,8 +1047,77 @@ export function postConfirmedBankRows(
           }
         }
 
+        const rowMeta = parseBankRowMeta(row.rawJson);
+        const splitParts = Array.isArray(rowMeta.splits) ? rowMeta.splits : [];
+        const postedVoucherIds: string[] = [];
         let voucher;
-        if (
+        if (splitParts.length > 0) {
+          // Stage 3: one bank line shared between several bills or ledgers. Each party gets its own
+          // receipt or payment (so its bills are settled and any rest is kept on account), and all
+          // ledger parts go into one further voucher. Together they equal the bank line.
+          const partsTotal = splitParts.reduce((s, x) => s + x.amountPaise, 0);
+          if (partsTotal !== amountPaise) {
+            throw new ValidationError("The split parts no longer add up to the bank line. Split it again.");
+          }
+          const moneyType = isInflow ? "receipt" : "payment";
+          const narration = `${row.narration}${row.referenceNo ? ` [Ref: ${row.referenceNo}]` : ""}`;
+          const byParty = new Map<string, BankRowSplitPart[]>();
+          const ledgerParts: BankRowSplitPart[] = [];
+          for (const part of splitParts) {
+            if (part.partyId) byParty.set(part.partyId, [...(byParty.get(part.partyId) ?? []), part]);
+            else ledgerParts.push(part);
+          }
+          let n = 0;
+          for (const [partyId, list] of byParty) {
+            const v = createReceiptOrPayment(tdb, {
+              businessId,
+              voucherType: moneyType,
+              voucherDate: row.txnDate,
+              cashBankAccountId: bank.accountId,
+              partyId,
+              amountPaise: list.reduce((s, x) => s + x.amountPaise, 0),
+              narration,
+              sourceType: "bank_import",
+              sourceBatchId: batchId,
+              idempotencyKey: `bankrow_${row.id}_p${n++}`,
+              actorName: options?.actorName ?? "Owner",
+              allocations: list
+                .filter((x) => x.billReferenceId)
+                .map((x) => ({
+                  allocationType: "against_ref" as const,
+                  billReferenceId: x.billReferenceId!,
+                  amountPaise: x.amountPaise,
+                })),
+            });
+            postedVoucherIds.push(v.id);
+            voucher = voucher ?? v;
+          }
+          if (ledgerParts.length > 0) {
+            const ledgerTotal = ledgerParts.reduce((s, x) => s + x.amountPaise, 0);
+            const v = postJournalVoucher(tdb, {
+              businessId,
+              voucherType: moneyType,
+              voucherDate: row.txnDate,
+              narration,
+              sourceType: "bank_import",
+              sourceBatchId: batchId,
+              idempotencyKey: `bankrow_${row.id}_l`,
+              actorName: options?.actorName ?? "Owner",
+              lines: isInflow
+                ? [
+                    { accountId: bank.accountId, debitPaise: ledgerTotal, creditPaise: 0 },
+                    ...ledgerParts.map((x) => ({ accountId: x.accountId!, debitPaise: 0, creditPaise: x.amountPaise })),
+                  ]
+                : [
+                    ...ledgerParts.map((x) => ({ accountId: x.accountId!, debitPaise: x.amountPaise, creditPaise: 0 })),
+                    { accountId: bank.accountId, debitPaise: 0, creditPaise: ledgerTotal },
+                  ],
+            });
+            postedVoucherIds.push(v.id);
+            voucher = voucher ?? v;
+          }
+          if (!voucher) throw new ValidationError("This split has no parts to post.");
+        } else if (
           row.suggestedPartyId &&
           (voucherType === "receipt" || voucherType === "payment")
         ) {
@@ -1043,7 +1199,14 @@ export function postConfirmedBankRows(
 
         tdb
           .update(bankRows)
-          .set({ reviewStatus: "posted", postedVoucherId: voucher.id, updatedAt: now })
+          .set({
+            reviewStatus: "posted",
+            postedVoucherId: voucher.id,
+            ...(postedVoucherIds.length > 1
+              ? { rawJson: JSON.stringify({ ...rowMeta, postedVoucherIds }) }
+              : {}),
+            updatedAt: now,
+          })
           .where(eq(bankRows.id, row.id))
           .run();
       });
@@ -1117,18 +1280,31 @@ export function undoBankBatchImport(
     let cancelledCount = 0;
 
     for (const r of posted) {
-      if (r.postedVoucherId) {
+      // A split line posts more than one voucher; every one of them is cancelled.
+      const meta = parseBankRowMeta(r.rawJson);
+      const voucherIds = new Set<string>([
+        ...(r.postedVoucherId ? [r.postedVoucherId] : []),
+        ...(Array.isArray(meta.postedVoucherIds) ? meta.postedVoucherIds : []),
+      ]);
+      for (const voucherId of voucherIds) {
         cancelVoucherWithSettlements(tdb, {
           businessId,
-          voucherId: r.postedVoucherId,
+          voucherId,
           reason: `Undo bank import batch ${batchId}`,
           actorName: options?.actorName ?? "Owner",
         });
-        cancelledCount += 1;
       }
+      if (voucherIds.size > 0) cancelledCount += 1;
+      const hadExtra = Array.isArray(meta.postedVoucherIds);
+      if (hadExtra) delete meta.postedVoucherIds;
       tdb
         .update(bankRows)
-        .set({ reviewStatus: "pending", postedVoucherId: null, updatedAt: now })
+        .set({
+          reviewStatus: "pending",
+          postedVoucherId: null,
+          ...(hadExtra ? { rawJson: JSON.stringify(meta) } : {}),
+          updatedAt: now,
+        })
         .where(eq(bankRows.id, r.id))
         .run();
     }
