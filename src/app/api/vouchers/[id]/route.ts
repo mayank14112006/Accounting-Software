@@ -4,7 +4,11 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { isValidIsoDate } from "@/lib/accounting/dates.ts";
 import { editPostedVoucher, getVoucherDetail } from "@/lib/services/vouchers.ts";
+import { resolveVoucherCustomisation } from "@/lib/services/customisation.ts";
+import type { VoucherType } from "@/lib/accounting/engine.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+
+const ITEM_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
 const editVoucherSchema = z.object({
   voucherDate: z
@@ -22,6 +26,23 @@ const editVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   reason: z.string().max(300).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
+  customValues: z.record(z.unknown()).optional().nullable(),
+  charges: z
+    .array(
+      z.object({
+        chargeDefId: z.string().optional().nullable(),
+        name: z.string().trim().min(1).max(60),
+        accountId: z.string().min(1),
+        calcType: z.enum(["percentage", "fixed"]),
+        rateOrAmount: z.number().int().min(0).max(9_999_999_999),
+        effect: z.enum(["add", "deduct"]),
+        timing: z.enum(["before_tax", "after_tax"]),
+        applyGst: z.boolean(),
+        gstRateBps: z.number().int().min(0).max(10000),
+      })
+    )
+    .max(20)
+    .optional(),
   lines: z
     .array(
       z.object({
@@ -37,6 +58,19 @@ const editVoucherSchema = z.object({
         gstRateBps: z.number().int().min(0).max(10000),
         cessRateBps: z.number().int().min(0).max(10000).optional(),
         isTaxInclusive: z.boolean().optional(),
+        customValues: z.record(z.unknown()).optional().nullable(),
+        extras: z
+          .object({
+            freeQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
+            mrpPaise: z.number().int().min(0).max(9_999_999_999_00).optional(),
+            discountBps: z.number().int().min(0).max(10000).optional(),
+            batchNo: z.string().max(60).optional(),
+            expiryDate: z.string().max(10).optional(),
+            serialNo: z.string().max(120).optional(),
+            godown: z.string().max(60).optional(),
+          })
+          .optional()
+          .nullable(),
       })
     )
     .optional(),
@@ -90,8 +124,20 @@ export async function PUT(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = editVoucherSchema.parse(await req.json());
+    const { charges, customValues, ...rest } = body;
+    const current = getVoucherDetail(db, businessId, id).voucher;
+    const customisation = ITEM_TYPES.has(current.voucherType)
+      ? resolveVoucherCustomisation(db, businessId, current.voucherType as VoucherType, {
+          customValues,
+          lineCustomValues: (rest.lines ?? []).map((l) => l.customValues),
+          charges,
+          builtinHeader: { partyBillNo: rest.partyBillNo, narration: rest.narration },
+          existingVoucherId: id,
+        })
+      : undefined;
     const voucher = editPostedVoucher(db, businessId, id, {
-      ...body,
+      ...rest,
+      customisation,
       enforceDateGuard: true,
       confirmUnusualDate: body.confirmUnusualDate,
     });

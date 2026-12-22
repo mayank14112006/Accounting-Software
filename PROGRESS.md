@@ -3,7 +3,8 @@
 Project build status across phases.
 
 ## Current Phase
-- **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`). Next: **Stage 1: Customisation core**.
+- **Stage 1: Customisation core** — Complete (22/22 test files / 111/111 tests including the 500-operation invariant run with custom fields and charges, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers). Next: **Stage 2: Print designer**.
+- **Stage 0: Repairs (P1–P12, N6)** — Complete (21/21 test files / 101/101 tests passing across runs including 500-op mixed invariant check, `tsc --noEmit` 0 errors, `next build` clean across 77 routes, live desktop + `390×844` browser checks on `localhost:3020`).
 - **R1 (`caf077f`):** Close retest gaps (N1 to N13) — Complete.
 - **Fix 7 (`8f91f5d`):** Interface clean-up — Complete.
 - **Fix 6 (`d087dfb`):** Speed (10,000 vouchers / 500 parties / 300 items) — Complete.
@@ -132,6 +133,25 @@ Project build status across phases.
     - N6: Image viewer Zoom (`100%→125%`), Rotate (`90°`), Reset, queue Next/Previous (`bill2.svg` 1/2 ↔ `bill1.svg` 2/2), inline Create Supplier (`Bharat Hardware Supply`), manual 6-line bill (`₹1,500.00` taxable + `₹270.00` GST = `₹1,770.00` posted as `PUR/0016`), duplicate `BHS/2026/001` refused with HTTP 400 plain message; `"code-recomputed total"` absent.
     - Mobile `390×844`: `/uploads/bills/ubt_s0_2` and `/` rendered cleanly with no overlapping controls; `"More"` menu drawer opened and closed cleanly.
   - **Not tested in browser (covered by Vitest only):** P10 multi-IP header lockout, individual browser clicks for P1 bank receipt import, P4 FY 2027-28 numbering rollover, P6 negative-stock adjustment warning dialog, P7 base unit conversion UI, P11 oversized-amount error UI, P12 zero-value bill UI, and Excel file download cell comparison for P3.
+- **Stage 1: Customisation core (Settings > Customise):**
+  - New screen `/settings/customise` (linked from Settings) with five tabs: Bill columns, Your fields, Charges, Voucher settings, Features. Saved through `GET/POST /api/customise`.
+  - **Bill columns:** per voucher type the user picks 3 to 15 columns, their order and headings (item, description, HSN/SAC, quantity, free quantity, unit, MRP, rate, discount %, discount amount, GST %, cess, taxable value, line total, ledger, tax type, incl. tax, batch, expiry, serial number, godown, plus the business's own line fields). Default is the 5-column bill: Item, Qty, Rate, GST %, Total. Ledger and tax type are ordinary optional columns; inputs that are not columns sit behind the expand arrow on the row, so one line is one row.
+  - **Your fields** at four levels (party, item, bill top, bill line): text, number, date, yes/no, pick list, phone, link; required, default value, which bill types, prints or not, minimum/maximum/pattern. Shown in entry, detail, print, sales/purchase registers, Excel export, voucher list search and global search.
+  - **Calculated quantity:** a formula over number line fields (for example `pieces * length`), worked out with a safe parser (no `eval`), shown live in entry, recomputed on the server and stored with the bill so old bills never change.
+  - **Charges below the items:** name, ledger (type-to-search), percentage or amount, add or deduct, before or after tax, GST or not. Each posts to its own ledger; GST on a charge goes to the GST ledgers. Round-off stays automatic.
+  - **Voucher settings:** title on screen and print, usual narration, usual ledger for lines without an item, fields that must be filled, open print after saving, and any number of numbering series per voucher type (prefix, suffix, start, digits, yearly restart). Receipts, payments, journals and contras can use a second series too.
+  - **Features:** Stock, GST, Bill-wise details, Discounts, Batches, Godowns. Batches and Godowns default to off. Orders, cost centres and counter billing are not offered yet because nothing would happen when they are switched on (no dead controls); they arrive with Stages 4, 9 and 4.
+  - Every bill remembers its own columns, fields, formula, charges and title, so after any settings change an old bill opens, edits and prints as entered. Bills from before Stage 1 keep the earlier fixed layout.
+  - Added `src/lib/services/stage1-customisation.test.ts` (10 tests): defaults; a 10-column bill with two line fields and a calculated quantity that is found by its custom field and still opens unchanged after switching back to 5 columns; formula safety; freight ₹500 + 18% GST, 2% bill discount and 0.1% TCS giving ₹12,202 with a balanced journal; free quantity; several series with yearly restart; party and item fields; switch rules; receipt series and register columns; and the gate run of 500 random operations (custom fields, calculated quantity, charges, free quantity, edits, cancellations, bank imports) with all five invariants checked per party.
+  - Checks run: `npm test` 22/22 files, 111/111 tests; `tsc --noEmit` 0 errors; `next build` clean.
+  - Used end to end in a browser on the production build (`localhost:3020`, throwaway database seeded with 10,000 vouchers, 500 parties, 300 items):
+    - Created line fields Pieces and Length and the bill field Vehicle No., the formula `pieces * length`, the charge Freight (₹500, before tax, GST 18%) and a 10-column sales layout, all through the Customise screen.
+    - Entered a sales invoice: Pieces 12 x Length 2.5 showed Qty 30 worked out; 30 x ₹420 = ₹12,600; Freight ₹500; CGST ₹1,179 + SGST ₹1,179; Grand Total ₹15,458. Saved as `INV/4701`; the journal showed Sales ₹12,600, Freight Outward ₹500, GST ₹2,358 and the customer ₹15,458.
+    - Detail and print showed the 10 columns, Vehicle No. and the Freight row. Global search and the voucher list found the bill by `dl01ab` (76 ms and 69 ms). The Sales Register showed a Vehicle No. column, found the bill by it, and the Excel file carried the `Vehicle No.` heading.
+    - Switched back to the 5-column bill: the saved bill's detail and edit screens were unchanged (10 columns, Qty 30, ₹15,458); a new bill showed 5 columns with the other inputs behind the expand arrow.
+    - Speed with 10,000 vouchers (server response): new bill 70 ms, edit 54 ms, detail 27 ms, print 29 ms, Customise 34 ms, Sales Register 65 ms, parties 69 ms, items 75 ms, dashboard 62 ms.
+    - At 390 px width: new bill, bill detail, Customise and Parties had no sideways page scroll; the line table scrolls inside its own box. One cramped heading box on Customise was found and widened.
+  - **Not tested in a browser (covered by Vitest only, or not covered):** adding a numbering series and picking it on a bill; charges that deduct or apply after tax; the Features switches; party and item own-field inputs; date, yes/no, pick list, phone and link field types; required-field refusals; print-after-save; thermal print of a custom layout; the Excel cell for the custom value (only the heading was read back); purchase, credit note and debit note layouts.
 
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
@@ -141,10 +161,21 @@ Project build status across phases.
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
 ### Pending in Round 4
-- **Stage 1:** Customisation core (configurable entry columns, custom fields + calculated qty, bill-level charges, voucher behaviour & series, F11 feature switches).
 - **Stage 2:** Print designer (named templates, live preview, branding, blocks, paper sizes, copy labels, party default).
 - **Stage 3+:** Bill/statement learning & GSTR-2B matching, sales/purchase cycle, stock depth, compliance, getting paid, team/companies, insight/automation, trade packs.
 
 ### Minor notes
 - N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
-- `bill-review-client.tsx` currently uses a fixed 10-column line table; reading column settings from customisation arrives in Stage 1.
+- The bill review screen for uploaded bills (`bill-review-client.tsx`) still uses its own fixed line table; it does not yet follow the column settings, own fields or charges from Customise. Bills posted from it are saved without a remembered layout and show the earlier fixed layout.
+
+### Known limits of Stage 1
+- The HSN table in the GST Summary does not include GST charged on a bill-level charge (for example GST on freight); the GSTR totals and the GST ledgers do include it.
+- A charge can only post to an income, expense, duty or liability ledger that does not affect gross profit; party, cash, bank, stock, GST, sales, purchase and direct income/expense ledgers are refused so the five invariants hold.
+- The business's own bill-top fields apply to sales, bill of supply, purchase, credit note and debit note only, not to receipts, payments, journals or contras.
+- Free quantity is counted in the item's base unit; it moves stock at no value.
+- Batch, expiry, serial number and godown columns are recorded and printed as information only; stock is not yet tracked by batch or godown (Stage 5).
+- Switching Stock off hides the stock tiles and the Stock Summary report but stock is still counted; the Items screen still shows quantities.
+- Switching GST off affects new bills, the registers and the GST Summary report; the Tally export and the GST fields on the party and item forms still show.
+- The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
+- On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
+- Own line fields that are not chosen as columns are not printed.

@@ -100,6 +100,8 @@ export const parties = sqliteTable(
       .notNull()
       .default("dr"),
     notes: text("notes"),
+    customValuesJson: text("custom_values_json"),
+    customSearchText: text("custom_search_text"),
     isActive: integer("is_active").notNull().default(1),
     isDemo: integer("is_demo").notNull().default(0),
     createdAt: text("created_at").notNull(),
@@ -222,6 +224,8 @@ export const vouchers = sqliteTable(
     eWayBillNo: text("e_way_bill_no"),
     // V2/V3 extensibility (transport, custom fields, etc.)
     metadataJson: text("metadata_json"),
+    // Lower-cased custom field values of the voucher and its lines, for search
+    customSearchText: text("custom_search_text"),
     isDemo: integer("is_demo").notNull().default(0),
     createdBy: text("created_by").notNull().default("Owner"),
     updatedBy: text("updated_by"),
@@ -294,6 +298,7 @@ export const voucherLines = sqliteTable(
     cessPaise: integer("cess_paise").notNull().default(0),
     lineTotalPaise: integer("line_total_paise").notNull().default(0),
     cogsPaise: integer("cogs_paise").notNull().default(0),
+    customValuesJson: text("custom_values_json"),
   },
   (table) => [
     index("idx_voucher_lines_voucher").on(table.voucherId),

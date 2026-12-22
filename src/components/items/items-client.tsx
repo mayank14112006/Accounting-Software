@@ -38,6 +38,12 @@ import {
   parseRateToTenK,
 } from "@/lib/accounting/money";
 import type { ItemWithUnit } from "@/lib/services/items";
+import {
+  CustomFieldInput,
+  customValuesForSave,
+  initialCustomValues,
+  type CustomFieldDef,
+} from "@/components/ui/custom-field-input";
 
 interface UnitOption {
   id: string;
@@ -51,6 +57,8 @@ interface ItemsClientProps {
   initialTotalPages?: number;
   units: UnitOption[];
   defaultLowStockOnly?: boolean;
+  /** The business's own fields for items, from Settings > Customise. */
+  customFields?: CustomFieldDef[];
 }
 
 interface ItemFormState {
@@ -97,7 +105,9 @@ export function ItemsClient({
   initialTotalPages,
   units,
   defaultLowStockOnly = false,
+  customFields = [],
 }: ItemsClientProps) {
+  const [customValues, setCustomValues] = React.useState<Record<string, string>>({});
   const PAGE_SIZE = 50;
   const defaultUnitId = units.find((u) => u.code === "PCS")?.id ?? units[0]?.id ?? "";
   const [items, setItems] = React.useState<ItemWithUnit[]>(initialItems);
@@ -166,12 +176,14 @@ export function ItemsClient({
     setOriginalUnitId("");
     setUnitConversionFactor("");
     setForm(makeEmptyForm(defaultUnitId));
+    setCustomValues(initialCustomValues(customFields));
     setError(null);
     setModalOpen(true);
   };
 
   const openEdit = (item: ItemWithUnit) => {
     setEditingId(item.id);
+    setCustomValues(initialCustomValues([], item.customValues));
     setOriginalUnitId(item.baseUnitId);
     setUnitConversionFactor("");
     setForm({
@@ -221,6 +233,14 @@ export function ItemsClient({
         openingRateTenK: parseRateToTenK(form.openingRate || "0"),
         lowStockMilli: parseQtyToMilli(form.lowStock || "0"),
         isActive: true,
+        ...(customFields.length > 0
+          ? {
+              customValues: customValuesForSave(
+                customFields,
+                Object.fromEntries(customFields.map((d) => [d.fieldKey, customValues[d.fieldKey] ?? ""]))
+              ),
+            }
+          : {}),
         ...(editingId && form.baseUnitId !== originalUnitId && unitConversionFactor.trim()
           ? { unitConversionFactor: Number(unitConversionFactor) }
           : {}),
@@ -678,6 +698,25 @@ export function ItemsClient({
                   </div>
                 )}
               </div>
+
+              {customFields.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {customFields.map((d) => (
+                    <div key={d.fieldKey} className="space-y-1">
+                      <Label htmlFor={`item-cf-${d.fieldKey}`}>
+                        {d.label}
+                        {d.isRequired ? " *" : ""}
+                      </Label>
+                      <CustomFieldInput
+                        id={`item-cf-${d.fieldKey}`}
+                        def={d}
+                        value={customValues[d.fieldKey] ?? ""}
+                        onChange={(v) => setCustomValues((p) => ({ ...p, [d.fieldKey]: v }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--color-border)]">
                 <Button variant="outline" onClick={() => setModalOpen(false)}>

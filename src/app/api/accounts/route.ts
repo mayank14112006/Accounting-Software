@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
     const onlyNonParty = req.nextUrl.searchParams.get("onlyNonParty") === "true";
     const contextParam = req.nextUrl.searchParams.get("context");
     const context =
-      contextParam === "sales_line" || contextParam === "purchase_line"
+      contextParam === "sales_line" || contextParam === "purchase_line" || contextParam === "charge"
         ? contextParam
         : undefined;
     return NextResponse.json({

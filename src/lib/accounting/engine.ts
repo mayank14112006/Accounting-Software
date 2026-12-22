@@ -464,7 +464,8 @@ export function allocateNextVoucherNumber(
   db: AppDb,
   businessId: string,
   voucherType: VoucherType,
-  financialYearId: string
+  financialYearId: string,
+  seriesId?: string | null
 ): { seriesId: string; voucherNumber: string } {
   const series = db
     .select()
@@ -473,7 +474,7 @@ export function allocateNextVoucherNumber(
       and(
         eq(voucherSeries.businessId, businessId),
         eq(voucherSeries.voucherType, voucherType),
-        eq(voucherSeries.isDefault, 1),
+        seriesId ? eq(voucherSeries.id, seriesId) : eq(voucherSeries.isDefault, 1),
         eq(voucherSeries.isActive, 1)
       )
     )
@@ -496,7 +497,10 @@ export function allocateNextVoucherNumber(
           eq(vouchers.businessId, businessId),
           eq(vouchers.voucherType, voucherType),
           eq(vouchers.financialYearId, financialYearId),
-          like(vouchers.voucherNumber, `${prefix}%${suffix}`)
+          like(vouchers.voucherNumber, `${prefix}%${suffix}`),
+          // Only numbers of this series: the part between prefix and suffix must be digits
+          sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, length(${vouchers.voucherNumber}) - ${prefix.length + suffix.length}) NOT GLOB '*[^0-9]*'`,
+          sql`length(${vouchers.voucherNumber}) > ${prefix.length + suffix.length}`
         )
       )
       .orderBy(sql`LENGTH(${vouchers.voucherNumber}) DESC`, desc(vouchers.voucherNumber))
@@ -513,7 +517,8 @@ export function allocateNextVoucherNumber(
         maxNum = Number.parseInt(inner, 10);
       }
     }
-    candidateNum = maxNum + 1;
+    // With yearly restart, the series' saved number is where each year starts from
+    candidateNum = Math.max(maxNum + 1, series.nextNumber);
   }
 
   let formatted = "";
@@ -551,6 +556,8 @@ export interface PostJournalVoucherInput {
   voucherType: VoucherType;
   voucherDate: string; // YYYY-MM-DD
   voucherNumber?: string;
+  /** Numbering series to take the next number from; the default series when not given. */
+  seriesId?: string | null;
   partyId?: string | null;
   narration?: string | null;
   sourceType?: "manual" | "bank_import" | "bill_import" | "opening";
@@ -603,7 +610,8 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
         tdb,
         input.businessId,
         input.voucherType,
-        fy.id
+        fy.id,
+        input.seriesId
       );
       seriesId = allocated.seriesId;
       voucherNumber = allocated.voucherNumber;

@@ -70,6 +70,97 @@ export function ensurePerformanceIndexes(sqlite: Database.Database): void {
   }
 }
 
+export function ensureCustomisationSchema(sqlite: Database.Database): void {
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS custom_field_definitions (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      level TEXT NOT NULL,
+      field_key TEXT NOT NULL,
+      label TEXT NOT NULL,
+      field_type TEXT NOT NULL,
+      is_required INTEGER NOT NULL DEFAULT 0,
+      default_value TEXT,
+      options_json TEXT,
+      voucher_types_json TEXT,
+      show_in_print INTEGER NOT NULL DEFAULT 1,
+      validation_json TEXT,
+      use_in_qty_formula INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_custom_field_key ON custom_field_definitions (business_id, level, field_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_custom_field_biz_level ON custom_field_definitions (business_id, level, is_active)`,
+    `CREATE TABLE IF NOT EXISTS voucher_column_layouts (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      voucher_type TEXT NOT NULL,
+      columns_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_col_layout ON voucher_column_layouts (business_id, voucher_type)`,
+    `CREATE TABLE IF NOT EXISTS charge_definitions (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+      calc_type TEXT NOT NULL DEFAULT 'fixed',
+      default_value INTEGER NOT NULL DEFAULT 0,
+      effect TEXT NOT NULL DEFAULT 'add',
+      timing TEXT NOT NULL DEFAULT 'after_tax',
+      apply_gst INTEGER NOT NULL DEFAULT 0,
+      gst_rate_bps INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_charge_def_biz ON charge_definitions (business_id, is_active, sort_order)`,
+    `CREATE TABLE IF NOT EXISTS voucher_behaviour_configs (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      voucher_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      default_narration TEXT,
+      default_ledger_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+      print_after_save INTEGER NOT NULL DEFAULT 0,
+      required_header_fields_json TEXT,
+      qty_formula TEXT,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+  ];
+  for (const sql of statements) {
+    try {
+      sqlite.exec(sql);
+    } catch {
+      // Ignore if core tables do not exist yet on an unmigrated DB
+    }
+  }
+
+  // Safely add JSON columns for custom values on parties, items, and voucher_lines
+  const columnAdditions: Array<{ table: string; column: string }> = [
+    { table: "parties", column: "custom_values_json" },
+    { table: "items", column: "custom_values_json" },
+    { table: "voucher_lines", column: "custom_values_json" },
+    { table: "parties", column: "custom_search_text" },
+    { table: "items", column: "custom_search_text" },
+    { table: "vouchers", column: "custom_search_text" },
+  ];
+  for (const { table, column } of columnAdditions) {
+    try {
+      const cols = sqlite.pragma(`table_info(${table})`) as Array<{ name: string }>;
+      if (cols.length > 0 && !cols.some((c) => c.name === column)) {
+        sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+      }
+    } catch {
+      // Ignore if table does not exist yet
+    }
+  }
+}
+
 export function getDb(): AppDb {
   if (!globalThis.__appDb) {
     const { sqlite, db } = createDatabase();
@@ -85,6 +176,7 @@ export function getDb(): AppDb {
     } catch {
       // Ignore if jobs table does not exist yet on a fresh unmigrated DB
     }
+    ensureCustomisationSchema(sqlite);
     ensurePerformanceIndexes(sqlite);
   }
   return globalThis.__appDb;

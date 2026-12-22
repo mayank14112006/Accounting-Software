@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,9 +18,11 @@ import {
   formatBps,
   formatDateDDMMYYYY,
   formatINR,
+  formatQty,
   parseQtyToMilli,
   parseRateToTenK,
   parseRupeesToPaise,
+  qtyTimesRateToPaise,
 } from "@/lib/accounting/money";
 import {
   computeInvoiceTotals,
@@ -28,6 +30,28 @@ import {
   isInterstateSupply,
 } from "@/lib/accounting/gst";
 import type { VoucherType } from "@/lib/accounting/engine";
+import {
+  CustomFieldInput,
+  initialCustomValues,
+  type CustomFieldDef,
+} from "@/components/ui/custom-field-input";
+import { BUILTIN_ENTRY_COLUMNS } from "@/lib/customisation/defaults";
+import {
+  applyChargesToTotals,
+  computeAppliedCharges,
+  type AppliedChargeInput,
+} from "@/lib/customisation/charges";
+import { evaluateQtyFormulaMilli, extractFormulaVariables } from "@/lib/customisation/formula";
+import {
+  LEGACY_ENTRY_COLUMNS,
+  NUMERIC_COLUMN_KEYS,
+  parseLineCustom,
+  parseVoucherMeta,
+  type ColumnSnapshot,
+  type FieldSnapshot,
+  type LineExtras,
+} from "@/lib/customisation/meta";
+import type { CustomisationBundle } from "@/lib/services/customisation";
 
 interface PartyOption {
   id: string;
@@ -84,8 +108,33 @@ interface LineDraft {
   qty: string;
   rate: string;
   discount: string;
+  discountPct: string;
   gstRateBps: string;
+  cess: string;
   isTaxInclusive: boolean;
+  freeQty: string;
+  mrp: string;
+  batchNo: string;
+  expiryDate: string;
+  serialNo: string;
+  godown: string;
+  /** Values of the business's own line fields, keyed by field. */
+  custom: Record<string, string>;
+  expanded: boolean;
+}
+
+interface ChargeDraft {
+  key: string;
+  chargeDefId: string | null;
+  name: string;
+  accountId: string;
+  calcType: "percentage" | "fixed";
+  /** Percentage or rupees, as typed. */
+  value: string;
+  effect: "add" | "deduct";
+  timing: "before_tax" | "after_tax";
+  applyGst: boolean;
+  gstRateBps: number;
 }
 
 interface JournalDraft {
@@ -107,6 +156,8 @@ interface EditVoucherSeed {
   isReverseCharge: boolean;
   narration: string | null;
   grandTotalPaise: number;
+  /** What the bill remembers about how it was entered (layout, own fields, charges). */
+  metadataJson: string | null;
   lines: Array<{
     itemId: string | null;
     accountId: string | null;
@@ -117,7 +168,9 @@ interface EditVoucherSeed {
     discountPaise: number;
     taxability: string;
     gstRateBps: number;
+    cessRateBps: number;
     isTaxInclusive: boolean;
+    customValuesJson: string | null;
   }>;
   journalLines: Array<{
     accountId: string;
@@ -134,12 +187,15 @@ interface VoucherEntryClientProps {
   items: ItemOption[];
   accounts: AccountOption[];
   gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
+  customisation: CustomisationBundle;
   editVoucher?: EditVoucherSeed;
 }
 
-function makeLine(): LineDraft {
+const newKey = () => Math.random().toString(36).slice(2, 10);
+
+function makeLine(custom: Record<string, string> = {}): LineDraft {
   return {
-    key: Math.random().toString(36).slice(2, 10),
+    key: newKey(),
     itemId: "",
     accountId: "",
     taxability: "taxable",
@@ -148,14 +204,132 @@ function makeLine(): LineDraft {
     qty: "1",
     rate: "0",
     discount: "0",
+    discountPct: "",
     gstRateBps: "1800",
+    cess: "",
     isTaxInclusive: false,
+    freeQty: "",
+    mrp: "",
+    batchNo: "",
+    expiryDate: "",
+    serialNo: "",
+    godown: "",
+    custom: { ...custom },
+    expanded: false,
   };
 }
 
+function lineFromSeed(l: EditVoucherSeed["lines"][number], showDetails: boolean): LineDraft {
+  const stored = parseLineCustom(l.customValuesJson);
+  const x = stored.extras;
+  const gross = qtyTimesRateToPaise(l.qtyMilli, l.rateTenK);
+  const pctPart = x.discountBps ? Math.round((gross * x.discountBps) / 10000) : 0;
+  const usePct = pctPart > 0 && pctPart <= l.discountPaise;
+  return {
+    key: newKey(),
+    itemId: l.itemId ?? "",
+    accountId: l.accountId ?? "",
+    taxability: (l.taxability as LineDraft["taxability"]) || "taxable",
+    description: l.description ?? "",
+    hsnSac: l.hsnSac ?? "",
+    qty: String(l.qtyMilli / 1000),
+    rate: String(l.rateTenK / 10000),
+    discount: String((l.discountPaise - (usePct ? pctPart : 0)) / 100),
+    discountPct: usePct ? String((x.discountBps ?? 0) / 100) : "",
+    gstRateBps: String(l.gstRateBps),
+    cess: l.cessRateBps ? String(l.cessRateBps / 100) : "",
+    isTaxInclusive: l.isTaxInclusive,
+    freeQty: x.freeQtyMilli ? String(x.freeQtyMilli / 1000) : "",
+    mrp: x.mrpPaise ? String(x.mrpPaise / 100) : "",
+    batchNo: x.batchNo ?? "",
+    expiryDate: x.expiryDate ?? "",
+    serialNo: x.serialNo ?? "",
+    godown: x.godown ?? "",
+    custom: initialCustomValues([], stored.fields),
+    expanded: showDetails && !l.itemId,
+  };
+}
+
+/** "2.5" typed as a percentage becomes 250; anything that is not a sensible percentage is 0. */
+function pctToBps(input: string): number {
+  const n = Number((input ?? "").trim());
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(10000, Math.round(n * 100));
+}
+
+function toHundredths(input: string): number {
+  const n = Number((input ?? "").trim());
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100);
+}
+
+/**
+ * The fields to show: today's fields for a new bill; for a saved bill also the fields it was
+ * entered with, and nothing added later is forced or pre-filled.
+ */
+function mergeFieldDefs(
+  current: readonly CustomFieldDef[],
+  stored: readonly FieldSnapshot[] | null
+): CustomFieldDef[] {
+  if (!stored) return [...current];
+  const currentKeys = new Set(current.map((d) => d.fieldKey));
+  const storedKeys = new Set(stored.map((f) => f.key));
+  return [
+    ...current.map((d) => ({
+      ...d,
+      defaultValue: null,
+      isRequired: d.isRequired && storedKeys.has(d.fieldKey),
+    })),
+    ...stored
+      .filter((f) => !currentKeys.has(f.key))
+      .map((f) => ({
+        fieldKey: f.key,
+        label: f.label,
+        fieldType: (f.fieldType === "select" ? "text" : f.fieldType) as CustomFieldDef["fieldType"],
+        isRequired: false,
+        defaultValue: null,
+        options: [] as string[],
+      })),
+  ];
+}
+
+function valuesForDefs(
+  defs: readonly CustomFieldDef[],
+  values: Record<string, string>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const d of defs) {
+    const v = (values[d.fieldKey] ?? "").trim();
+    if (!v) continue;
+    if (d.fieldType === "number") {
+      const n = Number(v);
+      out[d.fieldKey] = Number.isFinite(n) ? n : v;
+    } else if (d.fieldType === "boolean") {
+      out[d.fieldKey] = v === "true";
+    } else {
+      out[d.fieldKey] = v;
+    }
+  }
+  return out;
+}
+
+const GST_ONLY_COLUMN_KEYS = new Set(["gst_pct", "cess", "tax_inclusive", "tax_type"]);
+const BUILTIN_COLUMN_LABELS = new Map(BUILTIN_ENTRY_COLUMNS.map((b) => [b.key, b.defaultLabel]));
+const ZERO_LINE = {
+  grossAmountPaise: 0,
+  discountPaise: 0,
+  taxableValuePaise: 0,
+  cgstPaise: 0,
+  sgstPaise: 0,
+  igstPaise: 0,
+  cessPaise: 0,
+  totalTaxPaise: 0,
+  lineTotalPaise: 0,
+};
+
 function makeJournalLine(): JournalDraft {
   return {
-    key: Math.random().toString(36).slice(2, 10),
+    key: newKey(),
     accountId: "",
     partyId: "",
     debit: "",
@@ -170,6 +344,7 @@ export function VoucherEntryClient({
   items,
   accounts,
   gstRateConfig,
+  customisation,
   editVoucher,
 }: VoucherEntryClientProps) {
   const router = useRouter();
@@ -177,6 +352,92 @@ export function VoucherEntryClient({
   const activeRates = gstRateConfig?.activeRatesBps ?? [...DEFAULT_ACTIVE_GST_RATE_BPS];
   const legacyRates = gstRateConfig?.legacyRatesBps ?? [...LEGACY_GST_RATE_BPS];
   const [voucherType, setVoucherType] = React.useState<VoucherType>(initialType);
+  const features = customisation.features;
+  const typeConfig = customisation.byType[voucherType]!;
+  const storedMeta = React.useMemo(
+    () => (editVoucher ? parseVoucherMeta(editVoucher.metadataJson) : null),
+    [editVoucher]
+  );
+  // A saved bill keeps everything it was entered with, whatever is switched off today.
+  const gstOn = storedMeta ? true : features.gst;
+  const discountsOn = storedMeta ? true : features.discounts;
+  const isTaxExemptDoc = voucherType === "bill_of_supply";
+  const headerDefs = React.useMemo(
+    () => mergeFieldDefs(typeConfig.headerFields, storedMeta ? storedMeta.headerFields : null),
+    [typeConfig, storedMeta]
+  );
+  const lineDefs = React.useMemo(
+    () => mergeFieldDefs(typeConfig.lineFields, storedMeta ? storedMeta.lineFields : null),
+    [typeConfig, storedMeta]
+  );
+  const lineDefByKey = React.useMemo(() => new Map(lineDefs.map((d) => [d.fieldKey, d])), [lineDefs]);
+  const lineDefaults = React.useMemo(() => initialCustomValues(lineDefs), [lineDefs]);
+  const entryColumns = React.useMemo<ColumnSnapshot[]>(() => {
+    let cols: ColumnSnapshot[];
+    if (storedMeta) {
+      cols = storedMeta.columns
+        ? [...storedMeta.columns]
+        : [...LEGACY_ENTRY_COLUMNS, { key: "tax_inclusive", label: "Incl. Tax" }];
+    } else {
+      cols = typeConfig.columns.filter((c) => c.visible).map((c) => ({ key: c.key, label: c.label }));
+    }
+    if (isTaxExemptDoc) cols = cols.filter((c) => !GST_ONLY_COLUMN_KEYS.has(c.key));
+    return cols.filter((c) => !c.key.startsWith("cf:") || lineDefByKey.has(c.key.slice(3)));
+  }, [storedMeta, typeConfig, isTaxExemptDoc, lineDefByKey]);
+  /** Inputs that are not columns sit behind the expand control on each row. */
+  const detailKeys = React.useMemo(() => {
+    const shown = new Set(entryColumns.map((c) => c.key));
+    const keys: string[] = [];
+    const add = (k: string, ok = true) => {
+      if (ok && !shown.has(k)) keys.push(k);
+    };
+    add("description");
+    add("hsn_sac", gstOn);
+    add("discount_amt", discountsOn);
+    add("ledger");
+    add("tax_type", gstOn && !isTaxExemptDoc);
+    add("tax_inclusive", gstOn && !isTaxExemptDoc);
+    for (const d of lineDefs) add(`cf:${d.fieldKey}`);
+    return keys;
+  }, [entryColumns, gstOn, discountsOn, isTaxExemptDoc, lineDefs]);
+  const qtyFormula = storedMeta ? storedMeta.qtyFormula : typeConfig.behaviour.qtyFormula;
+  const formulaVars = React.useMemo(() => {
+    if (!qtyFormula) return [] as string[];
+    try {
+      return extractFormulaVariables(qtyFormula);
+    } catch {
+      return [] as string[];
+    }
+  }, [qtyFormula]);
+  const defaultNarration = isEditing ? "" : typeConfig.behaviour.defaultNarration ?? "";
+  const screenTitle = storedMeta
+    ? storedMeta.title ?? en.vouchers.types[voucherType]
+    : typeConfig.behaviour.title || en.vouchers.types[voucherType];
+  const [seriesId, setSeriesId] = React.useState("");
+  const [headerValues, setHeaderValues] = React.useState<Record<string, string>>(() => {
+    const cfg = customisation.byType[initialType]!;
+    const meta = editVoucher ? parseVoucherMeta(editVoucher.metadataJson) : null;
+    return initialCustomValues(
+      mergeFieldDefs(cfg.headerFields, meta ? meta.headerFields : null),
+      meta?.customValues
+    );
+  });
+  const [chargeDrafts, setChargeDrafts] = React.useState<ChargeDraft[]>(() =>
+    editVoucher
+      ? parseVoucherMeta(editVoucher.metadataJson).charges.map((c) => ({
+          key: newKey(),
+          chargeDefId: c.chargeDefId,
+          name: c.name,
+          accountId: c.accountId,
+          calcType: c.calcType,
+          value: String(c.rateOrAmount / 100),
+          effect: c.effect,
+          timing: c.timing,
+          applyGst: c.applyGst,
+          gstRateBps: c.gstRateBps,
+        }))
+      : []
+  );
   const [voucherDate, setVoucherDate] = React.useState(() =>
     editVoucher?.voucherDate ??
     new Intl.DateTimeFormat("en-CA", {
@@ -199,7 +460,11 @@ export function VoucherEntryClient({
   const [isReverseCharge, setIsReverseCharge] = React.useState(
     Boolean(editVoucher?.isReverseCharge)
   );
-  const [narration, setNarration] = React.useState(editVoucher?.narration ?? "");
+  const [narration, setNarration] = React.useState(
+    editVoucher
+      ? editVoucher.narration ?? ""
+      : customisation.byType[initialType]?.behaviour.defaultNarration ?? ""
+  );
   const [idempotencyKey] = React.useState(
     () => `vch_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
   );
@@ -207,21 +472,12 @@ export function VoucherEntryClient({
   // Item mode lines
   const [lines, setLines] = React.useState<LineDraft[]>(() =>
     editVoucher && editVoucher.lines.length > 0
-      ? editVoucher.lines.map((l) => ({
-          key: Math.random().toString(36).slice(2, 10),
-          itemId: l.itemId ?? "",
-          accountId: l.accountId ?? "",
-          taxability: (l.taxability as LineDraft["taxability"]) || "taxable",
-          description: l.description ?? "",
-          hsnSac: l.hsnSac ?? "",
-          qty: String(l.qtyMilli / 1000),
-          rate: String(l.rateTenK / 10000),
-          discount: String(l.discountPaise / 100),
-          gstRateBps: String(l.gstRateBps),
-          isTaxInclusive: l.isTaxInclusive,
-        }))
-      : [makeLine()]
+      ? editVoucher.lines.map((l) => lineFromSeed(l, true))
+      : [makeLine(initialCustomValues(customisation.byType[initialType]?.lineFields ?? []))]
   );
+  const patchLine = React.useCallback((key: string, patch: Partial<LineDraft>) => {
+    setLines((p) => p.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+  }, []);
 
   // Receipt / Payment state
   const cashBankAccounts = React.useMemo(
@@ -264,7 +520,7 @@ export function VoucherEntryClient({
   const [journalDrafts, setJournalDrafts] = React.useState<JournalDraft[]>(() =>
     editVoucher && editVoucher.journalLines.length >= 2 && (initialType === "journal" || initialType === "contra")
       ? editVoucher.journalLines.map((j) => ({
-          key: Math.random().toString(36).slice(2, 10),
+          key: newKey(),
           accountId: j.accountId,
           partyId: j.partyId ?? "",
           debit: j.debitPaise > 0 ? String(j.debitPaise / 100) : "",
@@ -380,7 +636,7 @@ export function VoucherEntryClient({
     if (p) {
       setPlaceOfSupply(p.stateCode);
     }
-    const needBills = (isMoneyMode && settlementMode === "party") || isNoteMode;
+    const needBills = features.billWise && ((isMoneyMode && settlementMode === "party") || isNoteMode);
     if (needBills && partyId) {
       let active = true;
       setLoadingBills(true);
@@ -416,49 +672,120 @@ export function VoucherEntryClient({
       setBillAllocAmounts({});
       setReferenceVoucherId("");
     }
-  }, [partyId, voucherType, isMoneyMode, isNoteMode, settlementMode, voucherDate, parties]);
+  }, [partyId, voucherType, isMoneyMode, isNoteMode, settlementMode, voucherDate, parties, features.billWise]);
 
   // Live GST computation for item vouchers
   const isInterstate = isInterstateSupply(businessStateCode, placeOfSupply);
-  const isTaxExemptDoc = voucherType === "bill_of_supply";
+
+  /** Reads one typed line into whole numbers. The quantity is worked out when the bill has a formula. */
+  const parseLine = React.useCallback(
+    (l: LineDraft) => {
+      let qtyMilli = 0;
+      let calculated = false;
+      if (qtyFormula && formulaVars.length > 0) {
+        const vals: Record<string, string> = {};
+        for (const [k, v] of Object.entries(l.custom)) vals[k.toLowerCase()] = v;
+        if (formulaVars.some((v) => (vals[v] ?? "").trim() !== "")) {
+          const numeric: Record<string, number> = {};
+          for (const v of formulaVars) {
+            const n = Number(vals[v]);
+            numeric[v] = Number.isFinite(n) ? n : 0;
+          }
+          qtyMilli = evaluateQtyFormulaMilli(qtyFormula, numeric);
+          calculated = true;
+        }
+      }
+      if (!calculated) qtyMilli = parseQtyToMilli(l.qty || "0");
+      const rateTenK = parseRateToTenK(l.rate || "0");
+      const gross = qtyTimesRateToPaise(Math.max(0, qtyMilli), Math.max(0, rateTenK));
+      const discountBps = discountsOn ? pctToBps(l.discountPct) : 0;
+      const discountPaise =
+        (discountsOn ? parseRupeesToPaise(l.discount || "0") : 0) +
+        Math.round((gross * discountBps) / 10000);
+      return {
+        qtyMilli,
+        calculated,
+        rateTenK,
+        discountPaise,
+        discountBps,
+        gstRateBps: gstOn ? Number.parseInt(l.gstRateBps || "0", 10) || 0 : 0,
+        cessRateBps: gstOn ? pctToBps(l.cess) : 0,
+      };
+    },
+    [qtyFormula, formulaVars, discountsOn, gstOn]
+  );
+
+  const parsedLines = React.useMemo(
+    () =>
+      lines.map((l) => {
+        try {
+          return parseLine(l);
+        } catch {
+          return null;
+        }
+      }),
+    [lines, parseLine]
+  );
 
   const computedLineResults = React.useMemo(() => {
-    return lines.map((l) => {
+    return lines.map((l, idx) => {
+      const p = parsedLines[idx];
+      if (!p) return ZERO_LINE;
       try {
-        const qtyMilli = parseQtyToMilli(l.qty || "0");
-        const rateTenK = parseRateToTenK(l.rate || "0");
-        const discountPaise = parseRupeesToPaise(l.discount || "0");
-        const gstRateBps = Number.parseInt(l.gstRateBps || "0", 10) || 0;
         return computeLineGst({
-          qtyMilli: Math.max(0, qtyMilli),
-          rateTenK: Math.max(0, rateTenK),
-          discountPaise: Math.max(0, discountPaise),
+          qtyMilli: Math.max(0, p.qtyMilli),
+          rateTenK: Math.max(0, p.rateTenK),
+          discountPaise: Math.max(0, p.discountPaise),
           taxability: l.taxability,
-          gstRateBps,
+          gstRateBps: p.gstRateBps,
+          cessRateBps: p.cessRateBps,
           isTaxInclusive: l.isTaxInclusive,
           isInterstate,
           isTaxExemptDocument: isTaxExemptDoc,
         });
       } catch {
-        return {
-          grossAmountPaise: 0,
-          discountPaise: 0,
-          taxableValuePaise: 0,
-          cgstPaise: 0,
-          sgstPaise: 0,
-          igstPaise: 0,
-          cessPaise: 0,
-          totalTaxPaise: 0,
-          lineTotalPaise: 0,
-        };
+        return ZERO_LINE;
       }
     });
-  }, [lines, isInterstate, isTaxExemptDoc]);
+  }, [lines, parsedLines, isInterstate, isTaxExemptDoc]);
 
   const invoiceTotals = React.useMemo(
     () => computeInvoiceTotals(computedLineResults, true),
     [computedLineResults]
   );
+
+  const appliedCharges = React.useMemo<AppliedChargeInput[]>(
+    () =>
+      chargeDrafts.map((c) => ({
+        chargeDefId: c.chargeDefId,
+        name: c.name,
+        accountId: c.accountId,
+        calcType: c.calcType,
+        rateOrAmount: c.calcType === "percentage" ? pctToBps(c.value) : toHundredths(c.value),
+        effect: c.effect,
+        timing: c.timing,
+        applyGst: c.applyGst,
+        gstRateBps: c.gstRateBps,
+      })),
+    [chargeDrafts]
+  );
+
+  const bill = React.useMemo(() => {
+    const calc = computeAppliedCharges(
+      appliedCharges,
+      {
+        taxablePaise: invoiceTotals.taxableTotalPaise,
+        taxPaise:
+          invoiceTotals.cgstTotalPaise +
+          invoiceTotals.sgstTotalPaise +
+          invoiceTotals.igstTotalPaise +
+          invoiceTotals.cessTotalPaise,
+      },
+      isInterstate,
+      isTaxExemptDoc
+    );
+    return { calc, totals: applyChargesToTotals(invoiceTotals, calc, true).totals };
+  }, [appliedCharges, invoiceTotals, isInterstate, isTaxExemptDoc]);
 
   // Live balance check for Journal/Contra
   const journalSums = React.useMemo(() => {
@@ -491,6 +818,11 @@ export function VoucherEntryClient({
           hsnSac: it.hsnSac ?? "",
           rate: String(rate / 10000),
           gstRateBps: String(it.gstRateBps),
+          // Cess is only charged when the business has chosen to show the cess column.
+          cess:
+            entryColumns.some((c) => c.key === "cess") && it.cessRateBps > 0
+              ? String(it.cessRateBps / 100)
+              : l.cess,
           isTaxInclusive: incl,
         };
       })
@@ -498,9 +830,22 @@ export function VoucherEntryClient({
   };
 
   const addLine = React.useCallback(() => {
-    if (isItemMode) setLines((p) => [...p, makeLine()]);
+    if (isItemMode) setLines((p) => [...p, makeLine(lineDefaults)]);
     if (isJournalMode) setJournalDrafts((p) => [...p, makeJournalLine()]);
-  }, [isItemMode, isJournalMode]);
+  }, [isItemMode, isJournalMode, lineDefaults]);
+
+  /** Changing the voucher type brings in that type's own fields, numbering and usual narration. */
+  const changeType = (t: VoucherType) => {
+    const next = customisation.byType[t]!;
+    if (narration.trim() === defaultNarration.trim()) {
+      setNarration(next.behaviour.defaultNarration ?? "");
+    }
+    setSeriesId("");
+    setHeaderValues(initialCustomValues(next.headerFields));
+    const defaults = initialCustomValues(next.lineFields);
+    setLines((p) => p.map((l) => ({ ...l, custom: { ...defaults, ...l.custom } })));
+    setVoucherType(t);
+  };
 
   const removeLastOrLine = React.useCallback(
     (key?: string) => {
@@ -525,6 +870,7 @@ export function VoucherEntryClient({
         voucherType,
         voucherDate,
         voucherNumber: voucherNumber.trim() || undefined,
+        ...(!isEditing && seriesId && !voucherNumber.trim() ? { seriesId } : {}),
         narration: narration.trim() || null,
         idempotencyKey,
         ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
@@ -538,18 +884,38 @@ export function VoucherEntryClient({
           partyBillNo: partyBillNo.trim() || null,
           referenceVoucherId: isNoteMode ? (referenceVoucherId || null) : null,
           isReverseCharge,
-          lines: lines.map((l) => ({
-            itemId: l.itemId || null,
-            accountId: l.accountId || null,
-            taxability: l.taxability,
-            description: l.description.trim() || null,
-            hsnSac: l.hsnSac.trim() || null,
-            qtyMilli: parseQtyToMilli(l.qty || "0"),
-            rateTenK: parseRateToTenK(l.rate || "0"),
-            discountPaise: parseRupeesToPaise(l.discount || "0"),
-            gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0,
-            isTaxInclusive: l.isTaxInclusive,
-          })),
+          customValues: valuesForDefs(headerDefs, headerValues),
+          charges: appliedCharges.filter((c) => c.rateOrAmount > 0),
+          lines: lines.map((l) => {
+            const p = parseLine(l);
+            const extras: LineExtras = {};
+            const freeQtyMilli = l.freeQty.trim() ? parseQtyToMilli(l.freeQty) : 0;
+            if (freeQtyMilli > 0) extras.freeQtyMilli = freeQtyMilli;
+            const mrpPaise = l.mrp.trim() ? parseRupeesToPaise(l.mrp) : 0;
+            if (mrpPaise > 0) extras.mrpPaise = mrpPaise;
+            if (p.discountBps > 0) extras.discountBps = p.discountBps;
+            if (l.batchNo.trim()) extras.batchNo = l.batchNo.trim();
+            if (l.expiryDate.trim()) extras.expiryDate = l.expiryDate.trim();
+            if (l.serialNo.trim()) extras.serialNo = l.serialNo.trim();
+            if (l.godown.trim()) extras.godown = l.godown.trim();
+            return {
+              itemId: l.itemId || null,
+              // A line without an item goes to the ledger chosen on it, or the usual ledger from settings.
+              accountId:
+                l.accountId || (!l.itemId && !isEditing ? typeConfig.behaviour.defaultLedgerId : null) || null,
+              taxability: l.taxability,
+              description: l.description.trim() || null,
+              hsnSac: l.hsnSac.trim() || null,
+              qtyMilli: p.qtyMilli,
+              rateTenK: p.rateTenK,
+              discountPaise: p.discountPaise,
+              gstRateBps: p.gstRateBps,
+              cessRateBps: p.cessRateBps,
+              isTaxInclusive: l.isTaxInclusive,
+              customValues: valuesForDefs(lineDefs, l.custom),
+              extras,
+            };
+          }),
         };
       } else if (isMoneyMode) {
         const totalPaise = parseRupeesToPaise(amount || "0");
@@ -639,7 +1005,8 @@ export function VoucherEntryClient({
 
       setConfirmWarningsOpen(false);
       setConfirmDateMsg(null);
-      router.push(`/vouchers/${data.voucher.id}`);
+      const printNow = !isEditing && isItemMode && typeConfig.behaviour.printAfterSave;
+      router.push(printNow ? `/vouchers/${data.voucher.id}/print` : `/vouchers/${data.voucher.id}`);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save voucher");
@@ -672,19 +1039,27 @@ export function VoucherEntryClient({
     counterAccountId,
     journalDrafts,
     router,
+    seriesId,
+    headerDefs,
+    headerValues,
+    appliedCharges,
+    parseLine,
+    lineDefs,
+    typeConfig,
   ]);
 
   // Track whether the user has typed or changed anything so Esc/Cancel asks before discarding
   const hasUnsavedChanges = React.useMemo(() => {
-    if (narration.trim() || partyBillNo.trim()) return true;
+    if (narration.trim() !== defaultNarration.trim() || partyBillNo.trim()) return true;
     if (!isEditing) {
+      if (chargeDrafts.length > 0) return true;
       if (partyId || voucherNumber.trim() || amount.trim()) return true;
       if (lines.some((l) => l.itemId || l.description.trim() || (l.rate !== "0" && l.rate !== ""))) return true;
       if (journalDrafts.some((j) => j.accountId || j.debit || j.credit)) return true;
       return false;
     }
     return true;
-  }, [isEditing, narration, partyBillNo, partyId, voucherNumber, amount, lines, journalDrafts]);
+  }, [isEditing, narration, defaultNarration, partyBillNo, partyId, voucherNumber, amount, lines, journalDrafts, chargeDrafts]);
 
   const handleLeave = React.useCallback(() => {
     if (hasUnsavedChanges) {
@@ -718,17 +1093,248 @@ export function VoucherEntryClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [submitVoucher, addLine, removeLastOrLine, confirmWarningsOpen, handleLeave]);
 
-  const pickerAccounts =
-    voucherType === "contra"
-      ? cashBankAccounts
-      : accounts;
+  const availableCharges = customisation.charges.filter(
+    (c) => c.isActive && !chargeDrafts.some((d) => d.chargeDefId === c.id)
+  );
+
+  const addCharge = (defId: string) => {
+    const def = customisation.charges.find((c) => c.id === defId);
+    if (!def) return;
+    setChargeDrafts((p) => [
+      ...p,
+      {
+        key: newKey(),
+        chargeDefId: def.id,
+        name: def.name,
+        accountId: def.accountId,
+        calcType: def.calcType,
+        value: def.defaultValue > 0 ? String(def.defaultValue / 100) : "",
+        effect: def.effect,
+        timing: def.timing,
+        applyGst: def.applyGst,
+        gstRateBps: def.gstRateBps,
+      },
+    ]);
+  };
+
+  const renderChargeRow = (c: ChargeDraft) => {
+    const computed = bill.calc.lines.find(
+      (l) => (l.chargeDefId ?? l.name) === (c.chargeDefId ?? c.name)
+    );
+    const isPct = c.calcType === "percentage";
+    return (
+      <div key={c.key} className="flex items-center justify-between gap-2 text-xs">
+        <span className="flex-1 min-w-0 truncate text-[var(--color-muted-foreground)]">
+          {c.effect === "deduct" ? "Less: " : ""}
+          {c.name}
+          {c.applyGst && !isTaxExemptDoc ? ` (+ GST ${formatBps(c.gstRateBps)})` : ""}
+        </span>
+        <Input
+          className="h-7 w-20 text-xs tabular-nums-money"
+          aria-label={`${c.name} ${isPct ? "percentage" : "amount in rupees"}`}
+          inputMode="decimal"
+          placeholder="0"
+          value={c.value}
+          onChange={(e) =>
+            setChargeDrafts((p) => p.map((x) => (x.key === c.key ? { ...x, value: e.target.value } : x)))
+          }
+        />
+        <span className="w-3 text-[var(--color-subtle-foreground)]">{isPct ? "%" : "₹"}</span>
+        <span className="tabular-nums-money w-24 text-right">
+          {c.effect === "deduct" && computed ? "-" : ""}
+          {formatINR(computed?.amountPaise ?? 0)}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6"
+          aria-label={`Remove ${c.name}`}
+          onClick={() => setChargeDrafts((p) => p.filter((x) => x.key !== c.key))}
+        >
+          <X className="h-3 w-3" />
+        </Button>
+      </div>
+    );
+  };
+
+  /** One input of a bill line, by column. Used for the table cells and for the expanded details. */
+  const renderControl = (key: string, line: LineDraft, idx: number): React.ReactNode => {
+    const res = computedLineResults[idx] ?? ZERO_LINE;
+    const parsed = parsedLines[idx];
+    const label = entryColumns.find((c) => c.key === key)?.label ?? BUILTIN_COLUMN_LABELS.get(key) ?? key;
+    const text = (
+      field: "description" | "hsnSac" | "qty" | "rate" | "discount" | "discountPct" | "cess" | "freeQty" | "mrp" | "batchNo" | "serialNo" | "godown",
+      className: string,
+      numeric = false
+    ) => (
+      <Input
+        className={`h-8 text-xs ${numeric ? "tabular-nums-money" : ""} ${className}`}
+        aria-label={label}
+        inputMode={numeric ? "decimal" : undefined}
+        value={line[field]}
+        onChange={(e) => patchLine(line.key, { [field]: e.target.value })}
+      />
+    );
+    switch (key) {
+      case "item": {
+        const cached = line.itemId ? itemCacheRef.current.get(line.itemId) : undefined;
+        return (
+          <SearchCombobox
+            value={line.itemId}
+            selectedLabel={line.itemId ? (cached ? `${cached.name} (${cached.unitCode})` : line.description) : ""}
+            placeholder="Type to search items"
+            inputClassName="h-8 text-xs"
+            initialOptions={initialItemOptions}
+            onSearch={searchItems}
+            onSelect={(val) => handleItemSelect(line.key, val)}
+          />
+        );
+      }
+      case "description":
+        return text("description", "min-w-[160px]");
+      case "hsn_sac":
+        return text("hsnSac", "font-mono min-w-[84px]");
+      case "qty":
+        return parsed?.calculated ? (
+          <div
+            className="h-8 min-w-[72px] flex items-center justify-end rounded-[6px] bg-[var(--color-surface-muted)] px-2 tabular-nums-money"
+            title="Worked out from the measurements on this line"
+            aria-label={`${label}, worked out`}
+          >
+            {formatQty(parsed.qtyMilli)}
+          </div>
+        ) : (
+          text("qty", "min-w-[72px]", true)
+        );
+      case "free_qty":
+        return text("freeQty", "min-w-[72px]", true);
+      case "unit":
+        return (
+          <span className="text-[var(--color-muted-foreground)]">
+            {line.itemId ? itemCacheRef.current.get(line.itemId)?.unitCode ?? "" : ""}
+          </span>
+        );
+      case "mrp":
+        return text("mrp", "min-w-[84px]", true);
+      case "rate":
+        return text("rate", "min-w-[92px]", true);
+      case "discount_pct":
+        return text("discountPct", "min-w-[64px]", true);
+      case "discount_amt":
+        return text("discount", "min-w-[84px]", true);
+      case "gst_pct":
+        return (
+          <Select
+            className="h-8 text-xs min-w-[76px]"
+            aria-label={label}
+            value={line.gstRateBps}
+            onChange={(e) => patchLine(line.key, { gstRateBps: e.target.value })}
+          >
+            {activeRates.map((bps) => (
+              <option key={bps} value={String(bps)}>
+                {formatBps(bps)}
+              </option>
+            ))}
+            {legacyRates
+              .filter((b) => !activeRates.includes(b))
+              .map((bps) => (
+                <option key={`leg-${bps}`} value={String(bps)}>
+                  {formatBps(bps)} (old rate)
+                </option>
+              ))}
+            {![...activeRates, ...legacyRates].includes(Number(line.gstRateBps)) && (
+              <option value={line.gstRateBps}>{formatBps(Number(line.gstRateBps) || 0)}</option>
+            )}
+          </Select>
+        );
+      case "cess":
+        return text("cess", "min-w-[64px]", true);
+      case "taxable_value":
+        return (
+          <div className="tabular-nums-money whitespace-nowrap">
+            {formatINR(res.taxableValuePaise, { showSymbol: false })}
+          </div>
+        );
+      case "line_total":
+        return (
+          <div className="tabular-nums-money font-medium whitespace-nowrap">
+            {formatINR(res.lineTotalPaise, { showSymbol: false })}
+          </div>
+        );
+      case "ledger":
+        return (
+          <SearchCombobox
+            value={line.accountId}
+            selectedLabel={accountCacheRef.current.get(line.accountId)?.name}
+            placeholder="Usual ledger"
+            className="min-w-[160px]"
+            inputClassName="h-8 text-xs"
+            initialOptions={initialNonPartyAccountOptions}
+            onSearch={searchNonPartyAccounts}
+            onSelect={(val) => patchLine(line.key, { accountId: val })}
+          />
+        );
+      case "tax_type":
+        return (
+          <Select
+            className="h-8 text-xs min-w-[96px]"
+            aria-label={label}
+            value={line.taxability}
+            onChange={(e) => patchLine(line.key, { taxability: e.target.value as LineDraft["taxability"] })}
+          >
+            <option value="taxable">Taxable</option>
+            <option value="exempt">Exempt</option>
+            <option value="nil_rated">Nil-rated</option>
+            <option value="non_gst">Non-GST</option>
+          </Select>
+        );
+      case "tax_inclusive":
+        return (
+          <input
+            type="checkbox"
+            aria-label={label}
+            checked={line.isTaxInclusive}
+            onChange={(e) => patchLine(line.key, { isTaxInclusive: e.target.checked })}
+          />
+        );
+      case "batch":
+        return text("batchNo", "min-w-[90px]");
+      case "expiry":
+        return (
+          <Input
+            type="date"
+            className="h-8 text-xs min-w-[124px]"
+            aria-label={label}
+            value={line.expiryDate}
+            onChange={(e) => patchLine(line.key, { expiryDate: e.target.value })}
+          />
+        );
+      case "serial_no":
+        return text("serialNo", "min-w-[110px]");
+      case "godown":
+        return text("godown", "min-w-[90px]");
+      default: {
+        const def = key.startsWith("cf:") ? lineDefByKey.get(key.slice(3)) : undefined;
+        if (!def) return null;
+        return (
+          <CustomFieldInput
+            compact
+            def={def}
+            className={def.fieldType === "number" ? "min-w-[72px]" : "min-w-[96px]"}
+            value={line.custom[def.fieldKey] ?? ""}
+            onChange={(v) => patchLine(line.key, { custom: { ...line.custom, [def.fieldKey]: v } })}
+          />
+        );
+      }
+    }
+  };
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">
-            {en.vouchers.types[voucherType]}
+            {screenTitle}
           </h1>
           <p className="text-xs text-[var(--color-subtle-foreground)]">
             {en.vouchers.form.shortcutHint}
@@ -738,12 +1344,13 @@ export function VoucherEntryClient({
         {!isEditing && (
           <Select
             value={voucherType}
-            onChange={(e) => setVoucherType(e.target.value as VoucherType)}
+            onChange={(e) => changeType(e.target.value as VoucherType)}
             className="w-48"
+            aria-label="Voucher type"
           >
             {(Object.keys(en.vouchers.types) as VoucherType[]).map((t) => (
               <option key={t} value={t}>
-                {en.vouchers.types[t]}
+                {customisation.byType[t]?.behaviour.title || en.vouchers.types[t]}
               </option>
             ))}
           </Select>
@@ -787,9 +1394,28 @@ export function VoucherEntryClient({
               <Input
                 id="vch-no"
                 value={voucherNumber}
+                placeholder={isEditing ? undefined : "Automatic"}
                 onChange={(e) => setVoucherNumber(e.target.value)}
               />
             </div>
+
+            {!isEditing && typeConfig.series.length > 1 && (
+              <div className="space-y-1">
+                <Label htmlFor="vch-series">Series</Label>
+                <Select
+                  id="vch-series"
+                  value={seriesId || typeConfig.series.find((x) => x.isDefault)?.id || ""}
+                  disabled={Boolean(voucherNumber.trim())}
+                  onChange={(e) => setSeriesId(e.target.value)}
+                >
+                  {typeConfig.series.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name} ({x.prefix}…{x.suffix})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
 
             {isItemMode && (
               <>
@@ -855,7 +1481,7 @@ export function VoucherEntryClient({
           </div>
 
           {/* Note invoice reference selector (credit_note / debit_note) */}
-          {isNoteMode && (
+          {isNoteMode && features.billWise && (
             <div className="max-w-md space-y-1">
               <Label htmlFor="vch-ref-inv">
                 {voucherType === "credit_note"
@@ -884,7 +1510,10 @@ export function VoucherEntryClient({
           )}
 
           {/* Item mode options */}
-          {isItemMode && (voucherType === "purchase" || voucherType === "debit_note") && (
+          {isItemMode &&
+            (voucherType === "purchase" ||
+              voucherType === "debit_note" ||
+              (!isEditing && typeConfig.behaviour.requiredHeaderFields.includes("partyBillNo"))) && (
             <div className="flex flex-wrap items-center gap-4">
               <div className="space-y-1 w-56">
                 <Label htmlFor="vch-party-bill">{en.vouchers.form.partyBillNo}</Label>
@@ -894,216 +1523,98 @@ export function VoucherEntryClient({
                   onChange={(e) => setPartyBillNo(e.target.value)}
                 />
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-[var(--color-muted-foreground)] mt-5">
-                <input
-                  type="checkbox"
-                  checked={isReverseCharge}
-                  onChange={(e) => setIsReverseCharge(e.target.checked)}
-                />
-                <span>{en.vouchers.form.reverseCharge}</span>
-              </label>
+              {(voucherType === "purchase" || voucherType === "debit_note") && gstOn && (
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--color-muted-foreground)] mt-5">
+                  <input
+                    type="checkbox"
+                    checked={isReverseCharge}
+                    onChange={(e) => setIsReverseCharge(e.target.checked)}
+                  />
+                  <span>{en.vouchers.form.reverseCharge}</span>
+                </label>
+              )}
             </div>
           )}
 
-          {/* ITEM LINES GRID */}
+          {/* The business's own fields for the top of the bill */}
+          {isItemMode && headerDefs.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              {headerDefs.map((d) => (
+                <div key={d.fieldKey} className="space-y-1">
+                  <Label htmlFor={`hf-${d.fieldKey}`}>
+                    {d.label}
+                    {d.isRequired ? " *" : ""}
+                  </Label>
+                  <CustomFieldInput
+                    id={`hf-${d.fieldKey}`}
+                    def={d}
+                    value={headerValues[d.fieldKey] ?? ""}
+                    onChange={(v) => setHeaderValues((p) => ({ ...p, [d.fieldKey]: v }))}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ITEM LINES GRID: columns come from Settings > Customise */}
           {isItemMode && (
             <div className="space-y-2">
               <div className="overflow-x-auto border border-[var(--color-border)] rounded-[6px]">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-[var(--color-surface-muted)] border-b border-[var(--color-border)]">
                     <tr>
-                      <th className="p-2 text-left">{en.vouchers.form.item}</th>
-                      <th className="p-2 text-left w-24">{en.vouchers.form.hsn}</th>
-                      <th className="p-2 text-right w-20">{en.vouchers.form.qty}</th>
-                      <th className="p-2 text-right w-28">{en.vouchers.form.rate}</th>
-                      <th className="p-2 text-right w-24">{en.vouchers.form.discount}</th>
-                      {!isTaxExemptDoc && (
-                        <>
-                          <th className="p-2 text-left w-24">{en.vouchers.form.gst}</th>
-                          <th className="p-2 text-center w-12">{en.vouchers.form.inclusive}</th>
-                        </>
-                      )}
-                      <th className="p-2 text-right w-28">{en.vouchers.form.taxable}</th>
-                      <th className="p-2 text-right w-28">{en.vouchers.form.lineTotal}</th>
+                      {detailKeys.length > 0 && <th className="p-2 w-8"></th>}
+                      {entryColumns.map((c) => (
+                        <th
+                          key={c.key}
+                          className={`p-2 whitespace-nowrap ${
+                            NUMERIC_COLUMN_KEYS.has(c.key) ||
+                            lineDefByKey.get(c.key.slice(3))?.fieldType === "number"
+                              ? "text-right"
+                              : c.key === "tax_inclusive"
+                                ? "text-center"
+                                : "text-left"
+                          }`}
+                        >
+                          {c.label}
+                        </th>
+                      ))}
                       <th className="p-2 w-10"></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {lines.map((line, idx) => {
-                      const res = computedLineResults[idx]!;
-                      return (
-                        <tr key={line.key} className="border-b border-[var(--color-border)] last:border-0">
-                          <td className="p-1.5 min-w-[220px]">
-                            <SearchCombobox
-                              value={line.itemId}
-                              selectedLabel={
-                                line.itemId
-                                  ? itemCacheRef.current.get(line.itemId)
-                                    ? `${itemCacheRef.current.get(line.itemId)!.name} (${itemCacheRef.current.get(line.itemId)!.unitCode})`
-                                    : line.description
-                                  : ""
-                              }
-                              placeholder={en.vouchers.form.description + "..."}
-                              inputClassName="h-8 text-xs"
-                              initialOptions={initialItemOptions}
-                              onSearch={searchItems}
-                              onSelect={(val) => handleItemSelect(line.key, val)}
-                            />
-                            {!line.itemId && (
-                              <div className="space-y-1 mt-1">
-                                <Input
-                                  className="h-7 text-xs"
-                                  placeholder={en.vouchers.form.description}
-                                  value={line.description}
-                                  onChange={(e) =>
-                                    setLines((p) =>
-                                      p.map((x) =>
-                                        x.key === line.key ? { ...x, description: e.target.value } : x
-                                      )
-                                    )
-                                  }
-                                />
-                                <div className="flex gap-1">
-                                  <div className="flex-1 min-w-0">
-                                    <SearchCombobox
-                                      value={line.accountId}
-                                      selectedLabel={accountCacheRef.current.get(line.accountId)?.name}
-                                      placeholder="Default ledger"
-                                      inputClassName="h-7 text-[11px]"
-                                      initialOptions={initialNonPartyAccountOptions}
-                                      onSearch={searchNonPartyAccounts}
-                                      onSelect={(val) =>
-                                        setLines((p) =>
-                                          p.map((x) =>
-                                            x.key === line.key ? { ...x, accountId: val } : x
-                                          )
-                                        )
-                                      }
-                                    />
-                                  </div>
-                                  <Select
-                                    className="h-7 text-[11px] w-24"
-                                    value={line.taxability}
-                                    onChange={(e) =>
-                                      setLines((p) =>
-                                        p.map((x) =>
-                                          x.key === line.key
-                                            ? { ...x, taxability: e.target.value as LineDraft["taxability"] }
-                                            : x
-                                        )
-                                      )
-                                    }
-                                  >
-                                    <option value="taxable">Taxable</option>
-                                    <option value="exempt">Exempt</option>
-                                    <option value="nil_rated">Nil-rated</option>
-                                    <option value="non_gst">Non-GST</option>
-                                  </Select>
-                                </div>
-                              </div>
-                            )}
-                          </td>
-                          <td className="p-1.5">
-                            <Input
-                              className="h-8 text-xs font-mono"
-                              value={line.hsnSac}
-                              onChange={(e) =>
-                                setLines((p) =>
-                                  p.map((x) =>
-                                    x.key === line.key ? { ...x, hsnSac: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <Input
-                              className="h-8 text-xs tabular-nums-money"
-                              value={line.qty}
-                              onChange={(e) =>
-                                setLines((p) =>
-                                  p.map((x) => (x.key === line.key ? { ...x, qty: e.target.value } : x))
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <Input
-                              className="h-8 text-xs tabular-nums-money"
-                              value={line.rate}
-                              onChange={(e) =>
-                                setLines((p) =>
-                                  p.map((x) => (x.key === line.key ? { ...x, rate: e.target.value } : x))
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <Input
-                              className="h-8 text-xs tabular-nums-money"
-                              value={line.discount}
-                              onChange={(e) =>
-                                setLines((p) =>
-                                  p.map((x) =>
-                                    x.key === line.key ? { ...x, discount: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                          </td>
-                          {!isTaxExemptDoc && (
-                            <>
-                              <td className="p-1.5">
-                                <Select
-                                  className="h-8 text-xs"
-                                  value={line.gstRateBps}
-                                  onChange={(e) =>
-                                    setLines((p) =>
-                                      p.map((x) =>
-                                        x.key === line.key
-                                          ? { ...x, gstRateBps: e.target.value }
-                                          : x
-                                      )
-                                    )
-                                  }
-                                >
-                                  {activeRates.map((bps) => (
-                                    <option key={bps} value={String(bps)}>
-                                      {formatBps(bps)}
-                                    </option>
-                                  ))}
-                                  {legacyRates
-                                    .filter((b) => !activeRates.includes(b))
-                                    .map((bps) => (
-                                      <option key={`leg-${bps}`} value={String(bps)}>
-                                        {formatBps(bps)} (legacy)
-                                      </option>
-                                    ))}
-                                </Select>
-                              </td>
-                              <td className="p-1.5 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={line.isTaxInclusive}
-                                  onChange={(e) =>
-                                    setLines((p) =>
-                                      p.map((x) =>
-                                        x.key === line.key
-                                          ? { ...x, isTaxInclusive: e.target.checked }
-                                          : x
-                                      )
-                                    )
-                                  }
-                                />
-                              </td>
-                            </>
+                    {lines.map((line, idx) => (
+                      <React.Fragment key={line.key}>
+                        <tr className="border-b border-[var(--color-border)] last:border-0">
+                          {detailKeys.length > 0 && (
+                            <td className="p-1 text-center align-middle">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                aria-expanded={line.expanded}
+                                aria-label={line.expanded ? "Hide more details" : "Show more details"}
+                                title="More details for this line"
+                                onClick={() => patchLine(line.key, { expanded: !line.expanded })}
+                              >
+                                {line.expanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            </td>
                           )}
-                          <td className="p-1.5 tabular-nums-money">
-                            {formatINR(res.taxableValuePaise, { showSymbol: false })}
-                          </td>
-                          <td className="p-1.5 tabular-nums-money font-medium">
-                            {formatINR(res.lineTotalPaise, { showSymbol: false })}
-                          </td>
+                          {entryColumns.map((c) => (
+                            <td
+                              key={c.key}
+                              className={`p-1.5 ${c.key === "item" ? "min-w-[220px]" : ""} ${
+                                c.key === "tax_inclusive" ? "text-center" : ""
+                              }`}
+                            >
+                              {renderControl(c.key, line, idx)}
+                            </td>
+                          ))}
                           <td className="p-1.5 text-center">
                             <Button
                               variant="ghost"
@@ -1116,8 +1627,28 @@ export function VoucherEntryClient({
                             </Button>
                           </td>
                         </tr>
-                      );
-                    })}
+                        {line.expanded && detailKeys.length > 0 && (
+                          <tr className="border-b border-[var(--color-border)] last:border-0 bg-[var(--color-surface-muted)]/40">
+                            <td colSpan={entryColumns.length + 2} className="px-3 py-2">
+                              <div className="flex flex-wrap items-end gap-3">
+                                {detailKeys.map((k) => (
+                                  <div key={k} className="space-y-1">
+                                    <div className="text-[11px] text-[var(--color-muted-foreground)]">
+                                      {k.startsWith("cf:")
+                                        ? lineDefByKey.get(k.slice(3))?.label
+                                        : BUILTIN_COLUMN_LABELS.get(k)}
+                                    </div>
+                                    <div className={k === "description" || k === "ledger" ? "w-56" : "w-32"}>
+                                      {renderControl(k, line, idx)}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1128,41 +1659,69 @@ export function VoucherEntryClient({
                   <span>{en.vouchers.form.addLine}</span>
                 </Button>
 
-                <div className="w-full sm:w-80 space-y-1.5 text-sm border border-[var(--color-border)] rounded-[6px] p-3 bg-[var(--color-surface-muted)]/30">
+                <div className="w-full sm:w-96 space-y-1.5 text-sm border border-[var(--color-border)] rounded-[6px] p-3 bg-[var(--color-surface-muted)]/30">
                   <div className="flex justify-between">
                     <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.taxableTotal}</span>
                     <span className="tabular-nums-money">{formatINR(invoiceTotals.taxableTotalPaise)}</span>
                   </div>
-                  {invoiceTotals.cgstTotalPaise > 0 && (
+                  {chargeDrafts.filter((c) => c.timing === "before_tax").map(renderChargeRow)}
+                  {bill.totals.cgstTotalPaise !== 0 && (
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.cgst}</span>
-                      <span className="tabular-nums-money">{formatINR(invoiceTotals.cgstTotalPaise)}</span>
+                      <span className="tabular-nums-money">{formatINR(bill.totals.cgstTotalPaise)}</span>
                     </div>
                   )}
-                  {invoiceTotals.sgstTotalPaise > 0 && (
+                  {bill.totals.sgstTotalPaise !== 0 && (
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.sgst}</span>
-                      <span className="tabular-nums-money">{formatINR(invoiceTotals.sgstTotalPaise)}</span>
+                      <span className="tabular-nums-money">{formatINR(bill.totals.sgstTotalPaise)}</span>
                     </div>
                   )}
-                  {invoiceTotals.igstTotalPaise > 0 && (
+                  {bill.totals.igstTotalPaise !== 0 && (
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.igst}</span>
-                      <span className="tabular-nums-money">{formatINR(invoiceTotals.igstTotalPaise)}</span>
+                      <span className="tabular-nums-money">{formatINR(bill.totals.igstTotalPaise)}</span>
                     </div>
                   )}
-                  {invoiceTotals.roundOffPaise !== 0 && (
+                  {bill.totals.cessTotalPaise !== 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">Cess</span>
+                      <span className="tabular-nums-money">{formatINR(bill.totals.cessTotalPaise)}</span>
+                    </div>
+                  )}
+                  {chargeDrafts.filter((c) => c.timing !== "before_tax").map(renderChargeRow)}
+                  {bill.totals.roundOffPaise !== 0 && (
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--color-muted-foreground)]">{en.vouchers.form.roundOff}</span>
-                      <span className="tabular-nums-money">{formatINR(invoiceTotals.roundOffPaise)}</span>
+                      <span className="tabular-nums-money">{formatINR(bill.totals.roundOffPaise)}</span>
                     </div>
                   )}
                   <div className="flex justify-between font-semibold text-base border-t border-[var(--color-border)] pt-2">
                     <span>{en.vouchers.form.grandTotal}</span>
                     <span className="tabular-nums-money text-[var(--color-primary)]">
-                      {formatINR(invoiceTotals.grandTotalPaise)}
+                      {formatINR(bill.totals.grandTotalPaise)}
                     </span>
                   </div>
+                  {bill.totals.grandTotalPaise < 0 && (
+                    <p className="text-xs text-[var(--color-danger)]">
+                      The deductions are more than the bill. Reduce the discount or other deductions.
+                    </p>
+                  )}
+                  {availableCharges.length > 0 && (
+                    <Select
+                      className="h-8 text-xs mt-1"
+                      aria-label="Add a charge"
+                      value=""
+                      onChange={(e) => addCharge(e.target.value)}
+                    >
+                      <option value="">+ Add a charge (freight, discount...)</option>
+                      {availableCharges.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
                 </div>
               </div>
             </div>
@@ -1203,7 +1762,7 @@ export function VoucherEntryClient({
                     />
                   </div>
 
-                  {partyId && (
+                  {partyId && features.billWise && (
                     <Card className="p-3 space-y-2">
                       <div className="flex items-center justify-between">
                         <CardTitle className="text-xs font-semibold text-[var(--color-foreground)]">

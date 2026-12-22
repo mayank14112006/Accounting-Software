@@ -13,6 +13,7 @@ import { getDb } from "@/db/index.ts";
 import { parties } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getDashboardSummary } from "@/lib/services/dashboard.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getMonthSalesAndPurchases } from "@/lib/services/vouchers.ts";
 import { getOutstandingAgingPaged, getRecentUploadsForDashboard } from "@/lib/services/reports.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
@@ -87,7 +88,11 @@ export default function HomePage() {
       href: "/items?lowStockOnly=true",
       badge: summary.lowStockCount > 0 ? ("warning" as const) : undefined,
     },
-  ];
+  ].filter(
+    (t) =>
+      getFeatureSwitches(db, businessId).stock ||
+      (t.label !== en.home.tiles.stockValue && t.label !== en.home.tiles.lowStock)
+  );
 
   return (
     <div className="space-y-6">

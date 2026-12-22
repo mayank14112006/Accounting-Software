@@ -60,6 +60,7 @@ export const partyInputSchema = z.object({
   openingBalanceSide: z.enum(["dr", "cr"]).default("dr"),
   notes: z.string().trim().max(500).optional().nullable(),
   isActive: z.boolean().default(true),
+  customValues: z.record(z.unknown()).optional(),
 });
 
 export type PartyInput = z.infer<typeof partyInputSchema>;
@@ -97,6 +98,7 @@ export const itemInputSchema = z.object({
   openingDate: isoDateSchema.optional(),
   lowStockMilli: z.number().int().min(0).default(0),
   isActive: z.boolean().default(true),
+  customValues: z.record(z.unknown()).optional(),
 });
 
 export type ItemInput = z.infer<typeof itemInputSchema>;

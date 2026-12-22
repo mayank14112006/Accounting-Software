@@ -1,6 +1,7 @@
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { listItemsPaged, listUnits } from "@/lib/services/items.ts";
+import { listCustomFields } from "@/lib/services/customisation.ts";
 import { ItemsClient } from "@/components/items/items-client";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,7 @@ export default async function ItemsPage({
       initialTotalPages={paged.totalPages}
       units={units}
       defaultLowStockOnly={lowStockOnly}
+      customFields={listCustomFields(db, businessId, { level: "item" })}
     />
   );
 }

@@ -18,14 +18,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
+import { amountInWordsINR, formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
 import {
-  amountInWordsINR,
-  formatBps,
-  formatDateDDMMYYYY,
-  formatINR,
-  formatQty,
-  formatRate,
-} from "@/lib/accounting/money";
+  NUMERIC_COLUMN_KEYS,
+  formatCustomValue,
+  formatLineCell,
+  parseVoucherMeta,
+  type ColumnSnapshot,
+} from "@/lib/customisation/meta";
 
 interface VoucherDetailProps {
   voucher: {
@@ -45,6 +45,7 @@ interface VoucherDetailProps {
     roundOffPaise: number;
     grandTotalPaise: number;
     cancelReason: string | null;
+    metadataJson: string | null;
   };
   party: { id: string; name: string; gstin: string | null; phone: string | null } | null;
   lines: Array<{
@@ -60,6 +61,12 @@ interface VoucherDetailProps {
     sgstPaise: number;
     igstPaise: number;
     lineTotalPaise: number;
+    cessRateBps: number;
+    taxability: string;
+    isTaxInclusive: number;
+    customValuesJson: string | null;
+    unitCode: string | null;
+    accountName: string | null;
   }>;
   journalLines: Array<{
     id: string;
@@ -76,6 +83,17 @@ interface VoucherDetailProps {
   }>;
   waUrl: string | null;
 }
+
+/** How the line table looked before a bill remembered its own columns. */
+const EARLIER_COLUMNS: readonly ColumnSnapshot[] = [
+  { key: "description", label: en.vouchers.form.description },
+  { key: "hsn_sac", label: en.vouchers.form.hsn },
+  { key: "qty", label: en.vouchers.form.qty },
+  { key: "rate", label: en.vouchers.form.rate },
+  { key: "taxable_value", label: en.vouchers.form.taxable },
+  { key: "gst_pct", label: en.vouchers.form.gst },
+  { key: "line_total", label: en.vouchers.form.lineTotal },
+];
 
 const PRINTABLE = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
@@ -125,9 +143,18 @@ export function VoucherDetailClient({
     }
   };
 
+  const meta = React.useMemo(() => parseVoucherMeta(voucher.metadataJson), [voucher.metadataJson]);
   const typeLabel =
+    meta.title ??
     en.vouchers.types[voucher.voucherType as keyof typeof en.vouchers.types] ??
     voucher.voucherType;
+  const columns = meta.columns ?? EARLIER_COLUMNS;
+  const isNumericColumn = (key: string) =>
+    NUMERIC_COLUMN_KEYS.has(key) ||
+    (key.startsWith("cf:") && meta.lineFields.find((f) => f.key === key.slice(3))?.fieldType === "number");
+  const headerFacts = meta.headerFields
+    .map((f) => ({ label: f.label, value: formatCustomValue(meta.customValues[f.key], f.fieldType), type: f.fieldType }))
+    .filter((f) => f.value);
 
   return (
     <div className="space-y-5">
@@ -209,6 +236,25 @@ export function VoucherDetailClient({
         </div>
       )}
 
+      {headerFacts.length > 0 && (
+        <Card>
+          <CardContent className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-2 text-sm">
+            {headerFacts.map((f) => (
+              <div key={f.label}>
+                <div className="text-xs text-[var(--color-muted-foreground)]">{f.label}</div>
+                {f.type === "url" && /^https?:\/\//i.test(f.value) ? (
+                  <a href={f.value} target="_blank" rel="noopener noreferrer" className="text-[var(--color-primary)] hover:underline break-all">
+                    {f.value}
+                  </a>
+                ) : (
+                  <div className="break-words">{f.value}</div>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Line Items */}
       {lines.length > 0 && (
         <Card className="overflow-hidden">
@@ -220,31 +266,30 @@ export function VoucherDetailClient({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{en.vouchers.form.description}</TableHead>
-                <TableHead>{en.vouchers.form.hsn}</TableHead>
-                <TableHead className="text-right">{en.vouchers.form.qty}</TableHead>
-                <TableHead className="text-right">{en.vouchers.form.rate}</TableHead>
-                <TableHead className="text-right">{en.vouchers.form.taxable}</TableHead>
-                <TableHead className="text-right">{en.vouchers.form.gst}</TableHead>
-                <TableHead className="text-right">{en.vouchers.form.lineTotal}</TableHead>
+                {columns.map((c) => (
+                  <TableHead key={c.key} className={isNumericColumn(c.key) ? "text-right" : undefined}>
+                    {c.label}
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
               {lines.map((l) => (
                 <TableRow key={l.id}>
-                  <TableCell>{l.description ?? "—"}</TableCell>
-                  <TableCell className="font-mono text-xs">{l.hsnSac ?? "—"}</TableCell>
-                  <TableCell className="tabular-nums-money">{formatQty(l.qtyMilli)}</TableCell>
-                  <TableCell className="tabular-nums-money">{formatRate(l.rateTenK)}</TableCell>
-                  <TableCell className="tabular-nums-money">
-                    {formatINR(l.taxableValuePaise, { showSymbol: false })}
-                  </TableCell>
-                  <TableCell className="tabular-nums-money text-xs">
-                    {formatBps(l.gstRateBps)}
-                  </TableCell>
-                  <TableCell className="tabular-nums-money font-medium">
-                    {formatINR(l.lineTotalPaise, { showSymbol: false })}
-                  </TableCell>
+                  {columns.map((c) => (
+                    <TableCell
+                      key={c.key}
+                      className={
+                        isNumericColumn(c.key)
+                          ? `tabular-nums-money ${c.key === "line_total" ? "font-medium" : ""}`
+                          : c.key === "hsn_sac"
+                            ? "font-mono text-xs"
+                            : undefined
+                      }
+                    >
+                      {formatLineCell(c.key, l, meta.lineFields) || "—"}
+                    </TableCell>
+                  ))}
                 </TableRow>
               ))}
             </TableBody>
@@ -256,7 +301,26 @@ export function VoucherDetailClient({
               </span>
               {amountInWordsINR(voucher.grandTotalPaise)}
             </div>
-            <div className="w-64 space-y-1 text-sm">
+            <div className="w-72 max-w-full space-y-1 text-sm">
+              {meta.charges.length > 0 && (
+                <div className="flex justify-between text-xs">
+                  <span>Items</span>
+                  <span className="tabular-nums-money">
+                    {formatINR(lines.reduce((sum, l) => sum + l.taxableValuePaise, 0))}
+                  </span>
+                </div>
+              )}
+              {meta.charges
+                .filter((c) => c.timing === "before_tax")
+                .map((c, i) => (
+                  <div key={`b${i}`} className="flex justify-between text-xs">
+                    <span>{c.effect === "deduct" ? `Less: ${c.name}` : c.name}</span>
+                    <span className="tabular-nums-money">
+                      {c.effect === "deduct" ? "-" : ""}
+                      {formatINR(c.amountPaise)}
+                    </span>
+                  </div>
+                ))}
               {voucher.cgstTotalPaise > 0 && (
                 <div className="flex justify-between text-xs">
                   <span>{en.vouchers.form.cgst}</span>
@@ -273,6 +337,23 @@ export function VoucherDetailClient({
                 <div className="flex justify-between text-xs">
                   <span>{en.vouchers.form.igst}</span>
                   <span className="tabular-nums-money">{formatINR(voucher.igstTotalPaise)}</span>
+                </div>
+              )}
+              {meta.charges
+                .filter((c) => c.timing !== "before_tax")
+                .map((c, i) => (
+                  <div key={`a${i}`} className="flex justify-between text-xs">
+                    <span>{c.effect === "deduct" ? `Less: ${c.name}` : c.name}</span>
+                    <span className="tabular-nums-money">
+                      {c.effect === "deduct" ? "-" : ""}
+                      {formatINR(c.amountPaise)}
+                    </span>
+                  </div>
+                ))}
+              {voucher.roundOffPaise !== 0 && meta.charges.length > 0 && (
+                <div className="flex justify-between text-xs">
+                  <span>{en.vouchers.form.roundOff}</span>
+                  <span className="tabular-nums-money">{formatINR(voucher.roundOffPaise)}</span>
                 </div>
               )}
               <div className="flex justify-between font-semibold text-base pt-1 border-t border-[var(--color-border)]">

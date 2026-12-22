@@ -15,6 +15,11 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { getCurrentFyDatesIST } from "@/lib/accounting/dates.ts";
+import { getDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
+
+export const dynamic = "force-dynamic";
 
 const SECTIONS = [
   {
@@ -52,6 +57,15 @@ const SECTIONS = [
 
 export default function ReportsHubPage() {
   const fy = getCurrentFyDatesIST();
+  const db = getDb();
+  const features = getFeatureSwitches(db, ensureDefaultWorkspace(db).businessId);
+  // A switched-off feature takes its reports with it.
+  const sections = SECTIONS.map((s) => ({
+    ...s,
+    items: s.items.filter(
+      (i) => (i.key !== "stock-summary" || features.stock) && (i.key !== "gst-summary" || features.gst)
+    ),
+  })).filter((s) => s.items.length > 0);
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -70,7 +84,7 @@ export default function ReportsHubPage() {
         </a>
       </div>
 
-      {SECTIONS.map((section) => (
+      {sections.map((section) => (
         <div key={section.title} className="space-y-3">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-subtle-foreground)]">
             {section.title}

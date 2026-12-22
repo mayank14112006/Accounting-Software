@@ -23,6 +23,7 @@ import {
 import { splitDrCr, toSignedDrMinusCr } from "../accounting/money.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import type { PartyInput } from "../accounting/validators.ts";
+import { parseCustomValues, prepareMasterCustomValues } from "./customisation.ts";
 
 export interface PartyWithBalance {
   id: string;
@@ -48,6 +49,7 @@ export interface PartyWithBalance {
   balancePaise: number;
   balanceSide: "dr" | "cr";
   notes: string | null;
+  customValues: Record<string, unknown>;
   isActive: boolean;
   isDemo: boolean;
   createdAt: string;
@@ -273,9 +275,9 @@ export function listPartiesPaged(
   if (query) {
     const like = `%${query}%`;
     whereParts.push(
-      "(LOWER(p.name) LIKE ? OR LOWER(COALESCE(p.trade_name, '')) LIKE ? OR LOWER(COALESCE(p.gstin, '')) LIKE ? OR LOWER(COALESCE(p.phone, '')) LIKE ? OR LOWER(COALESCE(p.city, '')) LIKE ?)"
+      "(LOWER(p.name) LIKE ? OR LOWER(COALESCE(p.trade_name, '')) LIKE ? OR LOWER(COALESCE(p.gstin, '')) LIKE ? OR LOWER(COALESCE(p.phone, '')) LIKE ? OR LOWER(COALESCE(p.city, '')) LIKE ? OR COALESCE(p.custom_search_text, '') LIKE ?)"
     );
-    params.push(like, like, like, like, like);
+    params.push(like, like, like, like, like, like);
   }
 
   const whereSql = whereParts.join(" AND ");
@@ -341,6 +343,7 @@ export function listPartiesPaged(
       balancePaise: bal.amountPaise,
       balanceSide: bal.side,
       notes: (r.notes as string | null) ?? null,
+      customValues: parseCustomValues(r.custom_values_json as string | null),
       isActive: Number(r.is_active) === 1,
       isDemo: Number(r.is_demo) === 1,
       createdAt: String(r.created_at),
@@ -388,6 +391,7 @@ export function getPartyById(
     openingBalanceSide: row.openingBalanceSide as "dr" | "cr",
     balancePaise: ledger.closingBalancePaise,
     balanceSide: ledger.closingBalanceSide,
+    customValues: parseCustomValues(row.customValuesJson),
     isActive: row.isActive === 1,
     isDemo: row.isDemo === 1,
   };
@@ -416,6 +420,10 @@ export function createParty(
       }
     }
     const now = new Date().toISOString();
+    const custom =
+      input.customValues !== undefined
+        ? prepareMasterCustomValues(tdb, businessId, "party", input.customValues)
+        : { json: null, searchText: null };
     const partyId = newId("pty");
     const accountId = newId("acc");
     const groupCode = resolvePartyGroupCode(input.type);
@@ -472,6 +480,8 @@ export function createParty(
         openingBalancePaise: input.openingBalancePaise,
         openingBalanceSide: input.openingBalanceSide,
         notes: input.notes ?? null,
+        customValuesJson: custom.json,
+        customSearchText: custom.searchText,
         isActive: input.isActive ? 1 : 0,
         isDemo: options?.isDemo ? 1 : 0,
         createdAt: now,
@@ -553,6 +563,12 @@ export function updateParty(
       openingBalancePaise: input.openingBalancePaise ?? existing.openingBalancePaise,
       openingBalanceSide: input.openingBalanceSide ?? existing.openingBalanceSide,
       notes: input.notes !== undefined ? input.notes : existing.notes,
+      ...(input.customValues !== undefined
+        ? (() => {
+            const c = prepareMasterCustomValues(tdb, businessId, "party", input.customValues);
+            return { customValuesJson: c.json, customSearchText: c.searchText };
+          })()
+        : {}),
       isActive: input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive,
       updatedAt: now,
     };

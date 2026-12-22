@@ -5,6 +5,7 @@ import { getPartyById, listParties } from "@/lib/services/parties.ts";
 import { getItemById, listItems } from "@/lib/services/items.ts";
 import { getVoucherDetail, listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
+import { getCustomisationBundle } from "@/lib/services/customisation.ts";
 import { VoucherEntryClient } from "@/components/vouchers/voucher-entry-client";
 
 export const dynamic = "force-dynamic";
@@ -85,6 +86,7 @@ export default async function EditVoucherPage({
       items={itemsBase}
       accounts={accounts}
       gstRateConfig={gstRates}
+      customisation={getCustomisationBundle(db, businessId)}
       editVoucher={{
         id: detail.voucher.id,
         voucherNumber: detail.voucher.voucherNumber,
@@ -96,6 +98,7 @@ export default async function EditVoucherPage({
         isReverseCharge: detail.voucher.isReverseCharge === 1,
         narration: detail.voucher.narration,
         grandTotalPaise: detail.voucher.grandTotalPaise,
+        metadataJson: detail.voucher.metadataJson,
         lines: detail.lines.map((l) => ({
           itemId: l.itemId,
           accountId: l.accountId,
@@ -106,7 +109,9 @@ export default async function EditVoucherPage({
           discountPaise: l.discountPaise,
           taxability: l.taxability,
           gstRateBps: l.gstRateBps,
+          cessRateBps: l.cessRateBps,
           isTaxInclusive: l.isTaxInclusive === 1,
+          customValuesJson: l.customValuesJson,
         })),
         journalLines: detail.journalLines
           .filter((j) => j.isReversal === 0)

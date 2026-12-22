@@ -41,12 +41,20 @@ import { INDIAN_STATES } from "@/lib/constants/gst";
 import { formatINR, paiseToInputString, parseRupeesToPaise } from "@/lib/accounting/money";
 import { validateGstin } from "@/lib/accounting/gst";
 import type { PartyWithBalance } from "@/lib/services/parties";
+import {
+  CustomFieldInput,
+  customValuesForSave,
+  initialCustomValues,
+  type CustomFieldDef,
+} from "@/components/ui/custom-field-input";
 
 interface PartiesClientProps {
   initialParties: PartyWithBalance[];
   initialTotalCount?: number;
   initialTotalPages?: number;
   defaultTypeFilter?: "all" | "customer" | "supplier";
+  /** The business's own fields for parties, from Settings > Customise. */
+  customFields?: CustomFieldDef[];
 }
 
 interface PartyFormState {
@@ -98,7 +106,9 @@ export function PartiesClient({
   initialTotalCount,
   initialTotalPages,
   defaultTypeFilter = "all",
+  customFields = [],
 }: PartiesClientProps) {
+  const [customValues, setCustomValues] = React.useState<Record<string, string>>({});
   const PAGE_SIZE = 50;
   const [parties, setParties] = React.useState<PartyWithBalance[]>(initialParties);
   const [totalCount, setTotalCount] = React.useState(initialTotalCount ?? initialParties.length);
@@ -187,12 +197,14 @@ export function PartiesClient({
   const openCreate = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setCustomValues(initialCustomValues(customFields));
     setError(null);
     setModalOpen(true);
   };
 
   const openEdit = (p: PartyWithBalance) => {
     setEditingId(p.id);
+    setCustomValues(initialCustomValues([], p.customValues));
     setForm({
       type: p.type,
       name: p.name,
@@ -246,6 +258,14 @@ export function PartiesClient({
         openingBalanceSide: form.openingBalanceSide,
         notes: form.notes || null,
         isActive: true,
+        ...(customFields.length > 0
+          ? {
+              customValues: customValuesForSave(
+                customFields,
+                Object.fromEntries(customFields.map((d) => [d.fieldKey, customValues[d.fieldKey] ?? ""]))
+              ),
+            }
+          : {}),
         allowDuplicateName,
       };
 
@@ -706,6 +726,25 @@ export function PartiesClient({
                   onChange={(e) => setForm((p) => ({ ...p, billingAddress: e.target.value }))}
                 />
               </div>
+
+              {customFields.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {customFields.map((d) => (
+                    <div key={d.fieldKey} className="space-y-1">
+                      <Label htmlFor={`party-cf-${d.fieldKey}`}>
+                        {d.label}
+                        {d.isRequired ? " *" : ""}
+                      </Label>
+                      <CustomFieldInput
+                        id={`party-cf-${d.fieldKey}`}
+                        def={d}
+                        value={customValues[d.fieldKey] ?? ""}
+                        onChange={(v) => setCustomValues((p) => ({ ...p, [d.fieldKey]: v }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--color-border)]">
                 <Button variant="outline" onClick={() => setModalOpen(false)}>

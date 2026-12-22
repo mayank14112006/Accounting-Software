@@ -17,6 +17,7 @@ import { qtyTimesRateToPaise, roundHalfUpDiv } from "../accounting/money.ts";
 import { computeOutwardValuePaise } from "../accounting/stock.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import type { ItemInput, StockAdjustmentInput } from "../accounting/validators.ts";
+import { parseCustomValues, prepareMasterCustomValues } from "./customisation.ts";
 
 export interface ItemWithUnit {
   id: string;
@@ -44,6 +45,7 @@ export interface ItemWithUnit {
   stockValuePaise: number;
   lowStockMilli: number;
   isLowStock: boolean;
+  customValues: Record<string, unknown>;
   isActive: boolean;
   isDemo: boolean;
   createdAt: string;
@@ -138,9 +140,9 @@ export function listItemsPaged(
   if (query) {
     const like = `%${query}%`;
     whereParts.push(
-      "(LOWER(i.name) LIKE ? OR LOWER(COALESCE(i.sku, '')) LIKE ? OR LOWER(COALESCE(i.hsn_sac, '')) LIKE ?)"
+      "(LOWER(i.name) LIKE ? OR LOWER(COALESCE(i.sku, '')) LIKE ? OR LOWER(COALESCE(i.hsn_sac, '')) LIKE ? OR COALESCE(i.custom_search_text, '') LIKE ?)"
     );
-    params.push(like, like, like);
+    params.push(like, like, like, like);
   }
 
   const whereSql = whereParts.join(" AND ");
@@ -226,6 +228,7 @@ export function listItemsPaged(
       stockValuePaise: itemType === "goods" ? Number(r.stock_val ?? 0) : 0,
       lowStockMilli,
       isLowStock: itemType === "goods" && lowStockMilli > 0 && currentQtyMilli <= lowStockMilli,
+      customValues: parseCustomValues(r.custom_values_json as string | null),
       isActive: Number(r.is_active) === 1,
       isDemo: Number(r.is_demo) === 1,
       createdAt: String(r.created_at),
@@ -309,6 +312,7 @@ export function getItemById(db: AppDb, businessId: string, itemId: string): Item
       item.itemType === "goods" &&
       item.lowStockMilli > 0 &&
       item.currentQtyMilli <= item.lowStockMilli,
+    customValues: parseCustomValues(item.customValuesJson),
     isActive: item.isActive === 1,
     isDemo: item.isDemo === 1,
     createdAt: item.createdAt,
@@ -367,6 +371,12 @@ export function createItem(
         currentQtyMilli: openingQtyMilli,
         avgCostTenK: openingRateTenK,
         lowStockMilli: isGoods ? input.lowStockMilli : 0,
+        ...(input.customValues !== undefined
+          ? (() => {
+              const c = prepareMasterCustomValues(tdb, businessId, "item", input.customValues);
+              return { customValuesJson: c.json, customSearchText: c.searchText };
+            })()
+          : {}),
         isActive: input.isActive ? 1 : 0,
         isDemo: options?.isDemo ? 1 : 0,
         createdAt: now,
@@ -573,6 +583,12 @@ export function updateItem(
             : 0
           : existing.isTaxInclusivePurchase,
       lowStockMilli: convertedLowStock,
+      ...(input.customValues !== undefined
+        ? (() => {
+            const c = prepareMasterCustomValues(tdb, businessId, "item", input.customValues);
+            return { customValuesJson: c.json, customSearchText: c.searchText };
+          })()
+        : {}),
       isActive: input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive,
       updatedAt: new Date().toISOString(),
     };

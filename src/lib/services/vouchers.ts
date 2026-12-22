@@ -11,7 +11,7 @@ import {
   voucherLines,
   vouchers,
 } from "@/db/schema/accounting.ts";
-import { items, stockMovements } from "@/db/schema/inventory.ts";
+import { items, stockMovements, units } from "@/db/schema/inventory.ts";
 import {
   allocateNextVoucherNumber,
   assertPeriodOpen,
@@ -55,6 +55,16 @@ import {
   NotFoundError,
   ValidationError,
 } from "../accounting/errors.ts";
+import { serializeLineCustom, type LineExtras } from "../customisation/meta.ts";
+import {
+  applyQtyFormula,
+  buildChargeJournalLines,
+  buildVoucherMetaJson,
+  buildVoucherSearchText,
+  computeChargesForVoucher,
+  customisationFromStoredMeta,
+  type VoucherCustomisationInput,
+} from "./voucher-extras.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -69,6 +79,10 @@ export interface VoucherLineInput {
   gstRateBps: number;
   cessRateBps?: number;
   isTaxInclusive?: boolean;
+  /** The business's own line fields (information only, unless used by the quantity formula). */
+  customValues?: Record<string, unknown> | null;
+  /** Optional built-in details: free quantity (moves stock), MRP, batch, expiry, serial number, godown. */
+  extras?: LineExtras | null;
 }
 
 export interface BillAllocationInput {
@@ -99,6 +113,10 @@ export interface CreateItemVoucherInput {
   isDemo?: boolean;
   enforceDateGuard?: boolean;
   confirmUnusualDate?: boolean;
+  /** Numbering series to use; the default series of the voucher type when left out. */
+  seriesId?: string | null;
+  /** Custom fields, charges, calculated quantity and the column layout this bill is entered with. */
+  customisation?: VoucherCustomisationInput | null;
   lines: readonly VoucherLineInput[];
 }
 
@@ -107,6 +125,7 @@ export interface CreatePaymentReceiptInput {
   voucherType: "receipt" | "payment";
   voucherDate: string;
   voucherNumber?: string;
+  seriesId?: string | null;
   cashBankAccountId: string;
   counterAccountId?: string | null;
   partyId?: string | null;
@@ -282,7 +301,8 @@ export function createItemVoucher(
         tdb,
         input.businessId,
         input.voucherType,
-        fy.id
+        fy.id,
+        input.seriesId
       );
       seriesId = allocated.seriesId;
       voucherNumber = allocated.voucherNumber;
@@ -305,7 +325,8 @@ export function createItemVoucher(
     }
 
     // Compute per-line GST using Phase 1 integer engine
-    const computedLines = input.lines.map((line, idx) => {
+    const linesIn = applyQtyFormula(input.lines, input.customisation?.qtyFormula);
+    const computedLines = linesIn.map((line, idx) => {
       if (line.qtyMilli <= 0) {
         throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
       }
@@ -342,8 +363,15 @@ export function createItemVoucher(
       return { line, itemRow, taxability, gst };
     });
 
-    const totals = computeInvoiceTotals(
+    const baseTotals = computeInvoiceTotals(
       computedLines.map((c) => c.gst),
+      input.applyRoundOff ?? true
+    );
+    const { totals, headerTaxablePaise, chargeCalc } = computeChargesForVoucher(
+      baseTotals,
+      input.customisation?.charges,
+      isInterstate,
+      isTaxExemptDoc,
       input.applyRoundOff ?? true
     );
     assertAmountInRange(totals.grandTotalPaise, "Voucher total");
@@ -358,7 +386,7 @@ export function createItemVoucher(
         .map((c) => ({
           itemName: c.itemRow!.name,
           currentQtyMilli: c.itemRow!.currentQtyMilli,
-          qtyMilli: c.line.qtyMilli,
+          qtyMilli: c.line.qtyMilli + (c.line.extras?.freeQtyMilli ?? 0),
           avgCostTenK: c.itemRow!.avgCostTenK,
           rateTenK: c.line.rateTenK,
         })),
@@ -397,7 +425,7 @@ export function createItemVoucher(
         referenceVoucherId: input.referenceVoucherId ?? null,
         subtotalPaise: totals.subtotalPaise,
         discountTotalPaise: totals.discountTotalPaise,
-        taxableTotalPaise: totals.taxableTotalPaise,
+        taxableTotalPaise: headerTaxablePaise,
         cgstTotalPaise: totals.cgstTotalPaise,
         sgstTotalPaise: totals.sgstTotalPaise,
         igstTotalPaise: totals.igstTotalPaise,
@@ -406,6 +434,8 @@ export function createItemVoucher(
         grandTotalPaise: isReverseCharge ? partyBillTotalPaise : totals.grandTotalPaise,
         status: "posted",
         narration: input.narration ?? null,
+        metadataJson: buildVoucherMetaJson(input.customisation, chargeCalc.lines),
+        customSearchText: buildVoucherSearchText(input.customisation, linesIn),
         sourceType: "manual",
         idempotencyKey: input.idempotencyKey ?? null,
         isDemo: input.isDemo ? 1 : 0,
@@ -450,6 +480,7 @@ export function createItemVoucher(
           cessPaise: gst.cessPaise,
           lineTotalPaise: gst.lineTotalPaise,
           cogsPaise: 0,
+          customValuesJson: serializeLineCustom(line.customValues, line.extras),
         })
         .run();
 
@@ -541,7 +572,9 @@ export function createItemVoucher(
             movementType: movType,
             movementDate: input.voucherDate,
             movementSeq: nextSeq,
-            qtyMilli: isOutward ? -line.qtyMilli : line.qtyMilli,
+            // Free quantity moves stock but carries no value of its own
+            qtyMilli:
+              (isOutward ? -1 : 1) * (line.qtyMilli + (line.extras?.freeQtyMilli ?? 0)),
             unitRateTenK: movementUnitRateTenK,
             valuePaise: movementValuePaise,
             runningQtyMilli: 0,
@@ -869,6 +902,9 @@ export function createItemVoucher(
       }
     }
 
+    // Bill-level charges post to their own ledgers
+    jl.push(...buildChargeJournalLines(input.voucherType, chargeCalc.lines));
+
     // Double-entry invariant check before inserting journal lines
     let totalDr = 0;
     let totalCr = 0;
@@ -1111,6 +1147,7 @@ export function createReceiptOrPayment(
       voucherType: input.voucherType,
       voucherDate: input.voucherDate,
       voucherNumber: input.voucherNumber,
+      seriesId: input.seriesId,
       partyId,
       narration: input.narration,
       sourceType: input.sourceType,
@@ -1581,9 +1618,9 @@ export function listVouchersPaged(
   if (q) {
     const like = `%${q}%`;
     whereParts.push(
-      "(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(v.narration, '')) LIKE ? OR LOWER(COALESCE(v.party_bill_no, '')) LIKE ?)"
+      "(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(v.narration, '')) LIKE ? OR LOWER(COALESCE(v.party_bill_no, '')) LIKE ? OR COALESCE(v.custom_search_text, '') LIKE ?)"
     );
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like);
   }
 
   const whereSql = whereParts.join(" AND ");
@@ -1637,6 +1674,7 @@ export function listVouchersPaged(
         v.grand_total_paise AS grandTotalPaise,
         v.status,
         v.narration,
+        v.metadata_json AS metadataJson,
         v.source_type AS sourceType,
         v.is_demo AS isDemo,
         v.created_at AS createdAt,
@@ -1677,6 +1715,7 @@ export function listVouchersPaged(
     grandTotalPaise: number;
     status: string;
     narration: string | null;
+    metadataJson: string | null;
     sourceType: string;
     isDemo: number;
     createdAt: string;
@@ -1709,11 +1748,14 @@ export function getVoucherDetail(db: AppDb, businessId: string, voucherId: strin
     : null;
 
   const lines = db
-    .select()
+    .select({ line: voucherLines, unitCode: units.code, accountName: accounts.name })
     .from(voucherLines)
+    .leftJoin(units, eq(voucherLines.unitId, units.id))
+    .leftJoin(accounts, eq(voucherLines.accountId, accounts.id))
     .where(eq(voucherLines.voucherId, voucher.id))
     .orderBy(asc(voucherLines.lineNo))
-    .all();
+    .all()
+    .map((r) => ({ ...r.line, unitCode: r.unitCode ?? null, accountName: r.accountName ?? null }));
 
   const jl = db
     .select({
@@ -1749,7 +1791,7 @@ export function listAccountsForPicker(
     search?: string;
     limit?: number;
     onlyNonParty?: boolean;
-    context?: "sales_line" | "purchase_line" | "all";
+    context?: "sales_line" | "purchase_line" | "charge" | "all";
   }
 ) {
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
@@ -1766,6 +1808,16 @@ export function listAccountsForPicker(
     whereParts.push("a.is_party_ledger = 0");
     whereParts.push("(g.nature = 'expense' OR g.code = 'FIXED_ASSETS')");
     whereParts.push("g.code NOT IN ('CASH_IN_HAND', 'BANK_ACCOUNTS', 'STOCK_IN_HAND', 'TAX_CREDITS', 'DUTIES_TAXES')");
+  }
+  else if (options?.context === "charge") {
+    // Bill charges may only use ledgers that keep stock, party balances, GST and gross profit untouched
+    whereParts.push("a.is_party_ledger = 0");
+    whereParts.push("a.is_bank_account = 0");
+    whereParts.push("g.affects_gross_profit = 0");
+    whereParts.push("g.nature IN ('income', 'expense', 'liability')");
+    whereParts.push("g.code NOT IN ('CASH_IN_HAND', 'BANK_ACCOUNTS', 'STOCK_IN_HAND', 'TAX_CREDITS', 'SUNDRY_CREDITORS', 'SUNDRY_DEBTORS')");
+    whereParts.push("a.code NOT LIKE 'GST\\_%' ESCAPE '\\'");
+    whereParts.push("a.code NOT IN ('ROUND_OFF', 'STOCK_ADJ', 'OPENING_BALANCE_EQUITY')");
   }
   const q = options?.search?.trim().toLowerCase() ?? "";
   let orderSql = "g.sort_order ASC, a.name COLLATE NOCASE ASC";
@@ -1924,6 +1976,8 @@ export function editPostedVoucher(
     amountPaise?: number;
     allocations?: readonly BillAllocationInput[];
     journalLines?: readonly JournalLineInput[];
+    /** Left out: the bill keeps the custom fields, charges, formula and layout it was entered with. */
+    customisation?: VoucherCustomisationInput | null;
   }
 ) {
   return db.transaction((tx) => {
@@ -2052,8 +2106,12 @@ export function editPostedVoucher(
       vType === "credit_note" ||
       vType === "debit_note"
     ) {
-      const linesInput = input.lines ?? [];
-      if (linesInput.length === 0) throw new ValidationError("Add at least one line item.");
+      const customisation =
+        input.customisation !== undefined && input.customisation !== null
+          ? input.customisation
+          : customisationFromStoredMeta(existing.metadataJson);
+      if ((input.lines ?? []).length === 0) throw new ValidationError("Add at least one line item.");
+      const linesInput = applyQtyFormula(input.lines ?? [], customisation.qtyFormula);
       const partyId = input.partyId ?? existing.partyId;
       if (!partyId) throw new ValidationError("Party is required.");
       const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
@@ -2092,7 +2150,15 @@ export function editPostedVoucher(
         return { line, itemRow, taxability, gst };
       });
 
-      const totals = computeInvoiceTotals(computedLines.map((c) => c.gst), input.applyRoundOff ?? true);
+      const baseTotals = computeInvoiceTotals(computedLines.map((c) => c.gst), input.applyRoundOff ?? true);
+      const { totals, headerTaxablePaise, chargeCalc } = computeChargesForVoucher(
+        baseTotals,
+        customisation.charges,
+        isInterstate,
+        isTaxExemptDoc,
+        input.applyRoundOff ?? true
+      );
+      assertAmountInRange(totals.grandTotalPaise, "Voucher total");
       const partyBillTotalPaise = isReverseCharge
         ? totals.grandTotalPaise - (totals.cgstTotalPaise + totals.sgstTotalPaise + totals.igstTotalPaise + totals.cessTotalPaise)
         : totals.grandTotalPaise;
@@ -2112,13 +2178,15 @@ export function editPostedVoucher(
           referenceVoucherId: input.referenceVoucherId !== undefined ? input.referenceVoucherId : existing.referenceVoucherId,
           subtotalPaise: totals.subtotalPaise,
           discountTotalPaise: totals.discountTotalPaise,
-          taxableTotalPaise: totals.taxableTotalPaise,
+          taxableTotalPaise: headerTaxablePaise,
           cgstTotalPaise: totals.cgstTotalPaise,
           sgstTotalPaise: totals.sgstTotalPaise,
           igstTotalPaise: totals.igstTotalPaise,
           cessTotalPaise: totals.cessTotalPaise,
           roundOffPaise: totals.roundOffPaise,
           grandTotalPaise: isReverseCharge ? partyBillTotalPaise : totals.grandTotalPaise,
+          metadataJson: buildVoucherMetaJson(customisation, chargeCalc.lines),
+          customSearchText: buildVoucherSearchText(customisation, linesInput),
           narration: input.narration !== undefined ? input.narration : existing.narration,
           updatedBy: input.actorName ?? "Owner",
           updatedAt: now,
@@ -2156,6 +2224,7 @@ export function editPostedVoucher(
           cessPaise: gst.cessPaise,
           lineTotalPaise: gst.lineTotalPaise,
           cogsPaise: 0,
+          customValuesJson: serializeLineCustom(line.customValues, line.extras),
         }).run();
 
         if (isGoods && itemRow) {
@@ -2191,7 +2260,7 @@ export function editPostedVoucher(
             movementType: movType,
             movementDate: input.voucherDate,
             movementSeq: nextSeq,
-            qtyMilli: isOutward ? -line.qtyMilli : line.qtyMilli,
+            qtyMilli: (isOutward ? -1 : 1) * (line.qtyMilli + (line.extras?.freeQtyMilli ?? 0)),
             unitRateTenK: movUnitRate,
             valuePaise: movValue,
             runningQtyMilli: 0,
@@ -2314,6 +2383,15 @@ export function editPostedVoucher(
         if (totals.cessTotalPaise > 0) jl.push({ accountId: getAccountByCode(tdb, businessId, "GST_IN_CESS").id, debitPaise: 0, creditPaise: totals.cessTotalPaise });
         if (totals.roundOffPaise > 0) jl.push({ accountId: roundOffAcc.id, debitPaise: 0, creditPaise: totals.roundOffPaise });
         else if (totals.roundOffPaise < 0) jl.push({ accountId: roundOffAcc.id, debitPaise: -totals.roundOffPaise, creditPaise: 0 });
+      }
+
+      jl.push(...buildChargeJournalLines(vType, chargeCalc.lines));
+      {
+        const dr = jl.reduce((sum, j) => sum + j.debitPaise, 0);
+        const cr = jl.reduce((sum, j) => sum + j.creditPaise, 0);
+        if (dr !== cr) {
+          throw new ValidationError("This bill does not balance. Check the charges and try again.");
+        }
       }
 
       for (const j of jl) {

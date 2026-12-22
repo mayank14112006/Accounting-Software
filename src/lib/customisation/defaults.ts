@@ -1,0 +1,111 @@
+export type CustomFieldLevel = "party" | "item" | "voucher_header" | "voucher_line";
+export type CustomFieldType = "text" | "number" | "date" | "boolean" | "select" | "phone" | "url";
+
+export interface EntryColumnConfig {
+  key: string; // built-in column key OR "cf:<fieldKey>"
+  label: string;
+  visible: boolean;
+  order: number;
+}
+
+export interface BuiltinColumnMeta {
+  key: string;
+  defaultLabel: string;
+  requiresFeature?: keyof FeatureSwitches;
+}
+
+export const BUILTIN_ENTRY_COLUMNS: readonly BuiltinColumnMeta[] = [
+  { key: "item", defaultLabel: "Item" },
+  { key: "description", defaultLabel: "Description" },
+  { key: "hsn_sac", defaultLabel: "HSN/SAC", requiresFeature: "gst" },
+  { key: "qty", defaultLabel: "Qty" },
+  { key: "free_qty", defaultLabel: "Free Qty" },
+  { key: "unit", defaultLabel: "Unit" },
+  { key: "mrp", defaultLabel: "MRP" },
+  { key: "rate", defaultLabel: "Rate" },
+  { key: "discount_pct", defaultLabel: "Disc %", requiresFeature: "discounts" },
+  { key: "discount_amt", defaultLabel: "Disc Amt", requiresFeature: "discounts" },
+  { key: "gst_pct", defaultLabel: "GST %", requiresFeature: "gst" },
+  { key: "cess", defaultLabel: "Cess %", requiresFeature: "gst" },
+  { key: "taxable_value", defaultLabel: "Taxable Value" },
+  { key: "line_total", defaultLabel: "Total" },
+  { key: "ledger", defaultLabel: "Ledger" },
+  { key: "tax_type", defaultLabel: "Tax Type", requiresFeature: "gst" },
+  { key: "tax_inclusive", defaultLabel: "Incl. Tax", requiresFeature: "gst" },
+  { key: "batch", defaultLabel: "Batch", requiresFeature: "batches" },
+  { key: "expiry", defaultLabel: "Expiry", requiresFeature: "batches" },
+  { key: "serial_no", defaultLabel: "Serial No." },
+  { key: "godown", defaultLabel: "Godown", requiresFeature: "godowns" },
+] as const;
+
+export const DEFAULT_VISIBLE_COLUMN_KEYS = new Set([
+  "item",
+  "qty",
+  "rate",
+  "gst_pct",
+  "line_total",
+]);
+
+export function buildDefaultColumns(): EntryColumnConfig[] {
+  return BUILTIN_ENTRY_COLUMNS.map((col, idx) => ({
+    key: col.key,
+    label: col.defaultLabel,
+    visible: DEFAULT_VISIBLE_COLUMN_KEYS.has(col.key),
+    order: idx,
+  }));
+}
+
+export interface FeatureSwitches {
+  stock: boolean;
+  gst: boolean;
+  billWise: boolean;
+  discounts: boolean;
+  batches: boolean;
+  godowns: boolean;
+  orders: boolean;
+  costCentres: boolean;
+  counterBilling: boolean;
+}
+
+export const DEFAULT_FEATURE_SWITCHES: FeatureSwitches = {
+  stock: true,
+  gst: true,
+  billWise: true,
+  discounts: true,
+  batches: false,
+  godowns: false,
+  orders: false,
+  costCentres: false,
+  counterBilling: false,
+};
+
+/** Only switches that already change something on screen are offered. */
+export const FEATURE_SWITCH_META: ReadonlyArray<{
+  key: keyof FeatureSwitches;
+  label: string;
+  description: string;
+}> = [
+  { key: "stock", label: "Stock", description: "Show the stock value and low-stock tiles on the home screen and the Stock Summary report. Stock is still counted when this is off." },
+  { key: "gst", label: "GST", description: "Show GST rates, HSN/SAC and tax columns on new bills, GST columns in the registers and the GST Summary report. New bills carry no GST when this is off." },
+  { key: "billWise", label: "Bill-wise details", description: "Match receipts and payments against individual bills. When off, money received or paid is kept on account." },
+  { key: "discounts", label: "Discounts", description: "Allow discount columns on bill lines. New bills carry no line discount when this is off." },
+  { key: "batches", label: "Batches", description: "Allow batch and expiry columns on bill lines." },
+  { key: "godowns", label: "Godowns", description: "Allow a godown column on bill lines." },
+];
+
+export const DEFAULT_VOUCHER_TITLES: Record<string, string> = {
+  sales: "Sales Invoice",
+  bill_of_supply: "Bill of Supply",
+  purchase: "Purchase Invoice",
+  credit_note: "Credit Note",
+  debit_note: "Debit Note",
+  receipt: "Receipt",
+  payment: "Payment",
+  journal: "Journal",
+  contra: "Contra",
+};
+
+export const HEADER_FIELD_OPTIONS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "partyBillNo", label: "Party bill number" },
+  { key: "narration", label: "Narration" },
+];

@@ -11,7 +11,9 @@ import {
   getGstSummary,
   getOutstandingAging,
   getProfitAndLoss,
+  getRegisterLayout,
   getSalesPurchaseRegister,
+  registerCustomValue,
 } from "@/lib/services/reports.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 import { getCurrentFyDatesIST, getTodayIST } from "@/lib/accounting/dates.ts";
@@ -152,18 +154,27 @@ export async function GET(req: NextRequest,
       const side = key === "sales-register" ? "sales" : "purchase";
       const data = getSalesPurchaseRegister(db, businessId, side, fromDate, toDate);
       title = side === "sales" ? "Sales Register" : "Purchase Register";
+      const layout = getRegisterLayout(db, businessId, side);
       columns = [
         { header: "Date", key: "date", width: 14 },
         { header: "Voucher No", key: "no", width: 16 },
         { header: "Party", key: "party", width: 26 },
-        { header: "GSTIN", key: "gstin", width: 18 },
-        { header: "Taxable", key: "taxable", width: 14 },
-        { header: "CGST", key: "cgst", width: 12 },
-        { header: "SGST", key: "sgst", width: 12 },
-        { header: "IGST", key: "igst", width: 12 },
+        ...(layout.showGst ? [{ header: "GSTIN", key: "gstin", width: 18 }] : []),
+        ...layout.customColumns.map((c) => ({ header: c.label, key: `own_${c.key}`, width: 18 })),
+        { header: layout.showGst ? "Taxable" : "Amount", key: "taxable", width: 14 },
+        ...(layout.showGst
+          ? [
+              { header: "CGST", key: "cgst", width: 12 },
+              { header: "SGST", key: "sgst", width: 12 },
+              { header: "IGST", key: "igst", width: 12 },
+            ]
+          : []),
         { header: "Total", key: "total", width: 15 },
       ];
       rows = data.map((r) => ({
+        ...Object.fromEntries(
+          layout.customColumns.map((c) => [`own_${c.key}`, registerCustomValue(r.metadataJson, c)])
+        ),
         date: r.date,
         no: r.voucherNumber,
         party: r.partyName ?? "",

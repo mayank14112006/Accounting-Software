@@ -5,6 +5,7 @@ import { listParties } from "@/lib/services/parties.ts";
 import { listItems } from "@/lib/services/items.ts";
 import { listAccountsForPicker } from "@/lib/services/vouchers.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
+import { getCustomisationBundle } from "@/lib/services/customisation.ts";
 import { VoucherEntryClient } from "@/components/vouchers/voucher-entry-client";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,7 @@ export default async function NewVoucherPage({
       items={items}
       accounts={accounts}
       gstRateConfig={gstRateConfig}
+      customisation={getCustomisationBundle(db, businessId)}
     />
   );
 }

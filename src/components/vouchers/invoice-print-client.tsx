@@ -16,6 +16,13 @@ import {
 } from "@/lib/accounting/money";
 import { buildUpiPaymentUri, generateQrMatrix, qrMatrixToSvgPath } from "@/lib/print/upi-qr";
 import { INDIAN_STATES } from "@/lib/constants/gst";
+import { DEFAULT_VOUCHER_TITLES } from "@/lib/customisation/defaults";
+import {
+  NUMERIC_COLUMN_KEYS,
+  formatCustomValue,
+  formatLineCell,
+  parseVoucherMeta,
+} from "@/lib/customisation/meta";
 
 const STATE_NAME_MAP = new Map(INDIAN_STATES.map((s) => [s.code, s.name]));
 
@@ -37,6 +44,7 @@ interface InvoicePrintProps {
     roundOffPaise: number;
     grandTotalPaise: number;
     status: string;
+    metadataJson: string | null;
   };
   business: {
     name: string;
@@ -77,6 +85,12 @@ interface InvoicePrintProps {
     sgstPaise: number;
     igstPaise: number;
     lineTotalPaise: number;
+    cessRateBps: number;
+    taxability: string;
+    isTaxInclusive: number;
+    customValuesJson: string | null;
+    unitCode: string | null;
+    accountName: string | null;
   }>;
   initialPrintPrefs?: {
     template: TemplateId;
@@ -177,13 +191,50 @@ export function InvoicePrintClient({
     return { size: matrix.length, path: qrMatrixToSvgPath(matrix) };
   }, [business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber]);
 
+  const meta = React.useMemo(() => parseVoucherMeta(voucher.metadataJson), [voucher.metadataJson]);
+  // A title the business chose for itself is printed; otherwise the usual heading.
   const title =
-    voucher.voucherType === "bill_of_supply"
-      ? en.vouchers.types.bill_of_supply
-      : en.vouchers.detail.taxInvoice;
+    meta.title && meta.title !== DEFAULT_VOUCHER_TITLES[voucher.voucherType]
+      ? meta.title
+      : voucher.voucherType === "bill_of_supply"
+        ? en.vouchers.types.bill_of_supply
+        : en.vouchers.detail.taxInvoice;
 
   const isThermal = template === "thermal_80mm";
   const isModern = template === "a4_modern";
+
+  // Bills that remember their own columns print those columns; earlier bills print as they always did.
+  const THERMAL_KEYS = new Set(["item", "description", "qty", "rate", "line_total"]);
+  const printColumns = meta.columns
+    ? meta.columns.filter((c) => {
+        if (c.key.startsWith("cf:")) {
+          const f = meta.lineFields.find((x) => x.key === c.key.slice(3));
+          if (f && !f.showInPrint) return false;
+          return !isThermal;
+        }
+        if (isThermal) return THERMAL_KEYS.has(c.key);
+        if (c.key === "hsn_sac") return showHsn;
+        if (c.key === "discount_pct" || c.key === "discount_amt") return showDiscount;
+        return true;
+      })
+    : null;
+  const isNumericColumn = (key: string) =>
+    NUMERIC_COLUMN_KEYS.has(key) ||
+    (key.startsWith("cf:") && meta.lineFields.find((f) => f.key === key.slice(3))?.fieldType === "number");
+  const printedHeaderFields = meta.headerFields
+    .filter((f) => f.showInPrint)
+    .map((f) => ({ label: f.label, value: formatCustomValue(meta.customValues[f.key], f.fieldType) }))
+    .filter((f) => f.value);
+  const itemsTaxablePaise = lines.reduce((sum, l) => sum + l.taxableValuePaise, 0);
+  const chargeRow = (c: (typeof meta.charges)[number], key: string) => (
+    <div key={key} className="flex justify-between">
+      <span>{c.effect === "deduct" ? `Less: ${c.name}` : c.name}</span>
+      <span className="tabular-nums">
+        {c.effect === "deduct" ? "-" : ""}
+        {formatINR(c.amountPaise)}
+      </span>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -359,7 +410,68 @@ export function InvoicePrintClient({
           </div>
         )}
 
+        {printedHeaderFields.length > 0 && (
+          <div
+            className={
+              isThermal
+                ? "border-b border-dashed border-black pb-2 mb-2 space-y-0.5"
+                : "mb-4 grid grid-cols-3 gap-x-6 gap-y-1 text-[11px]"
+            }
+          >
+            {printedHeaderFields.map((f) => (
+              <div key={f.label}>
+                <span className="text-slate-600">{f.label}: </span>
+                <span className="font-medium">{f.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Line Table */}
+        {printColumns ? (
+          <table
+            className={
+              isThermal
+                ? "w-full border-collapse text-[10px] mb-2"
+                : "w-full border-collapse text-[11px] mb-4 border border-slate-300"
+            }
+          >
+            <thead>
+              <tr className={isModern ? "bg-[#e6f2f5] text-[#0f172a]" : "bg-slate-100"}>
+                <th className="p-1.5 text-left border-b border-slate-300">#</th>
+                {printColumns.map((c) => (
+                  <th
+                    key={c.key}
+                    className={`p-1.5 border-b border-slate-300 ${isNumericColumn(c.key) ? "text-right" : "text-left"}`}
+                  >
+                    {c.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.id} className="border-b border-slate-200">
+                  <td className="p-1.5">{l.lineNo}</td>
+                  {printColumns.map((c) => (
+                    <td
+                      key={c.key}
+                      className={`p-1.5 ${
+                        isNumericColumn(c.key)
+                          ? `text-right tabular-nums ${c.key === "line_total" ? "font-medium" : ""}`
+                          : c.key === "hsn_sac"
+                            ? "font-mono"
+                            : ""
+                      }`}
+                    >
+                      {formatLineCell(c.key, l, meta.lineFields)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
         <table
           className={
             isThermal
@@ -423,6 +535,7 @@ export function InvoicePrintClient({
             })}
           </tbody>
         </table>
+        )}
 
         {/* Totals */}
         <div className={isThermal ? "border-t border-dashed border-black pt-2 space-y-1" : "flex justify-between items-start gap-6"}>
@@ -467,6 +580,13 @@ export function InvoicePrintClient({
           )}
 
           <div className={isThermal ? "w-full space-y-1" : "w-64 space-y-1"}>
+            {meta.charges.some((c) => c.timing === "before_tax") && (
+              <div className="flex justify-between">
+                <span>Items</span>
+                <span className="tabular-nums">{formatINR(itemsTaxablePaise)}</span>
+              </div>
+            )}
+            {meta.charges.filter((c) => c.timing === "before_tax").map((c, i) => chargeRow(c, `b${i}`))}
             <div className="flex justify-between">
               <span>{en.vouchers.form.taxableTotal}</span>
               <span className="tabular-nums">{formatINR(voucher.taxableTotalPaise)}</span>
@@ -495,6 +615,7 @@ export function InvoicePrintClient({
                 <span className="tabular-nums">{formatINR(voucher.cessTotalPaise)}</span>
               </div>
             )}
+            {meta.charges.filter((c) => c.timing !== "before_tax").map((c, i) => chargeRow(c, `a${i}`))}
             {voucher.roundOffPaise !== 0 && (
               <div className="flex justify-between">
                 <span>{en.vouchers.form.roundOff}</span>

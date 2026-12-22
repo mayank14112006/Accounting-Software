@@ -31,11 +31,20 @@ export function globalSearch(
   }
 
   const partyHits = db
-    .select({ id: parties.id, name: parties.name, type: parties.type, city: parties.city, gstin: parties.gstin })
+    .select({
+      id: parties.id,
+      name: parties.name,
+      type: parties.type,
+      city: parties.city,
+      gstin: parties.gstin,
+      customSearchText: parties.customSearchText,
+    })
     .from(parties)
     .where(eq(parties.businessId, businessId))
     .all()
-    .filter((p) => `${p.name} ${p.gstin ?? ""} ${p.city ?? ""}`.toLowerCase().includes(q))
+    .filter((p) =>
+      `${p.name} ${p.gstin ?? ""} ${p.city ?? ""} ${p.customSearchText ?? ""}`.toLowerCase().includes(q)
+    )
     .slice(0, 6)
     .map((p) => ({
       id: p.id,
@@ -45,11 +54,19 @@ export function globalSearch(
     }));
 
   const itemHits = db
-    .select({ id: items.id, name: items.name, sku: items.sku, hsnSac: items.hsnSac })
+    .select({
+      id: items.id,
+      name: items.name,
+      sku: items.sku,
+      hsnSac: items.hsnSac,
+      customSearchText: items.customSearchText,
+    })
     .from(items)
     .where(eq(items.businessId, businessId))
     .all()
-    .filter((i) => `${i.name} ${i.sku ?? ""} ${i.hsnSac ?? ""}`.toLowerCase().includes(q))
+    .filter((i) =>
+      `${i.name} ${i.sku ?? ""} ${i.hsnSac ?? ""} ${i.customSearchText ?? ""}`.toLowerCase().includes(q)
+    )
     .slice(0, 6)
     .map((i) => ({
       id: i.id,
@@ -65,12 +82,15 @@ export function globalSearch(
       voucherType: vouchers.voucherType,
       voucherDate: vouchers.voucherDate,
       narration: vouchers.narration,
+      customSearchText: vouchers.customSearchText,
     })
     .from(vouchers)
     .where(eq(vouchers.businessId, businessId))
     .orderBy(desc(vouchers.voucherDate))
     .all()
-    .filter((v) => `${v.voucherNumber} ${v.narration ?? ""}`.toLowerCase().includes(q))
+    .filter((v) =>
+      `${v.voucherNumber} ${v.narration ?? ""} ${v.customSearchText ?? ""}`.toLowerCase().includes(q)
+    )
     .slice(0, 6)
     .map((v) => ({
       id: v.id,

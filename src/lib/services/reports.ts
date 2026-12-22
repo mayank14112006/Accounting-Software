@@ -16,6 +16,8 @@ import { formatDateDDMMYYYY, formatINR, toSignedDrMinusCr } from "../accounting/
 import { getTodayIST } from "../accounting/dates.ts";
 import { listItems } from "./items.ts";
 import { getAgingBucket } from "./vouchers.ts";
+import { getFeatureSwitches, listCustomFields } from "./customisation.ts";
+import { formatCustomValue, parseVoucherMeta } from "../customisation/meta.ts";
 
 export interface ReportTableData {
   key: string;
@@ -503,6 +505,34 @@ export function getOutstandingAgingPaged(
   };
 }
 
+/**
+ * The business's own bill-level fields that show as extra columns in a register, and whether
+ * the GST columns show at all (they disappear when GST is switched off).
+ */
+export function getRegisterLayout(db: AppDb, businessId: string, side: "sales" | "purchase") {
+  const types =
+    side === "sales" ? ["sales", "bill_of_supply", "credit_note"] : ["purchase", "debit_note"];
+  const seen = new Set<string>();
+  const customColumns: Array<{ key: string; label: string; fieldType: string }> = [];
+  for (const t of types) {
+    for (const f of listCustomFields(db, businessId, { level: "voucher_header", voucherType: t })) {
+      if (seen.has(f.fieldKey)) continue;
+      seen.add(f.fieldKey);
+      customColumns.push({ key: f.fieldKey, label: f.label, fieldType: f.fieldType });
+    }
+  }
+  return { customColumns, showGst: getFeatureSwitches(db, businessId).gst };
+}
+
+/** The value of one of the business's own fields on a register row, ready to show. */
+export function registerCustomValue(
+  metadataJson: string | null,
+  column: { key: string; fieldType: string }
+): string {
+  if (!metadataJson) return "";
+  return formatCustomValue(parseVoucherMeta(metadataJson).customValues[column.key], column.fieldType);
+}
+
 /** 6. Sales / Purchase Register */
 export function getSalesPurchaseRegister(
   db: AppDb,
@@ -540,8 +570,10 @@ export function getSalesPurchaseRegisterPaged(
   const q = options?.search?.trim().toLowerCase() ?? "";
   if (q) {
     const like = `%${q}%`;
-    whereParts.push("(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ?)");
-    params.push(like, like);
+    whereParts.push(
+      "(LOWER(v.voucher_number) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR COALESCE(v.custom_search_text, '') LIKE ?)"
+    );
+    params.push(like, like, like);
   }
   const whereSql = whereParts.join(" AND ");
   const countRow = sqlite
@@ -566,7 +598,8 @@ export function getSalesPurchaseRegisterPaged(
         v.cess_total_paise AS cessPaise,
         v.round_off_paise AS roundOffPaise,
         v.grand_total_paise AS grandTotalPaise,
-        v.status
+        v.status,
+        v.metadata_json AS metadataJson
       FROM vouchers v
       LEFT JOIN parties p ON p.id = v.party_id
       WHERE ${whereSql}
@@ -589,6 +622,7 @@ export function getSalesPurchaseRegisterPaged(
     roundOffPaise: number;
     grandTotalPaise: number;
     status: string;
+    metadataJson: string | null;
   }>;
 
   return {

@@ -397,12 +397,20 @@ export function SettingsClient({
             <a href="/onboarding" className="text-[var(--color-primary)] hover:underline">Open setup wizard</a>
           </p>
         </div>
-        <a
-          href="/settings/masters"
-          className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
-        >
-          Manage Ledgers, Groups &amp; Units
-        </a>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href="/settings/customise"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Customise Bills &amp; Fields
+          </a>
+          <a
+            href="/settings/masters"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Manage Ledgers, Groups &amp; Units
+          </a>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-1.5">

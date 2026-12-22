@@ -13,8 +13,11 @@ import {
   getGstSummary,
   getOutstandingAgingPaged,
   getProfitAndLoss,
+  getRegisterLayout,
   getSalesPurchaseRegisterPaged,
+  registerCustomValue,
 } from "@/lib/services/reports.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { PaginationBar } from "@/components/ui/pagination-bar";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -77,6 +80,8 @@ export default async function ReportViewerPage({
   };
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
+  const features = getFeatureSwitches(db, businessId);
+  if ((key === "stock-summary" && !features.stock) || (key === "gst-summary" && !features.gst)) notFound();
 
   const exportUrl = `/api/reports/${key}/export?format=xlsx&fromDate=${encodeURIComponent(
     fromDate
@@ -351,6 +356,7 @@ export default async function ReportViewerPage({
 
       {(key === "sales-register" || key === "purchase-register") && (() => {
         const paged = getSalesPurchaseRegisterPaged(db, businessId, key === "sales-register" ? "sales" : "purchase", fromDate, toDate, { page, pageSize, search });
+        const layout = getRegisterLayout(db, businessId, key === "sales-register" ? "sales" : "purchase");
         return (
           <Card className="overflow-hidden">
             <Table>
@@ -359,10 +365,17 @@ export default async function ReportViewerPage({
                   <TableHead>Date</TableHead>
                   <TableHead>Voucher No.</TableHead>
                   <TableHead>Party</TableHead>
-                  <TableHead className="text-right">Taxable</TableHead>
-                  <TableHead className="text-right">CGST</TableHead>
-                  <TableHead className="text-right">SGST</TableHead>
-                  <TableHead className="text-right">IGST</TableHead>
+                  {layout.customColumns.map((c) => (
+                    <TableHead key={c.key} className={c.fieldType === "number" ? "text-right" : undefined}>{c.label}</TableHead>
+                  ))}
+                  <TableHead className="text-right">{layout.showGst ? "Taxable" : "Amount"}</TableHead>
+                  {layout.showGst && (
+                    <>
+                      <TableHead className="text-right">CGST</TableHead>
+                      <TableHead className="text-right">SGST</TableHead>
+                      <TableHead className="text-right">IGST</TableHead>
+                    </>
+                  )}
                   <TableHead className="text-right">Total</TableHead>
                 </TableRow>
               </TableHeader>
@@ -372,10 +385,17 @@ export default async function ReportViewerPage({
                     <TableCell>{formatDateDDMMYYYY(r.date)}</TableCell>
                     <TableCell className="font-mono text-xs"><Link href={`/vouchers/${r.id}`} className="hover:text-[var(--color-primary)]">{r.voucherNumber}</Link></TableCell>
                     <TableCell>{r.partyName ?? "—"}</TableCell>
+                    {layout.customColumns.map((c) => (
+                      <TableCell key={c.key} className={c.fieldType === "number" ? "tabular-nums-money" : undefined}>{registerCustomValue(r.metadataJson, c)}</TableCell>
+                    ))}
                     <TableCell className="tabular-nums-money">{formatINR(r.taxablePaise, { showSymbol: false })}</TableCell>
-                    <TableCell className="tabular-nums-money">{formatINR(r.cgstPaise, { showSymbol: false })}</TableCell>
-                    <TableCell className="tabular-nums-money">{formatINR(r.sgstPaise, { showSymbol: false })}</TableCell>
-                    <TableCell className="tabular-nums-money">{formatINR(r.igstPaise, { showSymbol: false })}</TableCell>
+                    {layout.showGst && (
+                      <>
+                        <TableCell className="tabular-nums-money">{formatINR(r.cgstPaise, { showSymbol: false })}</TableCell>
+                        <TableCell className="tabular-nums-money">{formatINR(r.sgstPaise, { showSymbol: false })}</TableCell>
+                        <TableCell className="tabular-nums-money">{formatINR(r.igstPaise, { showSymbol: false })}</TableCell>
+                      </>
+                    )}
                     <TableCell className="tabular-nums-money font-medium">{formatINR(r.grandTotalPaise, { showSymbol: false })}</TableCell>
                   </TableRow>
                 ))}

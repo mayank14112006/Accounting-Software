@@ -115,3 +115,14 @@ Primary groups and standard ledgers seeded automatically:
 - Code always recomputes line amounts, taxes, and totals; discrepancies against AI-extracted totals are explicitly flagged for human review.
 - Bank row classification priority: (1) saved user rules → (2) exact/fuzzy party match in code → (3) Gemini AI for remainder.
 - Account numbers masked before sending to Gemini; PDF passwords are never persisted.
+
+## 11. Customisation Rules (Stage 1)
+
+- Custom fields and extra columns are information only. They never change a journal, a stock value or a tax amount.
+- Two things may change numbers, and only in the ways below:
+  - **Calculated quantity:** the line quantity is the result of the saved formula over the line's number fields, rounded half-up to three decimals. The formula is stored with the bill. A result of zero or less is refused.
+  - **Bill-level charges:** each charge posts to its own ledger. On a sale, bill of supply or debit note an added charge is credited and a deducted charge debited; on a purchase or credit note the reverse. A before-tax charge is part of the bill's taxable value and may carry GST at its own rate (CGST+SGST or IGST by place of supply, posted to the GST ledgers); an after-tax charge is worked out on the bill value including tax and never carries GST. Deductions larger than the bill are refused. Round-off is applied after all charges.
+- **Free quantity** moves stock in or out together with the billed quantity and adds nothing to the bill value. Stock-in-Hand still equals the Stock Summary afterwards.
+- **Discount %** is converted to a rupee discount on the line (rounded to the paisa) and then treated exactly like a typed discount.
+- **Numbering:** each voucher type may have several series; each series counts on its own and, when set to restart yearly, restarts at its start number in each financial year.
+- The five invariants hold whatever is configured; the Stage 1 gate test runs 500 mixed operations with random custom fields, calculated quantities, charges and free quantities and checks every invariant per party.

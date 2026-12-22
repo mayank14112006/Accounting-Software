@@ -14,6 +14,7 @@ import {
   listVouchersPaged,
   previewItemVoucherWarnings,
 } from "@/lib/services/vouchers.ts";
+import { resolveVoucherCustomisation } from "@/lib/services/customisation.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
 const itemLineSchema = z.object({
@@ -29,6 +30,19 @@ const itemLineSchema = z.object({
   gstRateBps: z.number().int().min(0).max(10000),
   cessRateBps: z.number().int().min(0).max(10000).optional(),
   isTaxInclusive: z.boolean().optional(),
+  customValues: z.record(z.unknown()).optional().nullable(),
+  extras: z
+    .object({
+      freeQtyMilli: z.number().int().min(0).max(10_000_000_000).optional(),
+      mrpPaise: z.number().int().min(0).max(9_999_999_999_00).optional(),
+      discountBps: z.number().int().min(0).max(10000).optional(),
+      batchNo: z.string().max(60).optional(),
+      expiryDate: z.string().max(10).optional(),
+      serialNo: z.string().max(120).optional(),
+      godown: z.string().max(60).optional(),
+    })
+    .optional()
+    .nullable(),
 });
 
 const billAllocSchema = z.object({
@@ -75,6 +89,24 @@ const createVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   previewWarnings: z.boolean().optional(),
   confirmUnusualDate: z.boolean().optional(),
+  seriesId: z.string().optional().nullable(),
+  customValues: z.record(z.unknown()).optional().nullable(),
+  charges: z
+    .array(
+      z.object({
+        chargeDefId: z.string().optional().nullable(),
+        name: z.string().trim().min(1).max(60),
+        accountId: z.string().min(1),
+        calcType: z.enum(["percentage", "fixed"]),
+        rateOrAmount: z.number().int().min(0).max(9_999_999_999),
+        effect: z.enum(["add", "deduct"]),
+        timing: z.enum(["before_tax", "after_tax"]),
+        applyGst: z.boolean(),
+        gstRateBps: z.number().int().min(0).max(10000),
+      })
+    )
+    .max(20)
+    .optional(),
   // Item vouchers
   lines: z.array(itemLineSchema).optional(),
   // Receipt / Payment
@@ -174,8 +206,16 @@ export async function POST(req: NextRequest) {
         });
         return NextResponse.json({ warnings });
       }
+      const customisation = resolveVoucherCustomisation(db, businessId, body.voucherType, {
+        customValues: body.customValues,
+        lineCustomValues: (body.lines ?? []).map((l) => l.customValues),
+        charges: body.charges,
+        builtinHeader: { partyBillNo: body.partyBillNo, narration: body.narration },
+      });
       const result = createItemVoucher(db, {
         businessId,
+        seriesId: body.seriesId,
+        customisation,
         voucherType: body.voucherType,
         voucherDate: body.voucherDate,
         voucherNumber: body.voucherNumber,
@@ -209,6 +249,7 @@ export async function POST(req: NextRequest) {
         voucherType: body.voucherType,
         voucherDate: body.voucherDate,
         voucherNumber: body.voucherNumber,
+        seriesId: body.seriesId,
         cashBankAccountId: body.cashBankAccountId,
         counterAccountId: body.counterAccountId,
         partyId: body.partyId,
@@ -228,6 +269,7 @@ export async function POST(req: NextRequest) {
       voucherType: body.voucherType,
       voucherDate: body.voucherDate,
       voucherNumber: body.voucherNumber,
+      seriesId: body.seriesId,
       narration: body.narration,
       idempotencyKey: body.idempotencyKey,
       enforceDateGuard: true,

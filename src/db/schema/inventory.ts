@@ -66,6 +66,8 @@ export const items = sqliteTable(
     // V2 placeholders (data fields only)
     batchTrackingEnabled: integer("batch_tracking_enabled").notNull().default(0),
     serialTrackingEnabled: integer("serial_tracking_enabled").notNull().default(0),
+    customValuesJson: text("custom_values_json"),
+    customSearchText: text("custom_search_text"),
     isActive: integer("is_active").notNull().default(1),
     isDemo: integer("is_demo").notNull().default(0),
     createdAt: text("created_at").notNull(),
