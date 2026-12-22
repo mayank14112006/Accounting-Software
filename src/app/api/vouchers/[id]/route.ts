@@ -10,7 +10,7 @@ import { apiErrorResponse, assertMayChangeVoucher, requestActor, requireApiAuth 
 import { ForbiddenError } from "@/lib/accounting/errors.ts";
 import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
 import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
-import { setVoucherCostCentre } from "@/lib/services/cost-centres.ts";
+import { withVoucherCostCentre } from "@/lib/services/voucher-api.ts";
 
 const ITEM_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
@@ -151,13 +151,17 @@ export async function PUT(req: NextRequest,
           existingVoucherId: id,
         })
       : undefined;
-    const voucher = editPostedVoucher(db, businessId, id, {
-      ...rest,
-      customisation,
-      enforceDateGuard: true,
-      confirmUnusualDate: body.confirmUnusualDate,
+    // The edit and the cost centre are saved together or not at all.
+    let voucher: ReturnType<typeof editPostedVoucher> | null = null;
+    withVoucherCostCentre(db, businessId, costCentreId, (t) => {
+      voucher = editPostedVoucher(t, businessId, id, {
+        ...rest,
+        customisation,
+        enforceDateGuard: true,
+        confirmUnusualDate: body.confirmUnusualDate,
+      });
+      return id;
     });
-    if (costCentreId !== undefined) setVoucherCostCentre(db, businessId, id, costCentreId);
     return NextResponse.json({ voucher });
   } catch (error) {
     return apiErrorResponse(error);

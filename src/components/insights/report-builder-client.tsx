@@ -76,7 +76,7 @@ function show(kind: Kind, v: string | number | null | undefined, key: string): s
   if (kind === "date") return ddmmyyyy(String(v));
   const s = String(v);
   // A month group is stored as 2026-04; show it as Apr 2026.
-  if (key === "group" && /^\d{4}-\d{2}$/.test(s)) return `${MONTHS[Number(s.slice(5)) - 1]} ${s.slice(0, 4)}`;
+  if ((key === "group" || key === "month") && /^\d{4}-\d{2}$/.test(s)) return `${MONTHS[Number(s.slice(5)) - 1]} ${s.slice(0, 4)}`;
   return s;
 }
 
@@ -339,7 +339,7 @@ export function ReportBuilderClient({ defaultFrom, defaultTo, canSave }: { defau
         </CardHeader>
         <CardContent className="space-y-4">
           {!datasets ? (
-            <p className="text-sm text-[var(--color-muted-foreground)]">Loading…</p>
+            <p className="text-sm text-[var(--color-muted-foreground)]">{err ? "Open this screen again to retry." : "Loading…"}</p>
           ) : (
             <>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

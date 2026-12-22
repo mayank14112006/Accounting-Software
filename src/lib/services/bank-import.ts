@@ -689,6 +689,67 @@ export function listUploadBatches(db: AppDb, businessId: string) {
     }));
 }
 
+/** The live vouchers a bank import posted (including each part of a split line). */
+export function listBatchPostedVouchers(db: AppDb, businessId: string, batchId: string): Array<{ id: string; voucherType: string; voucherDate: string }> {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const rows = sqlite.prepare("SELECT posted_voucher_id AS v, raw_json AS m FROM bank_rows WHERE business_id = ? AND batch_id = ?").all(businessId, batchId) as Array<{ v: string | null; m: string | null }>;
+  const ids = new Set<string>();
+  for (const r of rows) {
+    if (r.v) ids.add(r.v);
+    const meta = parseBankRowMeta(r.m);
+    for (const id of Array.isArray(meta.postedVoucherIds) ? meta.postedVoucherIds : []) ids.add(id);
+  }
+  const get = sqlite.prepare("SELECT id, voucher_type AS voucherType, voucher_date AS voucherDate FROM vouchers WHERE id = ? AND business_id = ? AND status = 'posted'");
+  return [...ids].map((id) => get.get(id, businessId) as { id: string; voucherType: string; voucherDate: string } | undefined).filter((v): v is { id: string; voucherType: string; voucherDate: string } => Boolean(v));
+}
+
+/**
+ * One page of the uploads list, newest first. `ids` narrows the list to chosen uploads (for
+ * example the bills that need attention) while keeping the same order.
+ */
+export function listUploadBatchesPaged(db: AppDb, businessId: string, opts: { page?: number; pageSize?: number; ids?: string[] } = {}) {
+  const pageSize = Math.min(200, Math.max(1, Math.floor(opts.pageSize ?? 50)));
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  let ids: string[];
+  let totalCount: number;
+  if (opts.ids) {
+    totalCount = opts.ids.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+    const page = Math.min(totalPages, Math.max(1, Math.floor(opts.page ?? 1)));
+    ids = opts.ids.slice((page - 1) * pageSize, page * pageSize);
+    return finishUploadPage(db, businessId, ids, totalCount, page, pageSize);
+  }
+  totalCount = (sqlite.prepare("SELECT COUNT(*) AS n FROM upload_batches WHERE business_id = ?").get(businessId) as { n: number }).n;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const page = Math.min(totalPages, Math.max(1, Math.floor(opts.page ?? 1)));
+  ids = (
+    sqlite.prepare("SELECT id FROM upload_batches WHERE business_id = ? ORDER BY created_at DESC, id LIMIT ? OFFSET ?").all(businessId, pageSize, (page - 1) * pageSize) as Array<{ id: string }>
+  ).map((r) => r.id);
+  return finishUploadPage(db, businessId, ids, totalCount, page, pageSize);
+}
+
+function finishUploadPage(db: AppDb, businessId: string, ids: string[], totalCount: number, page: number, pageSize: number) {
+  const rows =
+    ids.length === 0
+      ? []
+      : db
+          .select({
+            batch: uploadBatches,
+            fileName: attachments.originalName,
+            bankName: bankAccounts.bankName,
+            accountNumberMasked: bankAccounts.accountNumberMasked,
+          })
+          .from(uploadBatches)
+          .innerJoin(attachments, eq(uploadBatches.attachmentId, attachments.id))
+          .leftJoin(bankAccounts, eq(uploadBatches.bankAccountId, bankAccounts.id))
+          .where(and(eq(uploadBatches.businessId, businessId), inArray(uploadBatches.id, ids)))
+          .all()
+          .map((r) => ({ ...r.batch, fileName: r.fileName, bankName: r.bankName ?? null, accountNumberMasked: r.accountNumberMasked ?? null }));
+  const order = new Map(ids.map((id, i) => [id, i]));
+  rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  return { rows, totalCount, page, pageSize, totalPages: Math.max(1, Math.ceil(totalCount / pageSize)) };
+}
+
 export async function getUploadBatchDetail(
   db: AppDb,
   businessId: string,

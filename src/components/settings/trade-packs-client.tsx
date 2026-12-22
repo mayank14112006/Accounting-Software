@@ -60,7 +60,7 @@ export function TradePacksClient({ initialPacks, canApply }: { initialPacks: Pac
         </Link>
         <h1 className="text-xl font-semibold tracking-tight">Trade packs</h1>
         <p className="text-sm text-[var(--color-muted-foreground)]">
-          A trade pack sets the app up for one kind of business: it switches on the features that trade uses and adds its usual fields, units, bill columns and a print layout. It never removes or changes what you have already set up, and it does not touch your books. Everything it adds can be changed afterwards in Settings &gt; Customise.
+          A trade pack sets the app up for one kind of business: it switches on the features that trade uses and adds its usual fields, units, bill columns and a print layout. It never deletes anything you have set up and never touches your books. Each step it will take is listed on its card first, including any feature it switches off. Everything it adds can be changed afterwards in Settings &gt; Customise.
         </p>
       </div>
 
@@ -127,7 +127,7 @@ export function TradePacksClient({ initialPacks, canApply }: { initialPacks: Pac
         title={ask ? `Apply "${ask.name}"?` : ""}
         description={
           ask
-            ? `${ask.steps.filter((s) => s.state === "new").length} thing(s) marked with a plus sign will be added or switched. Nothing you have set up is removed, and bills already entered stay exactly as they are. New bills will show this trade's columns.`
+            ? `${ask.steps.filter((s) => s.state === "new").length} thing(s) marked with a plus sign will be added or switched, exactly as listed on the card. Nothing you have set up is deleted, and bills already entered stay exactly as they are. New bills will show this trade's columns.`
             : ""
         }
         confirmLabel="Apply pack"

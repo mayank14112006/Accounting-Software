@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -45,12 +46,14 @@ export function RemindersTab({
   queued,
   queuedTotal,
   overdueCount,
+  paging,
 }: {
   initialSchedule: ReminderSchedule;
   queued: ReminderRow[];
-  /** How many reminders are waiting in all; the list shows the first 200. */
+  /** How many reminders are waiting in all; the list shows one page of them. */
   queuedTotal: number;
   overdueCount: number;
+  paging: { page: number; pageSize: number; totalPages: number };
 }) {
   const router = useRouter();
   const [schedule, setSchedule] = React.useState(initialSchedule);
@@ -87,9 +90,7 @@ export function RemindersTab({
     setBusy(null);
     if (!res.ok) return setErr(res.error);
     const result = res.data.result as { ran: boolean; queued: number };
-    const fresh = res.data.reminders as { rows: ReminderRow[]; totalCount: number };
-    setRows(fresh.rows);
-    setTotal(fresh.totalCount);
+    // The list itself is reloaded from the server, one page at a time.
     setMsg(result.queued > 0 ? `${result.queued} reminder(s) prepared. Send them from the list below.` : "No new reminders are due today.");
     router.refresh();
   };
@@ -102,6 +103,8 @@ export function RemindersTab({
     if (!res.ok) return setErr(res.error);
     setRows((prev) => prev.filter((x) => x.id !== r.id));
     setTotal((t) => Math.max(0, t - 1));
+    // When the page has been worked through, bring in the next reminders.
+    if (rows.length <= 1 && total > 1) router.refresh();
   };
 
   const waUrl = (r: ReminderRow) => {
@@ -181,11 +184,6 @@ export function RemindersTab({
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">
             Reminders to send ({total.toLocaleString("en-IN")})
-            {total > rows.length && (
-              <span className="ml-2 text-xs font-normal text-[var(--color-muted-foreground)]">
-                showing the first {rows.length}; the rest appear as you send or skip these and open the page again
-              </span>
-            )}
           </CardTitle>
           <Link href="/collect?tab=reminders&show=log" className="text-xs text-[var(--color-primary)] hover:underline">See the log</Link>
         </CardHeader>
@@ -267,6 +265,9 @@ export function RemindersTab({
             )}
           </TableBody>
         </Table>
+        {total > paging.pageSize && (
+          <PaginationBar page={paging.page} pageSize={paging.pageSize} totalCount={total} totalPages={Math.max(paging.totalPages, Math.ceil(total / paging.pageSize))} basePath="/collect" query={{ tab: "reminders" }} />
+        )}
       </Card>
     </div>
   );
@@ -559,9 +560,15 @@ export function RecurringTab({ initial, today }: { initial: RecurringDTO[]; toda
 
 /* ------------------------------ Interest on overdue ----------------------------- */
 
-export function InterestTab({ initial }: { initial: { rows: InterestRow[]; totalPaise: number; settings: InterestSettings } }) {
+export function InterestTab({
+  initial,
+}: {
+  /** One page of the overdue bills that carry interest, with the total for all of them. */
+  initial: { rows: InterestRow[]; totalPaise: number; settings: InterestSettings; totalCount: number; page: number; pageSize: number; totalPages: number };
+}) {
   const router = useRouter();
   const [data, setData] = React.useState(initial);
+  React.useEffect(() => setData(initial), [initial]);
   const [rate, setRate] = React.useState(String(initial.settings.annualRateBps / 100));
   const [grace, setGrace] = React.useState(String(initial.settings.graceDays));
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -582,8 +589,8 @@ export function InterestTab({ initial }: { initial: { rows: InterestRow[]; total
     const res = await postCollect({ action: "saveInterestSettings", annualRateBps: Math.round(pct * 100), graceDays: days });
     setBusy(null);
     if (!res.ok) return setErr(res.error);
-    setData(res.data.interest as typeof initial);
     setMsg("Saved.");
+    router.refresh();
   };
 
   const charge = async () => {
@@ -595,7 +602,6 @@ export function InterestTab({ initial }: { initial: { rows: InterestRow[]; total
     setConfirm(false);
     if (!res.ok) return setErr(res.error);
     const result = res.data.result as { vouchers: Array<{ voucherNumber: string }>; totalPaise: number };
-    setData(res.data.interest as typeof initial);
     setMsg(`Charged ${formatINR(result.totalPaise)} of interest in ${result.vouchers.length} invoice(s): ${result.vouchers.map((v) => v.voucherNumber).slice(0, 8).join(", ")}`);
     router.refresh();
   };
@@ -625,7 +631,7 @@ export function InterestTab({ initial }: { initial: { rows: InterestRow[]; total
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Interest that can be charged today: {formatINR(data.totalPaise)}</CardTitle>
-          <Button size="sm" disabled={data.rows.length === 0 || busy === "charge"} onClick={() => setConfirm(true)}>
+          <Button size="sm" disabled={data.totalCount === 0 || busy === "charge"} onClick={() => setConfirm(true)}>
             Charge interest
           </Button>
         </CardHeader>
@@ -647,7 +653,7 @@ export function InterestTab({ initial }: { initial: { rows: InterestRow[]; total
                 <TableCell colSpan={7} className="text-center py-6 text-[var(--color-muted-foreground)]">No overdue bill carries interest today.</TableCell>
               </TableRow>
             ) : (
-              data.rows.slice(0, 200).map((r) => (
+              data.rows.map((r) => (
                 <TableRow key={r.billId}>
                   <TableCell className="font-medium">{r.partyName}</TableCell>
                   <TableCell className="font-mono text-xs">{r.refNumber}</TableCell>
@@ -661,17 +667,20 @@ export function InterestTab({ initial }: { initial: { rows: InterestRow[]; total
             )}
           </TableBody>
         </Table>
-        {data.rows.length > 200 && (
-          <CardContent className="p-3 text-xs text-[var(--color-muted-foreground)] border-t border-[var(--color-border)]">
-            Showing the first 200 of {data.rows.length} bills. Charging interest covers all of them.
-          </CardContent>
+        {data.totalCount > data.pageSize && (
+          <>
+            <PaginationBar page={data.page} pageSize={data.pageSize} totalCount={data.totalCount} totalPages={data.totalPages} basePath="/collect" query={{ tab: "interest" }} />
+            <CardContent className="p-3 text-xs text-[var(--color-muted-foreground)] border-t border-[var(--color-border)]">
+              Charging interest covers all {data.totalCount.toLocaleString("en-IN")} bills, not only the ones on this page.
+            </CardContent>
+          </>
         )}
       </Card>
 
       <ConfirmDialog
         open={confirm}
         title="Charge this interest?"
-        description={`${formatINR(data.totalPaise)} of interest on ${data.rows.length} overdue bill(s) will be invoiced to the customers and added to what they owe.`}
+        description={`${formatINR(data.totalPaise)} of interest on ${data.totalCount.toLocaleString("en-IN")} overdue bill(s) will be invoiced to the customers and added to what they owe.`}
         confirmLabel="Charge interest"
         busy={busy === "charge"}
         onConfirm={() => void charge()}

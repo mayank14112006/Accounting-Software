@@ -47,11 +47,12 @@ export function mayOpenCompany(actor: { role: string; companyIds: string[] | nul
 }
 
 /** The company a person is working in: the one they chose, if it exists and they may open it. */
-export function resolveCompanyId(actor: { role: string; companyIds: string[] | null }, chosen: string | undefined | null): string {
+export function resolveCompanyId(actor: { role: string; companyIds: string[] | null }, chosen: string | undefined | null): string | null {
   if (chosen && companyExists(chosen) && mayOpenCompany(actor, chosen)) return chosen;
   if (mayOpenCompany(actor, MAIN_COMPANY_ID)) return MAIN_COMPANY_ID;
   const first = listCompanies().find((c) => mayOpenCompany(actor, c.id));
-  return first?.id ?? MAIN_COMPANY_ID;
+  // Someone whose only companies are hidden or gone has no books to open: never fall back to another company.
+  return first?.id ?? null;
 }
 
 interface PageRequest {
@@ -120,7 +121,9 @@ function requestDb(): AppDb {
     const home = homePathFor(actor);
     redirect(path === "/" && home !== "/" ? home : "/no-access");
   }
-  return getCompanyDb(resolveCompanyId(actor, req.company));
+  const companyId = resolveCompanyId(actor, req.company);
+  if (!companyId) redirect("/no-access");
+  return getCompanyDb(companyId);
 }
 
 globalThis.__requestDbHook = requestDb;
@@ -146,7 +149,8 @@ export function guardPage(): void {
 
 export interface PageSession {
   actor: (Actor & { companyIds: string[] | null }) | null;
-  companyId: string;
+  /** null when the person has no company they may open. */
+  companyId: string | null;
   companies: Company[];
 }
 
@@ -154,7 +158,7 @@ export interface PageSession {
 export async function getPageSession(): Promise<PageSession> {
   const c = await cookies();
   const actor = actorFromToken(c.get(AUTH_COOKIE_NAME)?.value);
-  if (!actor) return { actor: null, companyId: MAIN_COMPANY_ID, companies: [] };
+  if (!actor) return { actor: null, companyId: null, companies: [] };
   const companyId = resolveCompanyId(actor, c.get(COMPANY_COOKIE_NAME)?.value);
   return { actor, companyId, companies: listCompanies().filter((co) => mayOpenCompany(actor, co.id)) };
 }

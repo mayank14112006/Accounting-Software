@@ -5,7 +5,7 @@ import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getTodayIST, isValidIsoDate } from "@/lib/accounting/dates.ts";
 import { buildGstr1, buildGstr3b } from "@/lib/compliance/gst-returns.ts";
 import { buildEInvoiceJson, buildEwayBillJson } from "@/lib/compliance/einvoice.ts";
-import { listTdsSections, recordTds, saveTdsSection, setupTcsCharge } from "@/lib/services/tds.ts";
+import { listTdsSections, recordTds, saveTdsSection, setupTcsCharge, tdsVoucherType } from "@/lib/services/tds.ts";
 import { closeFinancialYear, listFinancialYears, reopenFinancialYear } from "@/lib/services/year-end.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { ValidationError } from "@/lib/accounting/errors.ts";
@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
     }
     switch (body.action) {
       case "recordTds":
-        assertMayPostWithoutApproval(db, businessId, ["payment", "journal"]);
+        assertMayPostWithoutApproval(db, businessId, [tdsVoucherType(body.kind)]);
         return NextResponse.json({ entry: recordTds(db, businessId, body) }, { status: 201 });
       case "saveTdsSection":
         return NextResponse.json({ sections: saveTdsSection(db, businessId, body) });

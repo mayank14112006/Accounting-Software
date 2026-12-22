@@ -3,7 +3,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { itemInputSchema } from "@/lib/accounting/validators.ts";
 import { createItem, listItemsPaged } from "@/lib/services/items.ts";
-import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayEnterOpeningBalance, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
 import { maySeeCosts } from "@/lib/permissions.ts";
 
 export async function GET(req: NextRequest) {
@@ -66,6 +66,8 @@ export async function POST(req: NextRequest) {
     const { businessId } = ensureDefaultWorkspace(db);
     const body = await req.json();
     const parsed = itemInputSchema.parse(body);
+    // Opening stock is posted to the books at the start of the year, like an opening balance.
+    if ((parsed.openingQtyMilli ?? 0) > 0) assertMayEnterOpeningBalance(db, businessId);
     const item = createItem(db, businessId, parsed);
     return NextResponse.json({ item }, { status: 201 });
   } catch (error) {

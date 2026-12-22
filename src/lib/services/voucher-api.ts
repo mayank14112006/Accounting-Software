@@ -131,17 +131,37 @@ export type CreateVoucherBody = z.infer<typeof createVoucherSchema>;
 /** Posts a voucher from a checked request body. Returns what the address answers with. */
 export function postVoucherBody(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
   if (!body.costCentreId || body.previewWarnings) return postVoucherBodyInner(db, businessId, body);
-  // The voucher and its cost centre are saved together or not at all.
+  let result: { status: number; json: Record<string, unknown> } | null = null;
+  withVoucherCostCentre(db, businessId, body.costCentreId, (t) => {
+    result = postVoucherBodyInner(t, businessId, body);
+    return ((result.json.voucher as { id?: string } | undefined)?.id) ?? null;
+  });
+  return result!;
+}
+
+/**
+ * Saves a voucher and marks it with a cost centre as one step: if the cost centre cannot be used
+ * (it was withdrawn a moment ago, say), the voucher is not saved or changed either.
+ * `save` does the saving and returns the voucher's id. `costCentreId` undefined leaves the mark as it is.
+ */
+export function withVoucherCostCentre(db: AppDb, businessId: string, costCentreId: string | null | undefined, save: (db: AppDb) => string | null): string | null {
   return db.transaction((tx) => {
     const t = tx as unknown as AppDb;
-    const result = postVoucherBodyInner(t, businessId, body);
-    const voucher = result.json.voucher as { id?: string } | undefined;
-    if (voucher?.id) setVoucherCostCentre(t, businessId, voucher.id, body.costCentreId);
-    return result;
+    const voucherId = save(t);
+    if (voucherId && costCentreId !== undefined) setVoucherCostCentre(t, businessId, voucherId, costCentreId);
+    return voucherId;
   });
 }
 
 function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+  const isItemVoucher =
+    body.voucherType === "sales" ||
+    body.voucherType === "bill_of_supply" ||
+    body.voucherType === "purchase" ||
+    body.voucherType === "credit_note" ||
+    body.voucherType === "debit_note";
+  // "Preview only" must never post anything. Receipts, payments and journals have no warnings to preview.
+  if (body.previewWarnings && !isItemVoucher) return { status: 200, json: { warnings: [] } };
   if (
     body.voucherType === "sales" ||
     body.voucherType === "bill_of_supply" ||

@@ -115,8 +115,10 @@ export function AlertsClient({ initialKind, canManage, gettingPaidOn }: { initia
       }
       setRules((prev) => (prev ? { ...prev, rules: json.rules } : prev));
       setMsg(done(json));
-      await loadAlerts(kind, 1);
+      // A rule change can remove the kind being looked at, so let the server pick the kind to show.
+      setKind(null);
       setPage(1);
+      await loadAlerts(null, 1);
     } catch {
       setErr("That could not be saved. Check that the app is running and try again.");
     } finally {

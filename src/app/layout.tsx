@@ -46,7 +46,7 @@ export default async function RootLayout({
   let menuFeatures = { orders: false, counterBilling: false, gettingPaid: false, insights: false };
 
   let hasTeam = false;
-  let session: PageSession = { actor: null, companyId: MAIN_COMPANY_ID, companies: [] };
+  let session: PageSession = { actor: null, companyId: null, companies: [] };
   let approvals = { enabled: false, pending: 0 };
 
   try {
@@ -60,7 +60,7 @@ export default async function RootLayout({
     hasTeam = hasTeamUsers(control);
     session = await getPageSession();
     isAuthenticated = Boolean(session.actor);
-    if (session.actor) {
+    if (session.actor && session.companyId) {
       // The menu reflects the company being worked in.
       const companyDb = getCompanyDb(session.companyId);
       const company = ensureDefaultWorkspace(companyDb);
@@ -97,7 +97,7 @@ export default async function RootLayout({
             features={menuFeatures}
             user={session.actor ? { name: session.actor.name, role: session.actor.role, permissions: session.actor.permissions } : undefined}
             companies={session.companies.map((c) => ({ id: c.id, name: c.name }))}
-            companyId={session.companyId}
+            companyId={session.companyId ?? undefined}
             approvals={approvals}
           >
             {children}

@@ -107,6 +107,8 @@ export interface ApprovalRequest {
   amountPaise: number;
   status: "pending" | "approved" | "rejected";
   requestedBy: string;
+  /** The person who sent it: a user's id, or "owner". Names can repeat; this cannot. */
+  requestedById: string | null;
   requestedAt: string;
   decidedBy: string | null;
   decidedAt: string | null;
@@ -123,6 +125,7 @@ interface Row {
   payload_json: string;
   status: string;
   requested_by: string;
+  requested_by_id?: string | null;
   requested_at: string;
   decided_by: string | null;
   decided_at: string | null;
@@ -140,6 +143,7 @@ function toRequest(r: Row): ApprovalRequest {
     amountPaise: r.amount_paise,
     status: r.status === "approved" || r.status === "rejected" ? r.status : "pending",
     requestedBy: r.requested_by,
+    requestedById: r.requested_by_id ?? null,
     requestedAt: r.requested_at,
     decidedBy: r.decided_by,
     decidedAt: r.decided_at,
@@ -152,7 +156,7 @@ function toRequest(r: Row): ApprovalRequest {
 export function requestApproval(
   db: AppDb,
   businessId: string,
-  input: { voucherType: string; amountPaise: number; partyId: string | null; voucherDate: string; payload: CreateVoucherBody; requestedBy: string }
+  input: { voucherType: string; amountPaise: number; partyId: string | null; voucherDate: string; payload: CreateVoucherBody; requestedBy: string; requestedById?: string | null }
 ): ApprovalRequest {
   if (!(VOUCHER_TYPES as readonly string[]).includes(input.voucherType)) throw new ValidationError("Choose a kind of voucher.");
   const sqlite = sqliteOf(db);
@@ -170,10 +174,10 @@ export function requestApproval(
   const id = newId("apr");
   sqlite
     .prepare(
-      `INSERT INTO approval_requests (id, business_id, voucher_type, summary, amount_paise, payload_json, status, requested_by, requested_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+      `INSERT INTO approval_requests (id, business_id, voucher_type, summary, amount_paise, payload_json, status, requested_by, requested_by_id, requested_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
     )
-    .run(id, businessId, input.voucherType, summary, input.amountPaise, JSON.stringify(input.payload), input.requestedBy, new Date().toISOString());
+    .run(id, businessId, input.voucherType, summary, input.amountPaise, JSON.stringify(input.payload), input.requestedBy, input.requestedById ?? null, new Date().toISOString());
   writeAuditLog(db, { businessId, entityType: "approval", entityId: id, action: "create", reason: `Sent for approval: ${summary}` });
   return getApproval(db, businessId, id);
 }
@@ -192,7 +196,7 @@ export function getApproval(db: AppDb, businessId: string, id: string): Approval
 export function listApprovals(
   db: AppDb,
   businessId: string,
-  opts: { status?: "pending" | "approved" | "rejected"; requestedBy?: string; page?: number; pageSize?: number } = {}
+  opts: { status?: "pending" | "approved" | "rejected"; requestedBy?: string; requestedById?: string; page?: number; pageSize?: number } = {}
 ): { rows: ApprovalRequest[]; totalCount: number; page: number; pageSize: number; totalPages: number } {
   const pageSize = Math.min(200, Math.max(1, Math.floor(opts.pageSize ?? 50)));
   const page = Math.max(1, Math.floor(opts.page ?? 1));
@@ -201,6 +205,10 @@ export function listApprovals(
   if (opts.status) {
     where.push("a.status = ?");
     args.push(opts.status);
+  }
+  if (opts.requestedById) {
+    where.push("a.requested_by_id = ?");
+    args.push(opts.requestedById);
   }
   if (opts.requestedBy) {
     where.push("a.requested_by = ?");

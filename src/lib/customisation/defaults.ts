@@ -96,8 +96,8 @@ export const FEATURE_SWITCH_META: ReadonlyArray<{
   label: string;
   description: string;
 }> = [
-  { key: "stock", label: "Stock", description: "Show the stock value and low-stock tiles on the home screen and the Stock Summary report. Stock is still counted when this is off." },
-  { key: "gst", label: "GST", description: "Show GST rates, HSN/SAC and tax columns on new bills, GST columns in the registers and the GST Summary report. New bills carry no GST when this is off." },
+  { key: "stock", label: "Stock", description: "Show quantities, stock value, low-stock marks, the stock reports, stock counts and each item's stock ledger. When off, all of these are hidden; goods bought and sold are still counted in the books, so switching it back on shows the right figures." },
+  { key: "gst", label: "GST", description: "Show GST rates, HSN/SAC and tax columns on new bills, the GST boxes on items and parties, GST columns in the registers and the GST reports. New bills carry no GST when this is off." },
   { key: "billWise", label: "Bill-wise details", description: "Match receipts and payments against individual bills. When off, money received or paid is kept on account." },
   { key: "discounts", label: "Discounts", description: "Allow discount columns on bill lines. New bills carry no line discount when this is off." },
   { key: "batches", label: "Batches", description: "Batch, manufacturing date and expiry on bill lines, the batch that expires first picked on a sale, stock by batch and the near-expiry report. An expired batch cannot be sold without confirming." },

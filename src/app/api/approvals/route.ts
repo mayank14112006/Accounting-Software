@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     if (id) {
       const detail = describeApproval(db, businessId, id);
       // Someone who cannot approve sees only what they sent themselves.
-      if (!approver && detail.request.requestedBy !== actor.name) throw new ForbiddenError();
+      if (!approver && detail.request.requestedById !== (actor.userId ?? "owner")) throw new ForbiddenError();
       return NextResponse.json(detail);
     }
     const statusParam = req.nextUrl.searchParams.get("status");
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
     const page = Number(req.nextUrl.searchParams.get("page") ?? "1");
     const list = listApprovals(db, businessId, {
       status,
-      requestedBy: approver ? undefined : actor.name,
+      requestedById: approver ? undefined : (actor.userId ?? "owner"),
       page: Number.isFinite(page) && page > 0 ? page : 1,
       pageSize: 50,
     });

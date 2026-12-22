@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PaginationBar } from "@/components/ui/pagination-bar";
 import { Select } from "@/components/ui/select";
 import {
   Table,
@@ -56,6 +57,12 @@ interface UploadsClientProps {
     states: Record<string, "ready" | "attention" | "failed" | "reading" | "done">;
     counts: { ready: number; attention: number; failed: number; reading: number };
   };
+  /** Which "bills to review" filter the list was loaded with. */
+  queueFilter?: "all" | "ready" | "attention" | "failed";
+  /** The next bill to review, wherever it is in the list. */
+  nextToReviewId?: string | null;
+  /** The list is loaded one page at a time. */
+  paging?: { page: number; pageSize: number; totalCount: number; totalPages: number };
 }
 
 export function UploadsClient({
@@ -63,14 +70,15 @@ export function UploadsClient({
   initialBatches,
   initialAiUsage,
   billQueue,
+  queueFilter = "all",
+  nextToReviewId = null,
+  paging,
 }: UploadsClientProps) {
   const router = useRouter();
-  const [queueFilter, setQueueFilter] = React.useState<"all" | "ready" | "attention" | "failed">("all");
-  const shownBatches =
-    queueFilter === "all" ? initialBatches : initialBatches.filter((b) => billQueue?.states[b.id] === queueFilter);
-  const nextToReview =
-    initialBatches.find((b) => billQueue?.states[b.id] === "ready") ??
-    initialBatches.find((b) => billQueue?.states[b.id] === "attention");
+  // The filter and the page are chosen on the server, so the list never holds more than one page.
+  const setQueueFilter = (next: "all" | "ready" | "attention" | "failed") => router.push(next === "all" ? "/uploads" : `/uploads?queue=${next}`);
+  const shownBatches = initialBatches;
+  const nextToReview = nextToReviewId ? { id: nextToReviewId } : null;
   const [uploadKind, setUploadKind] = React.useState<"bank_statement" | "bill">("bank_statement");
   const [banks, setBanks] = React.useState(initialBanks);
   const [bankAccountId, setBankAccountId] = React.useState(initialBanks[0]?.id ?? "");
@@ -504,6 +512,16 @@ export function UploadsClient({
             )}
           </TableBody>
         </Table>
+        {paging && paging.totalCount > paging.pageSize && (
+          <PaginationBar
+            page={paging.page}
+            pageSize={paging.pageSize}
+            totalCount={paging.totalCount}
+            totalPages={paging.totalPages}
+            basePath="/uploads"
+            query={queueFilter === "all" ? {} : { queue: queueFilter }}
+          />
+        )}
       </Card>
     </div>
   );

@@ -81,8 +81,8 @@ export function CostCentresClient({ initialCentres, ledgers, fyStart, fyLabel, b
     [ledgerOptions]
   );
 
-  const saveBudget = async (accountId: string, costCentreId: string | null, amountPaise: number, done: string) =>
-    post("budget", { action: "saveBudget", fyStart, accountId, costCentreId, amountPaise }, done);
+  const saveBudget = async (accountId: string, costCentreId: string | null, amountPaise: number, done: string, key = "budget") =>
+    post(key, { action: "saveBudget", fyStart, accountId, costCentreId, amountPaise }, done);
 
   const addBudget = async () => {
     const rupees = Number(amount.replace(/,/g, ""));
@@ -225,8 +225,13 @@ export function CostCentresClient({ initialCentres, ledgers, fyStart, fyLabel, b
                   <TableCell className="text-right tabular-nums">{formatINR(b.budgetPaise)}</TableCell>
                   <TableCell className="text-right tabular-nums">{formatINR(b.actualPaise)}</TableCell>
                   <TableCell className="text-right">
-                    <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void saveBudget(b.accountId, b.costCentreId, 0, `The budget for ${b.accountName} was removed.`)}>
-                      Remove
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() => void saveBudget(b.accountId, b.costCentreId, 0, `The budget for ${b.accountName} was removed.`, `remove-${b.accountId}:${b.costCentreId ?? ""}`)}
+                    >
+                      {busy === `remove-${b.accountId}:${b.costCentreId ?? ""}` ? "Removing…" : "Remove"}
                     </Button>
                   </TableCell>
                 </TableRow>

@@ -60,6 +60,10 @@ interface ItemsClientProps {
   defaultLowStockOnly?: boolean;
   /** The business's own fields for items, from Settings > Customise. */
   customFields?: CustomFieldDef[];
+  /** False while "Stock" is switched off: quantities, stock value and low-stock controls are hidden. */
+  stockOn?: boolean;
+  /** False while "GST" is switched off: HSN/SAC and tax fields are hidden. */
+  gstOn?: boolean;
 }
 
 interface ItemFormState {
@@ -107,6 +111,8 @@ export function ItemsClient({
   units,
   defaultLowStockOnly = false,
   customFields = [],
+  stockOn = true,
+  gstOn = true,
 }: ItemsClientProps) {
   const [customValues, setCustomValues] = React.useState<Record<string, string>>({});
   const PAGE_SIZE = 50;
@@ -285,13 +291,17 @@ export function ItemsClient({
         cell: ({ row }) => (
           <div>
             <div className="flex items-center gap-2">
-              <Link
-                href={`/items/${row.original.id}`}
-                className="font-medium text-[var(--color-foreground)] hover:text-[var(--color-primary)]"
-              >
-                {row.original.name}
-              </Link>
-              {row.original.isLowStock && (
+              {stockOn ? (
+                <Link
+                  href={`/items/${row.original.id}`}
+                  className="font-medium text-[var(--color-foreground)] hover:text-[var(--color-primary)]"
+                >
+                  {row.original.name}
+                </Link>
+              ) : (
+                <span className="font-medium text-[var(--color-foreground)]">{row.original.name}</span>
+              )}
+              {stockOn && row.original.isLowStock && (
                 <Badge variant="warning">{en.items.lowStockBadge}</Badge>
               )}
             </div>
@@ -377,12 +387,17 @@ export function ItemsClient({
         ),
       },
     ],
-    []
+    [stockOn]
   );
+  // A switched-off feature takes its columns with it.
+  const shownColumns = React.useMemo(() => {
+    const hidden = new Set<string>([...(stockOn ? [] : ["avgCostTenK", "currentQtyMilli", "stockValuePaise"]), ...(gstOn ? [] : ["hsnSac", "gstRateBps"])]);
+    return columns.filter((c) => !hidden.has(String((c as { accessorKey?: string }).accessorKey ?? "")));
+  }, [columns, stockOn, gstOn]);
 
   const table = useReactTable({
     data: filtered,
-    columns,
+    columns: shownColumns,
     state: { sorting },
     onSortingChange: setSorting,
     getCoreRowModel: getCoreRowModel(),
@@ -396,13 +411,17 @@ export function ItemsClient({
           <h1 className="text-xl font-semibold tracking-tight">{en.items.title}</h1>
           <p className="text-sm text-[var(--color-muted-foreground)]">{en.items.subtitle}</p>
         </div>
-        <Link href="/items/stock-count" className="sm:ml-auto">
-          <Button variant="outline">Count stock</Button>
-        </Link>
-        <Link href="/reports/stock-depth">
-          <Button variant="outline">Stock in detail</Button>
-        </Link>
-        <Link href="/items/labels">
+        {stockOn && (
+          <>
+            <Link href="/items/stock-count" className="sm:ml-auto">
+              <Button variant="outline">Count stock</Button>
+            </Link>
+            <Link href="/reports/stock-depth">
+              <Button variant="outline">Stock in detail</Button>
+            </Link>
+          </>
+        )}
+        <Link href="/items/labels" className={stockOn ? undefined : "sm:ml-auto"}>
           <Button variant="outline">Print labels</Button>
         </Link>
         <Button onClick={openCreate}>
@@ -412,9 +431,10 @@ export function ItemsClient({
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <label className="inline-flex items-center gap-2 text-xs text-[var(--color-muted-foreground)] cursor-pointer">
+        <label className={`inline-flex items-center gap-2 text-xs text-[var(--color-muted-foreground)] cursor-pointer ${stockOn ? "" : "invisible"}`} aria-hidden={!stockOn}>
           <input
             type="checkbox"
+            tabIndex={stockOn ? 0 : -1}
             checked={lowStockOnly}
             onChange={(e) => setLowStockOnly(e.target.checked)}
             className="rounded border-[var(--color-border)]"
@@ -548,7 +568,7 @@ export function ItemsClient({
                   />
                 </div>
 
-                <div className="space-y-1">
+                <div className={gstOn ? "space-y-1" : "hidden"}>
                   <Label htmlFor="item-hsn">{en.items.fields.hsnSac}</Label>
                   <Input
                     id="item-hsn"
@@ -586,7 +606,7 @@ export function ItemsClient({
                   )}
                 </div>
 
-                <div className="space-y-1">
+                <div className={gstOn ? "space-y-1" : "hidden"}>
                   <Label htmlFor="item-taxability">{en.items.fields.taxability}</Label>
                   <Select
                     id="item-taxability"
@@ -605,7 +625,7 @@ export function ItemsClient({
                   </Select>
                 </div>
 
-                {form.taxability === "taxable" && (
+                {gstOn && form.taxability === "taxable" && (
                   <>
                     <div className="space-y-1">
                       <Label htmlFor="item-gst">{en.items.fields.gstRate}</Label>
@@ -641,7 +661,7 @@ export function ItemsClient({
                     value={form.saleRate}
                     onChange={(e) => setForm((p) => ({ ...p, saleRate: e.target.value }))}
                   />
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted-foreground)]">
+                  <label className={gstOn ? "inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted-foreground)]" : "hidden"}>
                     <input
                       type="checkbox"
                       checked={form.isTaxInclusiveSale}
@@ -661,7 +681,7 @@ export function ItemsClient({
                     value={form.purchaseRate}
                     onChange={(e) => setForm((p) => ({ ...p, purchaseRate: e.target.value }))}
                   />
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted-foreground)]">
+                  <label className={gstOn ? "inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted-foreground)]" : "hidden"}>
                     <input
                       type="checkbox"
                       checked={form.isTaxInclusivePurchase}
@@ -673,7 +693,7 @@ export function ItemsClient({
                   </label>
                 </div>
 
-                {form.itemType === "goods" && !editingId && (
+                {stockOn && form.itemType === "goods" && !editingId && (
                   <>
                     <div className="space-y-1">
                       <Label htmlFor="item-open-qty">{en.items.fields.openingQty}</Label>
@@ -696,7 +716,7 @@ export function ItemsClient({
                   </>
                 )}
 
-                {form.itemType === "goods" && (
+                {stockOn && form.itemType === "goods" && (
                   <div className="space-y-1">
                     <Label htmlFor="item-low">{en.items.fields.lowStock}</Label>
                     <Input

@@ -5,7 +5,9 @@ import { vouchers } from "@/db/schema/accounting.ts";
 import { bankRows, extractedDocuments, uploadBatches } from "@/db/schema/imports.ts";
 import { getAccountByCode, newId } from "../accounting/engine.ts";
 import { extractPdfLines, parsePdfStatementLines, type PdfLine } from "../bank/pdf-statement.ts";
-import { createItemVoucher, createReceiptOrPayment } from "./vouchers.ts";
+import { createItemVoucher, createReceiptOrPayment, getVoucherDetail } from "./vouchers.ts";
+import { createCustomField, saveVoucherBehaviour } from "./customisation.ts";
+import { parseVoucherMeta } from "../customisation/meta.ts";
 import {
   parseBankRowMeta,
   postConfirmedBankRows,
@@ -446,4 +448,47 @@ describe("Stage 3 reading bills and statements", () => {
       run.cleanup();
     }
   }, 180_000);
+});
+
+describe("Review pass 1: an uploaded bill follows the Customise settings", () => {
+  it("own fields are asked for and saved, the bill remembers its layout, and a required field left empty is refused", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const supplier = makeParty(db, "Custom Fields Supplier", "supplier");
+      const tile = makeGoods(db, "Uploaded Tile", 1800, 0);
+      createCustomField(db, BIZ, { level: "voucher_header", label: "Vehicle No.", fieldType: "text", isRequired: true, voucherTypes: ["purchase"] });
+      createCustomField(db, BIZ, { level: "voucher_line", label: "Pieces", fieldType: "number", voucherTypes: ["purchase"] });
+      createCustomField(db, BIZ, { level: "voucher_line", label: "Length", fieldType: "number", voucherTypes: ["purchase"] });
+      saveVoucherBehaviour(db, BIZ, "purchase", { qtyFormula: "pieces * length" });
+      const read = () => addReadBill(db, { documentKind: "purchase_bill", partyName: "CUSTOM FIELDS SUPPLIER", billNumber: `CF/${Math.random().toString(36).slice(2, 7)}`, billDate: "2026-12-10", lines: [{ name: "TILE", qty: 4, rate: 100, gstRatePercent: 18 }] });
+      const post = (batchId: string, billNo: string, extra: Record<string, unknown>, lineExtra: Record<string, unknown> = {}) =>
+        confirmAndPostExtractedBill(db, BIZ, batchId, {
+          voucherType: "purchase", partyId: supplier.id, voucherDate: "2026-12-10", partyBillNo: billNo, ...extra,
+          lines: [{ itemId: tile.id, qtyMilli: 4_000, rateTenK: 1_000_000, gstRateBps: 1800, sourceLineIndex: 0, ...lineExtra }],
+        });
+
+      // The required field is enforced exactly as on the entry form, and nothing is posted.
+      const first = read();
+      const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers WHERE voucher_type = 'purchase'").get() as { n: number }).n;
+      expect(() => post(first, "CF/1", {})).toThrow('"Vehicle No." is required.');
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers WHERE voucher_type = 'purchase'").get() as { n: number }).n).toBe(before);
+
+      // With the field filled in, the bill is saved with its own fields and the layout in force.
+      const result = post(first, "CF/1", { customValues: { vehicle_no: "HR55AB1234" } });
+      const detail = getVoucherDetail(db, BIZ, result.voucher.id);
+      const meta = parseVoucherMeta(detail.voucher.metadataJson);
+      expect(meta.customValues).toEqual({ vehicle_no: "HR55AB1234" });
+      expect(meta.columns!.some((c) => c.key === "cf:pieces")).toBe(true);
+      // The line had no pieces or length, so the quantity read from the bill is kept.
+      expect(detail.lines[0]!.qtyMilli).toBe(4_000);
+
+      // With pieces and length given on the line, the quantity is worked out: 6 x 2.5 = 15.
+      const second = read();
+      const calc = post(second, "CF/2", { customValues: { vehicle_no: "HR55AB9999" } }, { customValues: { pieces: 6, length: 2.5 } });
+      expect(getVoucherDetail(db, BIZ, calc.voucher.id).lines[0]!.qtyMilli).toBe(15_000);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
 });

@@ -99,6 +99,11 @@ export function computeTdsPaise(basePaise: number, rateBps: number): number {
  * `deducted_by_us`: we held back tax from a supplier's payment (Dr supplier, Cr TDS Payable).
  * `deducted_by_customer`: a customer held back tax from what it paid us (Dr TDS Receivable, Cr customer).
  */
+/** The kind of voucher a TDS entry posts: a payment when we deducted, a receipt when the customer did. */
+export function tdsVoucherType(kind: "deducted_by_us" | "deducted_by_customer"): "payment" | "receipt" {
+  return kind === "deducted_by_us" ? "payment" : "receipt";
+}
+
 export function recordTds(
   db: AppDb,
   businessId: string,
@@ -134,7 +139,7 @@ export function recordTds(
     const voucher = createReceiptOrPayment(tdb, {
       businessId,
       // "Paid" out of the TDS ledger instead of cash: the party's balance falls by the tax held back.
-      voucherType: byUs ? "payment" : "receipt",
+      voucherType: tdsVoucherType(input.kind),
       voucherDate: input.entryDate,
       cashBankAccountId: ledger.id,
       partyId: input.partyId,

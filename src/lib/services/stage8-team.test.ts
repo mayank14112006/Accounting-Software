@@ -6,7 +6,9 @@ import { getDb, sqliteOf } from "@/db/index.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace, getTrialBalance, writeAuditLog } from "../accounting/engine.ts";
 import { assertCanTradeSide, assertMayPostWithoutApproval, requireApiAuth } from "../api-utils.ts";
-import { AUTH_COOKIE_NAME, createSessionToken, setOwnerPassword } from "../auth.ts";
+import { AUTH_COOKIE_NAME, NAME_MAX_FAILED_ATTEMPTS, countLoginLockSlots, createSessionToken, getLoginLockStatus, nameLockKey, recordFailedLoginAttempt, setOwnerPassword } from "../auth.ts";
+import { listBatchPostedVouchers, postConfirmedBankRows } from "./bank-import.ts";
+import { tdsVoucherType } from "./tds.ts";
 import { createZipBuffer, type ZipEntry } from "../backup/zip.ts";
 import { validateAndRestoreBackupZip } from "../backup/restore.ts";
 import { MAIN_COMPANY_ID, closeCompanyDbs, companiesDir, createCompany, findCompanyDbByCustomerToken, flushCompanyDbs, getCompanyDb, listCompanies, listCompanyFiles, renameCompany, setCompanyActive } from "../companies.ts";
@@ -18,6 +20,8 @@ import {
   apiRule,
   can,
   cleanPermissions,
+  counterActionPermission,
+  openingBalanceRefusal,
   homePathFor,
   maySeeCosts,
   pageRule,
@@ -25,13 +29,13 @@ import {
   voucherChangeRefusal,
   type Actor,
 } from "../permissions.ts";
-import { COMPANY_COOKIE_NAME, enterRequest } from "../request-context.ts";
+import { COMPANY_COOKIE_NAME, enterRequest, resolveCompanyId } from "../request-context.ts";
 import { actorFromToken, actorOf, checkTeamLogin, createTeamUser, hasTeamUsers, listTeamUsers, updateTeamUser } from "../team.ts";
 import { decideApproval, describeApproval, dryRunVoucher, getApprovalMenuState, getApprovalSettings, listApprovals, requestApproval, saveApprovalSettings, voucherNeedsApproval } from "./approvals.ts";
 import { createCustomerLink } from "./collect.ts";
 import { saveFeatureSwitches } from "./customisation.ts";
 import { createVoucherSchema, estimateVoucherAmountPaise, postVoucherBody } from "./voucher-api.ts";
-import { BIZ, assertAllInvariants, makeGoods, makeParty, runMixedOperations, setupTempDb, type TestDb, type TestSqlite } from "./test-kit.ts";
+import { BIZ, assertAllInvariants, makeBankBatch, makeGoods, makeParty, runMixedOperations, setupTempDb, type TestDb, type TestSqlite } from "./test-kit.ts";
 
 /** Makes a temporary database the app's main database for the length of a test. */
 function setupApp() {
@@ -629,4 +633,135 @@ describe("Stage 8 gate", () => {
       void main;
     }
   }, 240_000);
+});
+
+describe("Stage 8 review pass 1: faults found by an independent review", () => {
+  it("a 'preview only' flag can never post a receipt, payment or journal", () => {
+    const { db, sqlite } = app();
+    const cust = makeParty(db, "Preview Customer", "customer");
+    const cash = (sqlite.prepare("SELECT a.id FROM accounts a JOIN account_groups g ON g.id = a.group_id WHERE g.code = 'CASH_IN_HAND' LIMIT 1").get() as { id: string }).id;
+    const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n;
+    const receipt = postVoucherBody(db, BIZ, createVoucherSchema.parse({ voucherType: "receipt", voucherDate: "2026-12-10", partyId: cust.id, cashBankAccountId: cash, amountPaise: 50_000, previewWarnings: true }));
+    expect(receipt).toEqual({ status: 200, json: { warnings: [] } });
+    const journal = postVoucherBody(db, BIZ, createVoucherSchema.parse({ voucherType: "journal", voucherDate: "2026-12-10", previewWarnings: true, journalLines: [] }));
+    expect(journal).toEqual({ status: 200, json: { warnings: [] } });
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBe(before);
+  });
+
+  it("opening balances, bank undo and TDS follow the same rules as any other entry", () => {
+    const { db, sqlite } = app();
+    // An opening balance posts a journal dated at the start of the year: journals and old entries are needed.
+    expect(openingBalanceRefusal(billingActor, false)).toMatch(/opening balance/i);
+    expect(openingBalanceRefusal(accountantActor, false)).toBeNull();
+    expect(openingBalanceRefusal(accountantActor, true)).toBeNull();
+    expect(openingBalanceRefusal({ ...accountantActor, permissions: accountantActor.permissions.filter((p) => p !== "approve") }, true)).toMatch(/approval/);
+    expect(openingBalanceRefusal(OWNER_ACTOR, true)).toBeNull();
+    // TDS deducted by a customer is a receipt; deducted by us is a payment.
+    expect(tdsVoucherType("deducted_by_customer")).toBe("receipt");
+    expect(tdsVoucherType("deducted_by_us")).toBe("payment");
+
+    // Undoing a bank import cancels its vouchers, so each of them is checked like a cancellation.
+    const cust = makeParty(db, "Undo Customer", "customer");
+    const batch = makeBankBatch(db);
+    batch.addRow({ txnDate: "2026-12-01", narration: "NEFT in", creditPaise: 40_000, partyId: cust.id });
+    postConfirmedBankRows(db, BIZ, batch.batchId);
+    const posted = listBatchPostedVouchers(db, BIZ, batch.batchId);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ voucherType: "receipt", voucherDate: "2026-12-01" });
+    const uploader: Actor = { userId: "u9", name: "Uma", role: "accountant", permissions: ["uploads", "money"] };
+    expect(voucherChangeRefusal(uploader, posted[0]!, "2026-12-22", false)).toMatch(/only entries dated today/);
+    expect(voucherChangeRefusal(uploader, posted[0]!, "2026-12-01", true)).toMatch(/need approval/);
+    void sqlite;
+  });
+
+  it("a person with no company they may open is refused, never given the first company", () => {
+    const { db } = app();
+    setOwnerPassword(db, BIZ, "owner-pass-1");
+    const second = createCompany("Only Company B");
+    expect(() => createTeamUser({ name: "Nobody", username: "nobody", role: "billing", password: "abcdef1", companyIds: [] })).toThrow(/at least one company/);
+    const bina = createTeamUser({ name: "Bina", username: "bina", role: "billing", password: "bina-pass-1", companyIds: [second.id] });
+    const token = createSessionToken(db, BIZ, bina.name, bina.id);
+    expect(statusOf(requireApiAuth(request("GET", "/api/parties", token)))).toBe(200);
+    setCompanyActive(second.id, false);
+    expect(resolveCompanyId({ role: "billing", companyIds: [second.id] }, undefined)).toBeNull();
+    expect(statusOf(requireApiAuth(request("GET", "/api/parties", token)))).toBe(403);
+    expect(statusOf(requireApiAuth(request("GET", "/api/parties", token, MAIN_COMPANY_ID)))).toBe(403);
+    expect(() => updateTeamUser(bina.id, { companyIds: [] })).toThrow(/at least one company/);
+  });
+
+  it("a disguised address gets the same rule as the plain one", () => {
+    expect(allows(pageRule("/reports/profit-los%73"), billingActor)).toBe(false);
+    const other: Actor = { userId: "u7", name: "Rep", role: "accountant", permissions: ["reportsOther"] };
+    expect(allows(pageRule("/reports/sales-register"), other)).toBe(true);
+    expect(allows(pageRule("/reports/profit-los%73"), other)).toBe(false);
+    expect(allows(pageRule("/reports/%70rofit-loss"), other)).toBe(false);
+    expect(allows(apiRule("GET", "/api/reports/profit-los%73/export"), other)).toBe(false);
+    expect(allows(apiRule("GET", "/api/reports/trial%2Dbalance/export"), other)).toBe(false);
+    expect(allows(apiRule("GET", "/api/%62ackup"), other)).toBe(false);
+    // An address that cannot be decoded is owner only.
+    expect(apiRule("GET", "/api/reports/%E0%A4%A/export")).toBeNull();
+    expect(pageRule("/reports/%E0%A4%A")).toBeNull();
+  });
+
+  it("counter settings need the settings permission; approval requests belong to the person, not the name", () => {
+    const { db } = app();
+    expect(counterActionPermission("saveSettings")).toBe("settings");
+    expect(counterActionPermission("sale")).toBe("sales");
+    saveApprovalSettings(db, BIZ, { voucherTypes: ["sales"] });
+    const cust = makeParty(db, "Owner Of Request", "customer");
+    const item = makeGoods(db, "Request Item");
+    const body = saleBody(cust.id, item.id, "2026-12-10");
+    const mine = requestApproval(db, BIZ, { voucherType: "sales", amountPaise: 23_600, partyId: cust.id, voucherDate: body.voucherDate, payload: body, requestedBy: "Sam", requestedById: "usr_a" });
+    // Two people with the same display name do not see each other's requests.
+    expect(listApprovals(db, BIZ, { requestedById: "usr_a" }).totalCount).toBe(1);
+    expect(listApprovals(db, BIZ, { requestedById: "usr_b" }).totalCount).toBe(0);
+    expect(mine.requestedById).toBe("usr_a");
+  });
+
+  it("sign-in guessing is capped per sign-in name even when the caller changes its apparent address", () => {
+    const { db } = app();
+    setOwnerPassword(db, BIZ, "owner-pass-1");
+    // 30 wrong guesses for one name from 30 different "addresses" lock that name.
+    let locked = false;
+    for (let i = 0; i < NAME_MAX_FAILED_ATTEMPTS; i++) {
+      recordFailedLoginAttempt(db, BIZ, `10.0.0.${i}`);
+      locked = recordFailedLoginAttempt(db, BIZ, nameLockKey("owner"), NAME_MAX_FAILED_ATTEMPTS).locked;
+    }
+    expect(locked).toBe(true);
+    expect(getLoginLockStatus(db, BIZ, nameLockKey("owner")).locked).toBe(true);
+    // Another name is not affected, and the store of attempts does not grow without limit.
+    expect(getLoginLockStatus(db, BIZ, nameLockKey("bina")).locked).toBe(false);
+    for (let i = 0; i < 700; i++) recordFailedLoginAttempt(db, BIZ, `172.16.${Math.floor(i / 250)}.${i % 250}`);
+    expect(countLoginLockSlots(db, BIZ)).toBeLessThanOrEqual(520);
+    // A signed-in session keeps working while the name is locked.
+    expect(actorFromToken(createSessionToken(db, BIZ, "Owner"))?.role).toBe("owner");
+  });
+
+  it("a restore checks every company file and keeps a safety copy of each", () => {
+    const { db, sqlite, dbPath, tmpDir } = app();
+    const second = createCompany("Restore Check Co");
+    makeParty(getCompanyDb(second.id), "Must Survive", "customer");
+    sqlite.pragma("wal_checkpoint(TRUNCATE)");
+    flushCompanyDbs();
+    const file = listCompanyFiles()[0]!;
+    const good = fs.readFileSync(file.fullPath);
+    // A company file that is cut short is refused, and nothing at all is replaced.
+    const broken = createZipBuffer([{ name: "app.db", data: fs.readFileSync(dbPath) }, { name: `companies/${file.fileName}`, data: good.subarray(0, Math.floor(good.length / 2)) }]);
+    expect(() => validateAndRestoreBackupZip({ zipBuffer: broken, dbPath, uploadsDir: path.join(tmpDir, "uploads"), companiesDir: companiesDir() })).toThrow(/company file that is damaged, so nothing was restored/);
+    expect(sqliteOf(getCompanyDb(second.id)).prepare("SELECT 1 FROM parties WHERE name = 'Must Survive'").get()).toBeTruthy();
+    // A good restore leaves a safety copy of the company file it replaced.
+    const ok = createZipBuffer([{ name: "app.db", data: fs.readFileSync(dbPath) }, { name: `companies/${file.fileName}`, data: good }]);
+    validateAndRestoreBackupZip({
+      zipBuffer: ok, dbPath, uploadsDir: path.join(tmpDir, "uploads"), companiesDir: companiesDir(),
+      closeActiveDb: () => {
+        closeCompanyDbs();
+        sqlite.close();
+        globalThis.__appDb = undefined;
+        globalThis.__appSqlite = undefined;
+      },
+    });
+    expect(fs.readdirSync(companiesDir()).some((f) => f.startsWith(`${file.fileName}.pre-restore-`))).toBe(true);
+    globalThis.__appSqlite?.close();
+    void db;
+  });
 });

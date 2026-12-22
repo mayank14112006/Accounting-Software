@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
-import { voucherChangeRefusal } from "@/lib/permissions.ts";
+import { maySeeCosts, voucherChangeRefusal } from "@/lib/permissions.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
 import { getVoucherCostCentre, listCostCentres } from "@/lib/services/cost-centres.ts";
@@ -40,6 +40,7 @@ export default async function EditVoucherPage({
     redirect("/no-access");
   }
 
+  const seeCosts = maySeeCosts(pageActor());
   const gstRates = getGstRateSettings(db, businessId);
   // Stage 9: the cost centres on offer, plus the one already on this voucher even if it is no longer offered.
   const costCentresOn = getFeatureSwitches(db, businessId).costCentres;
@@ -101,7 +102,7 @@ export default async function EditVoucherPage({
       initialType={detail.voucher.voucherType as VoucherType}
       businessStateCode={stateCode}
       parties={partiesBase}
-      items={itemsBase}
+      items={seeCosts ? itemsBase : itemsBase.map((i) => ({ ...i, purchaseRateTenK: 0, avgCostTenK: 0, stockValuePaise: 0 }))}
       accounts={accounts}
       gstRateConfig={gstRates}
       customisation={getCustomisationBundle(db, businessId)}
@@ -132,7 +133,8 @@ export default async function EditVoucherPage({
           isTaxInclusive: l.isTaxInclusive === 1,
           customValuesJson: l.customValuesJson,
         })),
-        journalLines: detail.journalLines
+        // The accounting entries of a bill show what the goods cost; a journal's own lines are what is being edited.
+        journalLines: (seeCosts || detail.voucher.voucherType === "journal" || detail.voucher.voucherType === "contra" ? detail.journalLines : [])
           .filter((j) => j.isReversal === 0)
           .map((j) => ({
             accountId: j.accountId,

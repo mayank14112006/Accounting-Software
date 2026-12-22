@@ -8,7 +8,9 @@ import {
   AUTH_COOKIE_NAME,
   checkOwnerPassword,
   createSessionToken,
+  NAME_MAX_FAILED_ATTEMPTS,
   getLoginLockStatus,
+  nameLockKey,
   isOwnerPasswordSet,
   recordFailedLoginAttempt,
   resetLoginAttempts,
@@ -46,10 +48,18 @@ export async function POST(req: NextRequest) {
 
     const body = loginSchema.parse(await req.json());
     const username = (body.username ?? "").trim().toLowerCase();
+    // A second brake that does not depend on where the request says it comes from.
+    const nameKey = nameLockKey(username);
+    const nameLock = getLoginLockStatus(db, businessId, nameKey);
+    if (nameLock.locked) {
+      const mins = Math.max(1, Math.ceil(nameLock.retryAfterSeconds / 60));
+      return NextResponse.json({ error: `Too many wrong passwords for this sign-in name. Sign-in with it is locked for ${mins} minute(s).` }, { status: 429 });
+    }
     const member = username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
     const passwordOk = username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
     if (!passwordOk) {
       const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
+      recordFailedLoginAttempt(db, businessId, nameKey, NAME_MAX_FAILED_ATTEMPTS);
       const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
       await new Promise((r) => setTimeout(r, delayMs));
       if (failed.locked) {
@@ -66,6 +76,7 @@ export async function POST(req: NextRequest) {
     }
 
     resetLoginAttempts(db, businessId, sourceKey);
+    resetLoginAttempts(db, businessId, nameKey);
     const token = member ? createSessionToken(db, businessId, member.name, member.id) : createSessionToken(db, businessId, "Owner");
     writeAuditLog(db, { businessId, entityType: "session", entityId: member?.id ?? "owner", action: "create", actorName: member?.name ?? "Owner", reason: "Signed in" });
     const res = NextResponse.json({ ok: true, home: member ? homePathFor(actorOf(member)) : "/" });

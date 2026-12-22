@@ -43,8 +43,9 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
   // The day's reminders are prepared the first time this screen is opened, when the schedule is on.
   ensureDailyReminderRun(db, businessId, today, { baseUrl });
   const showLog = tab === "reminders" && sp.show === "log";
-  const queuedPage = listReminders(db, businessId, { status: "queued", pageSize: 200 });
   const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
+  // Every list here is loaded one page of 50 at a time.
+  const queuedPage = listReminders(db, businessId, { status: "queued", page: showLog ? 1 : page, pageSize: 50 });
 
   return (
     <div className="space-y-4">
@@ -67,6 +68,7 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
           initialSchedule={getReminderSchedule(db, businessId)}
           queued={queuedPage.rows}
           queuedTotal={queuedPage.totalCount}
+          paging={{ page: queuedPage.page, pageSize: queuedPage.pageSize, totalPages: queuedPage.totalPages }}
           overdueCount={listOpenReceivableBills(db, businessId, today).filter((b) => b.overdueDays > 0).length}
         />
       )}
@@ -119,7 +121,27 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
         })()}
 
       {tab === "recurring" && <RecurringTab initial={listRecurringInvoices(db, businessId, today)} today={today} />}
-      {tab === "interest" && <InterestTab initial={getInterestDue(db, businessId, today)} />}
+      {tab === "interest" &&
+        (() => {
+          // Interest is worked out for every overdue bill (the total needs them all); the screen shows one page.
+          const full = getInterestDue(db, businessId, today);
+          const pageSize = 50;
+          const totalPages = Math.max(1, Math.ceil(full.rows.length / pageSize));
+          const current = Math.min(page, totalPages);
+          return (
+            <InterestTab
+              initial={{
+                rows: full.rows.slice((current - 1) * pageSize, current * pageSize),
+                totalPaise: full.totalPaise,
+                settings: full.settings,
+                totalCount: full.rows.length,
+                page: current,
+                pageSize,
+                totalPages,
+              }}
+            />
+          );
+        })()}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId, writeAuditLog, type VoucherType } from "../accounting/engine.ts";
 import { NotFoundError } from "../accounting/errors.ts";
-import { FEATURE_SWITCH_META, type CustomFieldLevel, type CustomFieldType, type FeatureSwitches } from "../customisation/defaults.ts";
+import { BUILTIN_ENTRY_COLUMNS, FEATURE_SWITCH_META, type CustomFieldLevel, type CustomFieldType, type FeatureSwitches } from "../customisation/defaults.ts";
 import { createCustomField, getEntryColumns, getFeatureSwitches, getVoucherBehaviour, listCustomFields, saveEntryColumns, saveFeatureSwitches, saveVoucherBehaviour } from "./customisation.ts";
 import { createUnit } from "./masters.ts";
 import { createPrintTemplate, listPrintTemplates } from "./print-templates.ts";
@@ -144,7 +144,8 @@ export const TRADE_PACKS: TradePack[] = [
     key: "services",
     name: "Services",
     forWhom: "Consultants, agencies, repair and maintenance, and others who bill for time",
-    features: { stock: false, batches: false, godowns: false, gettingPaid: true },
+    // Only Stock is switched off. Batches and godowns are left as the business has them.
+    features: { stock: false, gettingPaid: true },
     fields: [
       { level: "voucher_line", key: "work_date", label: "Work date", type: "date", voucherTypes: ["sales"], showInPrint: true },
       { level: "voucher_line", key: "hours", label: "Hours", type: "number", defaultValue: "1", voucherTypes: ["sales"], showInPrint: true, useInQtyFormula: true },
@@ -220,7 +221,7 @@ function walk(db: AppDb, businessId: string, pack: TradePack, apply: boolean): P
     const label = FEATURE_SWITCH_META.find((m) => m.key === key)?.label ?? key;
     if (current[key] === want) steps.push({ label: `${label} is already switched ${want ? "on" : "off"}`, state: "there" });
     else {
-      steps.push({ label: `Switch ${want ? "on" : "off"}: ${label}`, state: "new" });
+      steps.push({ label: want ? `Switch on: ${label}` : `Switch off: ${label} (quantities and stock screens are hidden; nothing is deleted)`, state: "new" });
       change[key] = want;
     }
   }
@@ -290,6 +291,9 @@ function walk(db: AppDb, businessId: string, pack: TradePack, apply: boolean): P
     // A column for one of the business's own fields exists only where that field is used on this
     // kind of bill; a field of the same name the user made for other bills only is not forced on.
     const wanted = asked.filter((k) => {
+      // A column that belongs to a feature which is off (GST, say) cannot be shown, so it is not asked for.
+      const needs = BUILTIN_ENTRY_COLUMNS.find((b) => b.key === k)?.requiresFeature;
+      if (needs && !{ ...current, ...change }[needs]) return false;
       if (!k.startsWith("cf:")) return true;
       const key = k.slice(3);
       const own = existing.find((e) => e.level === "voucher_line" && e.fieldKey === key);

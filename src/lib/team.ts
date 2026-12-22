@@ -84,6 +84,11 @@ function assertPassword(password: string) {
   if ((password ?? "").trim().length < 6) throw new ValidationError("Choose a password of at least 6 characters.");
 }
 
+/** "All companies" is null. A list must name at least one company, or the person could open nothing. */
+function assertCompanyList(ids: string[] | null | undefined): void {
+  if (Array.isArray(ids) && ids.length === 0) throw new ValidationError("Tick at least one company, or choose all companies.");
+}
+
 function assertRole(role: string): Role {
   if (role === "owner") throw new ValidationError("There is one owner. Choose accountant, billing or view only.");
   if (!(ROLES as readonly string[]).includes(role)) throw new ValidationError("Choose a role.");
@@ -100,6 +105,7 @@ export function createTeamUser(
   const username = cleanUsername(input.username);
   const role = assertRole(input.role);
   assertPassword(input.password);
+  assertCompanyList(input.companyIds);
   const sqlite = control(db);
   if (sqlite.prepare("SELECT 1 FROM app_users WHERE LOWER(username) = ?").get(username)) {
     throw new ConflictError(`The sign-in name "${username}" is already taken.`);
@@ -143,6 +149,7 @@ export function updateTeamUser(
   const companyIds = patch.companyIds !== undefined ? patch.companyIds : current.companyIds;
   const isActive = patch.isActive !== undefined ? patch.isActive : current.isActive;
   if (patch.password !== undefined) assertPassword(patch.password);
+  if (patch.companyIds !== undefined) assertCompanyList(patch.companyIds);
   const sqlite = control(db);
   sqlite
     .prepare("UPDATE app_users SET name = ?, role = ?, permissions_json = ?, company_ids_json = ?, is_active = ?, sessions_valid_after = ? WHERE id = ?")

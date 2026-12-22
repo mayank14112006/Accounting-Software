@@ -27,9 +27,11 @@ const postSchema = z.object({
         gstRateBps: z.number().int().min(0).max(10000),
         cessRateBps: z.number().int().min(0).max(10000).optional(),
         sourceLineIndex: z.number().int().min(0).max(1000).optional().nullable(),
+        customValues: z.record(z.unknown()).optional().nullable(),
       })
     )
     .min(1),
+  customValues: z.record(z.unknown()).optional().nullable(),
 });
 
 export async function POST(req: NextRequest,
@@ -41,7 +43,7 @@ export async function POST(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = postSchema.parse(await req.json());
-    assertMayPostWithoutApproval(db, businessId, ["purchase"]);
+    assertMayPostWithoutApproval(db, businessId, [body.voucherType]);
     const result = confirmAndPostExtractedBill(db, businessId, batchId, body);
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

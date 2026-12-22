@@ -55,6 +55,8 @@ interface PartiesClientProps {
   defaultTypeFilter?: "all" | "customer" | "supplier";
   /** The business's own fields for parties, from Settings > Customise. */
   customFields?: CustomFieldDef[];
+  /** False while "GST" is switched off: the GSTIN column and box are hidden. */
+  gstOn?: boolean;
 }
 
 interface PartyFormState {
@@ -107,6 +109,7 @@ export function PartiesClient({
   initialTotalPages,
   defaultTypeFilter = "all",
   customFields = [],
+  gstOn = true,
 }: PartiesClientProps) {
   const [customValues, setCustomValues] = React.useState<Record<string, string>>({});
   const PAGE_SIZE = 50;
@@ -405,9 +408,14 @@ export function PartiesClient({
     []
   );
 
+  // A switched-off feature takes its column with it.
+  const shownColumns = React.useMemo(
+    () => (gstOn ? columns : columns.filter((c) => (c as { accessorKey?: string }).accessorKey !== "gstin")),
+    [columns, gstOn]
+  );
   const table = useReactTable({
     data: filtered,
-    columns,
+    columns: shownColumns,
     state: { sorting },
     onSortingChange: setSorting,
     getCoreRowModel: getCoreRowModel(),
@@ -580,7 +588,7 @@ export function PartiesClient({
                   )}
                 </div>
 
-                <div className="space-y-1">
+                <div className={gstOn ? "space-y-1" : "hidden"}>
                   <Label htmlFor="party-gstin">{en.parties.fields.gstin}</Label>
                   <Input
                     id="party-gstin"

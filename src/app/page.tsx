@@ -60,7 +60,8 @@ export default async function HomePage() {
       cash: getCashPosition(db, businessId),
       // A card is shown only when the person may open the screen it leads to.
       todo: getTodoCards(db, businessId, today).filter((c) => allows(pageRule(c.href.split("?")[0]!), actor)),
-      alerts: getAlertSummary(db, businessId, today).filter((a) => a.count > 0),
+      // Only a crossed credit limit gets a card here (the other alerts already have their own); an empty one is not shown.
+      alerts: getAlertSummary(db, businessId, today).filter((a) => a.kind === "credit_limit" && a.count > 0),
     };
   }
   const summary = getDashboardSummary(db, businessId);
@@ -281,9 +282,13 @@ export default async function HomePage() {
                   <ol className="space-y-2 text-xs">
                     {insights.topItems.map((r) => (
                       <li key={r.id} className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-1.5 last:border-0">
-                        <Link href={`/items/${r.id}`} className="font-medium hover:text-[var(--color-primary)] truncate">
-                          {r.name}
-                        </Link>
+                        {features.stock ? (
+                          <Link href={`/items/${r.id}`} className="font-medium hover:text-[var(--color-primary)] truncate">
+                            {r.name}
+                          </Link>
+                        ) : (
+                          <span className="font-medium truncate">{r.name}</span>
+                        )}
                         <span className="tabular-nums font-medium shrink-0">{formatINR(r.amountPaise)}</span>
                       </li>
                     ))}

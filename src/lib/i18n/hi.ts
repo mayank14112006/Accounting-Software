@@ -77,7 +77,7 @@ export const hi: { [K in keyof typeof en]: Record<string, unknown> } = {
   },
   home: {
     title: "व्यापार अवलोकन",
-    description: "आपके लोकल SQLite खातों से लाइव बैलेंस।",
+    description: "आपके खातों से लाइव बैलेंस।",
     tiles: {
       toCollect: "लेने बाकी",
       toPay: "देने बाकी",

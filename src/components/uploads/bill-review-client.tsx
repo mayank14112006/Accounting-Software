@@ -22,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { CustomFieldInput, customValuesForSave, initialCustomValues, type CustomFieldDef } from "@/components/ui/custom-field-input";
 import { Select } from "@/components/ui/select";
 import { SearchCombobox, type ComboboxOption } from "@/components/ui/search-combobox";
 import { en } from "@/lib/i18n/en";
@@ -91,6 +92,8 @@ interface EditableLine {
   bbox?: BBox;
   /** Which read line this row started from (absent for rows added by hand). */
   sourceIndex?: number;
+  /** The business's own line fields, as typed. */
+  custom?: Record<string, string>;
 }
 
 interface BillReviewClientProps {
@@ -148,6 +151,8 @@ interface BillReviewClientProps {
   gstRateConfig?: { activeRatesBps: number[]; legacyRatesBps: number[] };
   units: UnitOption[];
   queueBatches?: QueueBatch[];
+  /** The business's own fields from Settings > Customise, for each kind of bill this screen can post. */
+  ownFields?: Record<"purchase" | "sales", { header: CustomFieldDef[]; line: CustomFieldDef[] }>;
 }
 
 function makeEmptyLine(): EditableLine {
@@ -176,8 +181,10 @@ export function BillReviewClient({
   gstRateConfig,
   units,
   queueBatches = [],
+  ownFields,
 }: BillReviewClientProps) {
   const router = useRouter();
+  const [headerValues, setHeaderValues] = React.useState<Record<string, string>>({});
   const [batch, setBatch] = React.useState(initialBatch);
   const [doc, setDoc] = React.useState(initialDoc);
 
@@ -199,6 +206,8 @@ export function BillReviewClient({
   const [voucherType, setVoucherType] = React.useState<"purchase" | "sales">(
     initialDoc.documentKind === "sales_bill" ? "sales" : "purchase"
   );
+  const headerDefs = ownFields?.[voucherType]?.header ?? [];
+  const lineDefs = ownFields?.[voucherType]?.line ?? [];
   const [partyId, setPartyId] = React.useState(initialDoc.matchedPartyId ?? "");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(
     initialDoc.parsedBill?.placeOfSupplyStateCode || businessStateCode
@@ -601,7 +610,9 @@ export function BillReviewClient({
           partyBillNo: billNumber.trim() || null,
           placeOfSupplyStateCode: placeOfSupply,
           ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
+          customValues: customValuesForSave(headerDefs, { ...initialCustomValues(headerDefs), ...headerValues }),
           lines: lines.map((l) => ({
+            customValues: customValuesForSave(lineDefs, l.custom ?? {}),
             itemId: l.itemId || null,
             accountId: l.accountId || null,
             description: l.name.trim() || null,
@@ -905,6 +916,20 @@ export function BillReviewClient({
                   onChange={(e) => setBillNumber(e.target.value)}
                 />
               </div>
+              {headerDefs.map((d) => (
+                <div key={d.fieldKey} className="space-y-1">
+                  <Label htmlFor={`bill-own-${d.fieldKey}`}>
+                    {d.label}
+                    {d.isRequired ? " *" : ""}
+                  </Label>
+                  <CustomFieldInput
+                    id={`bill-own-${d.fieldKey}`}
+                    def={d}
+                    value={headerValues[d.fieldKey] ?? d.defaultValue ?? ""}
+                    onChange={(v) => setHeaderValues((p) => ({ ...p, [d.fieldKey]: v }))}
+                  />
+                </div>
+              ))}
 
               <div className="space-y-1 sm:col-span-2">
                 <Label>
@@ -988,6 +1013,9 @@ export function BillReviewClient({
                       <th className="py-1.5 px-2 w-16 text-right">Disc</th>
                       <th className="py-1.5 px-2 w-20">GST %</th>
                       <th className="py-1.5 px-2 min-w-[130px]">Ledger</th>
+                      {lineDefs.map((d) => (
+                        <th key={d.fieldKey} className="py-1.5 px-2 min-w-[90px]">{d.label}</th>
+                      ))}
                       <th className="py-1.5 px-2 w-20 text-right">Total</th>
                       <th className="py-1.5 px-2 w-8" />
                     </tr>
@@ -1122,6 +1150,16 @@ export function BillReviewClient({
                               }
                             />
                           </td>
+                          {lineDefs.map((d) => (
+                            <td key={d.fieldKey} className="py-1.5 px-1">
+                              <CustomFieldInput
+                                compact
+                                def={d}
+                                value={line.custom?.[d.fieldKey] ?? ""}
+                                onChange={(v) => setLines((p) => p.map((x) => (x.key === line.key ? { ...x, custom: { ...(x.custom ?? {}), [d.fieldKey]: v } } : x)))}
+                              />
+                            </td>
+                          ))}
                           <td className="py-1.5 px-2 text-right tabular-nums font-medium pt-3">
                             {formatINR(calc.lineTotalPaise, { showSymbol: false })}
                           </td>

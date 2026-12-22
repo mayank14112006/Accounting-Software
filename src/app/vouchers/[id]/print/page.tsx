@@ -1,4 +1,6 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, permissionForVoucherType } from "@/lib/permissions.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
@@ -23,6 +25,8 @@ export default async function VoucherPrintPage({
   } catch {
     notFound();
   }
+  // The same check as the voucher's own screen: only the kinds of voucher this person has.
+  if (!can(pageActor(), permissionForVoucherType(detail.voucher.voucherType))) redirect("/no-access");
   const initialPrintPrefs = getPrintPrefs(db, businessId, detail.voucher.voucherType);
 
   return (

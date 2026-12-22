@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Review pass 1** — Complete (27 faults found and fixed, each with a test; 31/31 test files / 187/187 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Stage 10: Trade packs** — Complete (31/31 test files / 174/174 tests including a 650-operation invariant run with three packs applied part-way, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). All ten stages of the round-4 plan are built. Next: the review passes.
 - **Stage 9: Insight and automation** — Complete (30/30 test files / 166/166 tests including a 650-operation invariant run with cost centres, rule runs and report runs, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
 - **Stage 8: Team and companies** — Complete (29/29 test files / 159/159 tests including a 700-operation invariant run with approval requests and a second company, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
@@ -277,6 +278,43 @@ Project build status across phases.
   - Used in a browser on the production build (`localhost:3020`), in the empty second company so the main test books were not disturbed: the Trade packs screen listed the four packs with every step (for example "Switch on: Batches", "Field \"Drug schedule\" on each item", "Unit Dozen (DOZ) (already there)"); applied "Garments, tiles, timber and steel" through its confirmation and got "set up: 14 things added or switched" with what to do next, after which its card showed "Set up" and "Nothing more to set up". The new-bill form then showed Item, Size, Colour, Pieces, Length, Width, Qty, Rate, GST % and Total; entering 12 pieces, length 2.5 and width 2 at ₹45 gave a grand total of ₹3,186.00; the saved bill showed quantity 60 with the same columns, and its print page carried the Pieces, Length and Width columns and offered the "Size and measure bill" layout. At 390 px the screen had no sideways page scroll; its address answered in 26 ms.
   - **Not tested:** applying the pharma, FMCG and services packs through the screen (covered by Vitest, one test each); printing a bill on paper with a pack's layout; a pack applied on top of the main test books with their Stage 1 custom columns (covered by the "user's own set-up survives" test instead).
 
+- **Review pass 1** (after all ten stages; every fault below got a failing test first, then the fix):
+  - How it was done: two independent reviewers read the newest code without my notes (one for sign-in, roles, companies and approvals; one for insight, reports, cost centres and trade packs), and I swept every stage against the standing rules in `AGENTS.md` and re-read every "known limit". Each reported fault was checked in the code before it was accepted. 22 reported faults were confirmed and fixed; 1 was unconfirmed and fixed as a precaution; 5 more came from my own sweep.
+  - **Approval and roles (11 faults):**
+    - A "preview only" flag on a receipt, payment or journal posted it for real, which also let it skip approval. It now never posts.
+    - A party's opening balance (and an item's opening stock) could be entered or changed by anyone who could edit parties or items, although it posts a journal at the start of the year. It now needs access to journals and to older entries, and an approver where journals need approval.
+    - Undoing a bank import cancelled its vouchers without the "older entries" and approval checks. Each voucher is now checked as a cancellation.
+    - TDS deducted by a customer posts a receipt, but the approval check looked at payments. It now checks the kind actually posted.
+    - A person whose only company was hidden, or who was saved with an empty company list, was given the first company's books. They are now refused, and an empty list cannot be saved.
+    - The print page and the PDF of a voucher did not check the kind of voucher, so a billing user could print a purchase bill with buying rates. Both now check.
+    - The edit screen sent buying prices and the accounting entries to a billing user. They are now left out as on the other screens.
+    - Sign-in guessing could be made unlimited by changing the address the request claimed to come from. Each sign-in name now has its own limit (30 wrong passwords, then 15 minutes), and the remembered attempts no longer grow without limit.
+    - A billing user could change the counter's card and UPI ledgers. That now needs the settings permission.
+    - A restore checked only the first company's file. Every company file is now checked before anything is replaced, and each replaced file gets a safety copy.
+    - Approval requests were matched to a person by display name. They are now matched by the person.
+    - (Unconfirmed, fixed anyway) An address written with a disguised letter, such as `/reports/profit-los%73`, could have been given the wrong rule. Rules are now chosen from the address as the app reads it; checked on the running app.
+  - **Insight, reports and trade packs (11 faults):**
+    - A trade pack could never finish on a business with GST switched off (it kept asking for the GST column).
+    - The services pack switched batches and godowns off while the screen said nothing is changed. It now switches off only Stock, says so on its card, and the screen's wording is accurate.
+    - Editing a voucher with a cost centre that had just been withdrawn saved the edit and then reported failure. The edit and the cost centre are now saved together or not at all.
+    - A saved report view stopped opening once a feature it used was switched off. Hidden fields are now left out quietly.
+    - "The same dates last year" lost 29 February.
+    - With "Bills" compared against an earlier period, the total row disagreed with itself.
+    - The home screen showed an empty "over credit limit" card.
+    - The Alerts screen lost its tab after the rule for the kind being viewed was switched off.
+    - The report builder showed "Loading" for ever when its first load failed.
+    - A month column showed "2026-04" instead of "Apr 2026" (screen and Excel).
+    - Removing a budget made the unrelated "Save budget" button look busy.
+  - **Standing rules, from my own sweep (5 faults in earlier stages):**
+    - The uploads list, the reminders-to-send list and the interest list were not paged; all three are now loaded 50 at a time from the server.
+    - With "Stock" switched off, the Items screen still showed quantities, stock value, the low-stock filter, stock count and each item's stock ledger, and the Stock Summary could still be downloaded. All are now hidden, and the switch's description says what it does.
+    - With "GST" switched off, the item and party forms still showed HSN, tax and GSTIN boxes and columns, and the GST Summary could still be downloaded. Now hidden.
+    - The uploaded-bill review screen ignored the Customise settings. It now shows the business's own bill-top and line fields, enforces required ones, and the posted bill remembers its layout like any other; a calculated quantity is applied when its fields are filled in.
+    - A word of technical wording in the Hindi text, and a restore message that listed internal names, were reworded.
+  - Checks run: `npm test` 31/31 files, 187/187 tests (13 new tests for the faults above); `tsc --noEmit` 0 errors; `next build` clean.
+  - Checked on the running production build with 10,000 vouchers: a reports-only user got the sales register (200) but was refused Profit & Loss by its plain and its disguised address and the disguised Excel download (403); a billing user was refused the print page of a purchase bill, an opening balance (plain message), and the counter settings; a "preview only" receipt returned no warnings and the number of receipts stayed at 944; a party's phone number could still be saved by the billing user. With Stock and GST switched off in the test company, the Items screen showed only Name, Sale Rate and Actions, the item's stock ledger gave "not found", and both downloads were refused; both were switched back on. Uploads, reminders and interest pages answered in 37 to 118 ms.
+  - **Not tested in a browser:** the own fields on the uploaded-bill review screen (no uploaded bill was waiting in the test data; covered by a new Vitest test of the posting); the name lock on the sign-in page; a restore with a damaged company file (both covered by Vitest).
+
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
 
@@ -284,24 +322,24 @@ Project build status across phases.
 ### Minor polish from Fix 2 verification
 - Demo DB loaded during Fix 1 has pre-Fix-2 `CN/0001` (`₹296.00`) without an `on_account` allocation; reloading demo data clears that drift.
 
-### Pending in Round 4
-- **Stage 8+:** Team/companies, insight/automation, trade packs.
-
 ### Minor notes
 - N6 bill queue orders uploads newest-first (`bill2.svg` = `1 / 2`, `bill1.svg` = `2 / 2`).
-- The bill review screen for uploaded bills (`bill-review-client.tsx`) still uses its own fixed line table; it does not yet follow the column settings, own fields or charges from Customise. Bills posted from it are saved without a remembered layout and show the earlier fixed layout.
+- The review screen for uploaded bills keeps its own fixed columns (item, description, HSN, quantity, rate, discount, GST, ledger) with the business's own fields added beside them; it does not take the column order from Customise, and bill-level charges cannot be added there (add them by editing the posted bill).
 
 ### Known limits of Stage 1
 - The HSN table in the GST Summary does not include GST charged on a bill-level charge (for example GST on freight); the GSTR totals and the GST ledgers do include it.
 - A charge can only post to an income, expense, duty or liability ledger that does not affect gross profit; party, cash, bank, stock, GST, sales, purchase and direct income/expense ledgers are refused so the five invariants hold.
 - The business's own bill-top fields apply to sales, bill of supply, purchase, credit note and debit note only, not to receipts, payments, journals or contras.
 - Free quantity is counted in the item's base unit; it moves stock at no value.
-- Batch, expiry, serial number and godown columns are recorded and printed as information only; stock is not yet tracked by batch or godown (Stage 5).
-- Switching Stock off hides the stock tiles and the Stock Summary report but stock is still counted; the Items screen still shows quantities.
-- Switching GST off affects new bills, the registers and the GST Summary report; the Tally export and the GST fields on the party and item forms still show.
+- Switching Stock off hides every stock figure and stock screen, but goods bought and sold are still counted in the books and the negative-stock rule on a sale still applies.
+- Switching GST off hides GST from new bills, items, parties, registers and reports; the Tally export still lists the GST ledgers because it is an export of the accounts.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits after review pass 1
+- Sign-in is slowed in two ways: 5 wrong passwords from one address lock that address for 15 minutes, and 30 wrong passwords for one sign-in name lock that name for 15 minutes. Someone on the same network could therefore keep the owner's name locked by guessing on purpose; a person already signed in is not affected, and the password reset command still works.
+- A services business that applies the services pack has Stock switched off; this is listed on the pack's card before it is applied and can be switched back on in Settings > Customise > Features.
 
 ### Known limits of Stage 10
 - A pack cannot be "un-applied" in one step. Everything it adds is ordinary set-up that the user removes or hides by hand in Settings > Customise.
@@ -341,7 +379,6 @@ Project build status across phases.
 - A customer link opens only where the app can be reached. With the app on one computer, a customer can open it only on the same network.
 - Interest is simple interest at one rate for every customer, charged without GST; there is no separate rate per customer and no compounding.
 - Recurring invoices are made of items (goods or services) at a fixed quantity and rate; they are created when the user presses the button, never on their own, and price lists and schemes are not applied to them.
-- The reminders list shows the first 200 waiting reminders at a time.
 
 ### Known limits of Stage 6
 - The return and portal files are prepared for upload by the user; the app does not connect to any government system, and no IRN, QR code or e-way bill number is stored against a bill.
@@ -376,7 +413,6 @@ Project build status across phases.
 - PDF statements are read without AI only when each line carries an amount and a running balance; statements without a balance column go to the AI reader.
 - GSTR-2B matching covers supplier invoices (B2B). Credit and debit notes, imports and amendments in the file are not compared.
 - A split bank line needs at least two parts and at most 30. A part cannot be negative, so a receipt that arrived net of a deduction is entered as the amount received.
-- The list of uploads is not paged.
 
 ### Known limits of Stage 2
 - Pictures in a template must be PNG, JPG or WebP and smaller than 300 KB each.

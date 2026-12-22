@@ -3,7 +3,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { partyInputSchema } from "@/lib/accounting/validators.ts";
 import { createParty, listPartiesPaged } from "@/lib/services/parties.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayEnterOpeningBalance, requireApiAuth } from "@/lib/api-utils.ts";
 
 export async function GET(req: NextRequest) {
   const denied = requireApiAuth(req);
@@ -64,6 +64,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const allowDuplicateName = Boolean(body?.allowDuplicateName);
     const parsed = partyInputSchema.parse(body);
+    // An opening balance posts a journal at the start of the year.
+    if ((parsed.openingBalancePaise ?? 0) !== 0) assertMayEnterOpeningBalance(db, businessId);
     const party = createParty(db, businessId, parsed, { allowDuplicateName });
     return NextResponse.json({ party }, { status: 201 });
   } catch (error) {

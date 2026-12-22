@@ -146,12 +146,16 @@ export function normaliseDefinition(input: unknown, features: FeatureSwitches): 
   const fields = fieldsFor(dataset, features);
   const byKey = new Map(fields.map((f) => [f.key, f]));
 
-  const groupBy = raw.groupBy ? String(raw.groupBy) : null;
-  if (groupBy && !byKey.get(groupBy)?.groupable) throw new ValidationError("Choose a grouping from the list.");
+  // A field that exists but belongs to a switched-off feature is quietly left out, so a view saved
+  // while the feature was on still opens. A name that was never a field is refused.
+  const everyField = new Map(ds.fields.map((x) => [x.key, x]));
+  let groupBy = raw.groupBy ? String(raw.groupBy) : null;
+  if (groupBy && !everyField.get(groupBy)?.groupable) throw new ValidationError("Choose a grouping from the list.");
+  if (groupBy && !byKey.has(groupBy)) groupBy = null;
 
-  const asked = Array.isArray(raw.columns) ? [...new Set(raw.columns.map(String))] : [];
-  const unknown = asked.find((k) => !byKey.has(k));
-  if (unknown !== undefined) throw new ValidationError("Choose columns from the list.");
+  const named = Array.isArray(raw.columns) ? [...new Set(raw.columns.map(String))] : [];
+  if (named.some((k) => !everyField.has(k))) throw new ValidationError("Choose columns from the list.");
+  const asked = named.filter((k) => byKey.has(k));
   let columns = asked.filter((k) => (groupBy ? byKey.get(k)!.measure : !byKey.get(k)!.groupOnly));
   if (groupBy && columns.length === 0) columns = ["total"];
   if (!groupBy && columns.length === 0) columns = dataset === "lines" ? ["date", "number", "party", "item", "qty", "total"] : ["date", "number", "type", "party", "total"];
@@ -175,7 +179,9 @@ export function normaliseDefinition(input: unknown, features: FeatureSwitches): 
   const maxTotalPaise = amount(f.maxTotalPaise, "The largest bill total");
   if (minTotalPaise !== null && maxTotalPaise !== null && minTotalPaise > maxTotalPaise) throw new ValidationError("The smallest bill total must not be more than the largest.");
 
-  const compare: CompareMode = raw.compare === "previous_period" || raw.compare === "previous_year" ? raw.compare : "none";
+  let compare: CompareMode = raw.compare === "previous_period" || raw.compare === "previous_year" ? raw.compare : "none";
+  // A comparison needs a grouping; when the grouping went with a switched-off feature, so does the comparison.
+  if (compare !== "none" && !groupBy && raw.groupBy) compare = "none";
   if (compare !== "none") {
     if (!groupBy) throw new ValidationError("To compare with an earlier period, group the report first.");
     if (groupBy === "date") throw new ValidationError("A report grouped by date cannot be compared with an earlier period. Group it by month or by something else.");
@@ -229,12 +235,15 @@ export interface ReportResult {
   comparePeriod: { fromDate: string; toDate: string } | null;
 }
 
-function shiftYears(iso: string, years: number): string {
-  const y = Number(iso.slice(0, 4)) + years;
+const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+
+/** The same day `years` away. With `endOfFebruary`, the last day of February stays the last day of February. */
+function shiftYears(iso: string, years: number, endOfFebruary = false): string {
+  const from = Number(iso.slice(0, 4));
+  const y = from + years;
   const rest = iso.slice(4);
-  // 29 February has no counterpart in a common year.
-  const candidate = `${y}${rest}`;
-  return isValidIsoDate(candidate) ? candidate : `${y}-02-28`;
+  if (rest === "-02-29" || (endOfFebruary && rest === "-02-28" && !isLeap(from))) return `${y}-02-${isLeap(y) ? "29" : "28"}`;
+  return `${y}${rest}`;
 }
 
 function addDays(iso: string, days: number): string {
@@ -246,7 +255,8 @@ function addDays(iso: string, days: number): string {
 /** The earlier period a report is compared with. */
 export function comparisonPeriod(def: ReportDefinition): { fromDate: string; toDate: string } | null {
   const { fromDate, toDate } = def.filters;
-  if (def.compare === "previous_year") return { fromDate: shiftYears(fromDate, -1), toDate: shiftYears(toDate, -1) };
+  // A period that ends on the last day of February ends on the last day of February a year earlier too.
+  if (def.compare === "previous_year") return { fromDate: shiftYears(fromDate, -1), toDate: shiftYears(toDate, -1, true) };
   if (def.compare === "previous_period") {
     const days = Math.round((Date.parse(`${toDate}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86_400_000) + 1;
     return { fromDate: addDays(fromDate, -days), toDate: addDays(fromDate, -1) };
@@ -388,7 +398,13 @@ export function runReport(
   }
   // A count of distinct bills cannot be added across groups (a bill may fall in several); count it once.
   if (measures.some((f) => f.key === "bills")) {
-    totals.bills = (sqlite.prepare(`SELECT ${ds.billCount} AS n FROM ${ds.from} WHERE ${where.sql}`).get(...where.args) as { n: number }).n;
+    const countBills = (w: { sql: string; args: unknown[] }) => (sqlite.prepare(`SELECT ${ds.billCount} AS n FROM ${ds.from} WHERE ${w.sql}`).get(...w.args) as { n: number }).n;
+    totals.bills = countBills(where);
+    // When Bills is the figure being compared, its earlier total and change are counted the same way.
+    if (comparePeriod && primary.key === "bills") {
+      totals.previous = countBills(whereOf(def, businessId, comparePeriod));
+      totals.change = totals.bills - totals.previous;
+    }
   }
   return {
     columns,
@@ -403,6 +419,13 @@ export function runReport(
   };
 }
 
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A month is kept as 2026-04 so it sorts; people are shown "Apr 2026". Anything else is returned as it is. */
+export function monthInWords<T>(v: T): T | string {
+  return typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v) ? `${MONTH_NAMES[Number(v.slice(5)) - 1]} ${v.slice(0, 4)}` : v;
+}
+
 /** A result ready for an Excel sheet: rupees, quantities and percentages as ordinary numbers. */
 export function reportToSheet(result: ReportResult): { columns: Array<{ header: string; key: string; width: number }>; rows: Array<Record<string, string | number | null>> } {
   const conv = (kind: FieldKind, v: string | number | null): string | number | null => {
@@ -411,7 +434,7 @@ export function reportToSheet(result: ReportResult): { columns: Array<{ header: 
     if (kind === "qty") return Number(v) / 1000;
     if (kind === "percent") return Number(v) / 100;
     if (kind === "date") return `${String(v).slice(8, 10)}/${String(v).slice(5, 7)}/${String(v).slice(0, 4)}`;
-    return v;
+    return monthInWords(v);
   };
   const rows = result.rows.map((r) => Object.fromEntries(result.columns.map((c) => [c.key, conv(c.kind, r[c.key] ?? null)])));
   if (Object.keys(result.totals).length) {

@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
-import { ValidationError } from "@/lib/accounting/errors.ts";
+import { ForbiddenError, ValidationError } from "@/lib/accounting/errors.ts";
 import { buildBillPdf } from "@/lib/print/bill-pdf.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getVoucherSettlement } from "@/lib/services/print-templates.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
+import { can, permissionForVoucherType } from "@/lib/permissions.ts";
 
 const BILL_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
@@ -22,6 +23,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       throw new ValidationError('"Getting paid" is switched off. Switch it on under Settings > Customise > Features.');
     }
     const detail = getVoucherDetail(db, businessId, id);
+    if (!can(requestActor(), permissionForVoucherType(detail.voucher.voucherType))) throw new ForbiddenError();
     if (!BILL_TYPES.has(detail.voucher.voucherType)) throw new ValidationError("Only bills can be shared as a PDF.");
     const pdf = buildBillPdf({
       voucher: detail.voucher,

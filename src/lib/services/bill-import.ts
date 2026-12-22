@@ -1,3 +1,4 @@
+import { resolveVoucherCustomisation } from "./customisation.ts";
 import crypto from "node:crypto";
 import { extractPdfLines, parsePdfStatementLines } from "../bank/pdf-statement.ts";
 import { learnFromPostedBill, lookupLearnedLines, lookupLearnedSupplier } from "./bill-learning.ts";
@@ -849,7 +850,11 @@ export function confirmAndPostExtractedBill(
       cessRateBps?: number;
       /** Which read line this posted line came from, so the correction can be remembered. */
       sourceLineIndex?: number | null;
+      /** The business's own line fields (Settings > Customise), as on the entry form. */
+      customValues?: Record<string, unknown> | null;
     }>;
+    /** The business's own bill-top fields. */
+    customValues?: Record<string, unknown> | null;
   }
 ) {
   const doc = db
@@ -885,8 +890,16 @@ export function confirmAndPostExtractedBill(
     }
   }
 
+  // The same Customise settings as the entry form: required fields are checked, own fields are
+  // saved, and the bill remembers the layout it was entered under.
+  const customisation = resolveVoucherCustomisation(db, businessId, payload.voucherType, {
+    customValues: payload.customValues ?? {},
+    lineCustomValues: payload.lines.map((l) => l.customValues ?? {}),
+    builtinHeader: { partyBillNo: payload.partyBillNo ?? null },
+  });
   const result = createItemVoucher(db, {
     businessId,
+    customisation,
     voucherType: payload.voucherType,
     voucherDate: payload.voucherDate,
     partyId: payload.partyId,

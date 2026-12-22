@@ -98,7 +98,7 @@ export async function POST(req: NextRequest) {
       }
       case "runReminders": {
         const result = runReminders(db, businessId, today, { baseUrl: baseUrlOf(req) });
-        return NextResponse.json({ result, reminders: listReminders(db, businessId, { status: "queued", pageSize: 200 }), schedule: getReminderSchedule(db, businessId) });
+        return NextResponse.json({ result, waiting: listReminders(db, businessId, { status: "queued", pageSize: 1 }).totalCount, schedule: getReminderSchedule(db, businessId) });
       }
       case "markReminder":
         markReminder(db, businessId, body.id, body.status, body.channel);
@@ -119,11 +119,11 @@ export async function POST(req: NextRequest) {
       }
       case "saveInterestSettings":
         saveInterestSettings(db, businessId, { annualRateBps: body.annualRateBps, graceDays: body.graceDays });
-        return NextResponse.json({ interest: getInterestDue(db, businessId, today) });
+        return NextResponse.json({ ok: true });
       case "chargeInterest": {
         assertMayPostWithoutApproval(db, businessId, ["sales"]);
         const result = chargeInterest(db, businessId, { asOfDate: today, billIds: body.billIds });
-        return NextResponse.json({ result, interest: getInterestDue(db, businessId, today) }, { status: 201 });
+        return NextResponse.json({ result }, { status: 201 });
       }
       case "createLink": {
         const token = createCustomerLink(db, businessId, body.partyId);

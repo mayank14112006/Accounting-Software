@@ -1,3 +1,4 @@
+import { listCustomFields } from "@/lib/services/customisation.ts";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -68,6 +69,10 @@ export default async function BillReviewPage({
       gstRateConfig={gstRateConfig}
       units={units.map((u) => ({ id: u.id, code: u.code, name: u.name }))}
       queueBatches={queueBatches}
+      ownFields={{
+        purchase: { header: listCustomFields(db, businessId, { level: "voucher_header", voucherType: "purchase" }), line: listCustomFields(db, businessId, { level: "voucher_line", voucherType: "purchase" }) },
+        sales: { header: listCustomFields(db, businessId, { level: "voucher_header", voucherType: "sales" }), line: listCustomFields(db, businessId, { level: "voucher_line", voucherType: "sales" }) },
+      }}
     />
   );
 }

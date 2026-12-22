@@ -10,6 +10,23 @@ const OWNER_AUTH_KEY = "owner_auth";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const MAX_FAILED_ATTEMPTS = 5;
+/**
+ * The address a sign-in comes from is whatever the caller says it is, so it cannot be the only
+ * brake on guessing. Each sign-in name also has its own, much higher, limit: an honest person
+ * mistyping never reaches it, and a guesser who keeps changing address is stopped by it.
+ */
+export const NAME_MAX_FAILED_ATTEMPTS = 30;
+/** The most places wrong passwords are remembered for; the oldest are dropped beyond this. */
+const MAX_LOCK_SLOTS = 500;
+
+export function nameLockKey(username: string): string {
+  return `name:${(username || "owner").trim().toLowerCase()}`;
+}
+
+/** How many sources and names currently have wrong passwords remembered against them. */
+export function countLoginLockSlots(db: AppDb, businessId: string): number {
+  return Object.keys(readAuthRecord(db, businessId)?.locksBySource ?? {}).length;
+}
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
 interface SourceLockState {
@@ -183,17 +200,29 @@ export function getLoginLockStatus(
 export function recordFailedLoginAttempt(
   db: AppDb,
   businessId: string,
-  sourceKey = "local"
+  sourceKey = "local",
+  maxAttempts = MAX_FAILED_ATTEMPTS
 ): { locked: boolean; attempts: number; retryAfterSeconds: number } {
   const rec = readAuthRecord(db, businessId);
   if (!rec) return { locked: false, attempts: 0, retryAfterSeconds: 0 };
   const key = normalizeSourceKey(sourceKey);
-  const map: Record<string, SourceLockState> = { ...(rec.locksBySource ?? {}) };
+  const now = Date.now();
+  // Forget locks that have run out, and keep the list from growing without limit.
+  let map: Record<string, SourceLockState> = Object.fromEntries(
+    Object.entries(rec.locksBySource ?? {}).filter(([k, v]) => k === key || !v.lockedUntil || now < v.lockedUntil)
+  );
+  const keys = Object.keys(map);
+  if (keys.length >= MAX_LOCK_SLOTS) {
+    // Names and live locks are kept; the oldest plain counters go first.
+    const droppable = keys.filter((k) => k !== key && !k.startsWith("name:") && !map[k]!.lockedUntil);
+    const drop = new Set(droppable.slice(0, keys.length - MAX_LOCK_SLOTS + 1));
+    map = Object.fromEntries(Object.entries(map).filter(([k]) => !drop.has(k)));
+  }
   const slot = map[key];
-  const expired = slot?.lockedUntil && Date.now() >= slot.lockedUntil;
+  const expired = slot?.lockedUntil && now >= slot.lockedUntil;
   const attempts = (expired ? 0 : (slot?.failedAttempts ?? 0)) + 1;
-  const locked = attempts >= MAX_FAILED_ATTEMPTS;
-  const lockedUntil = locked ? Date.now() + LOCKOUT_DURATION_MS : null;
+  const locked = attempts >= maxAttempts;
+  const lockedUntil = locked ? now + LOCKOUT_DURATION_MS : null;
   map[key] = { failedAttempts: attempts, lockedUntil };
   writeAuthRecord(db, businessId, {
     ...rec,

@@ -153,11 +153,42 @@ function reportRule(key: string): Rule {
 
 const startsWith = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
+/**
+ * The address as the app itself will read it. "%73" is "s" to the page that answers, so the rule
+ * must be chosen from the decoded address too. An address that cannot be decoded gets no rule.
+ */
+function plainPath(pathname: string): string | null {
+  try {
+    return decodeURIComponent(pathname).replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An opening balance is a journal dated at the start of the year, and changing one cancels the
+ * old journal. So it needs what any such entry needs.
+ */
+export function openingBalanceRefusal(actor: Pick<Actor, "role" | "permissions">, journalsNeedApproval: boolean): string | null {
+  if (actor.role === "owner") return null;
+  if (!can(actor, "journals") || !can(actor, "editOld")) {
+    return "An opening balance can be entered or changed only by someone with access to journals and to older entries. Save without an opening balance, or ask the owner or accountant.";
+  }
+  if (journalsNeedApproval && !can(actor, "approve")) return "Journals need approval, so an opening balance can be entered only by someone who can approve.";
+  return null;
+}
+
+/** The permission each counter-billing action needs. Its settings choose ledgers, so they are settings. */
+export function counterActionPermission(action: string): Permission {
+  return action === "saveSettings" ? "settings" : "sales";
+}
+
 /** The rule for an API address and method. Reading lists that forms need is open to any signed-in user. */
 export function apiRule(method: string, pathname: string, search = ""): Rule {
   const m = method.toUpperCase();
   const read = m === "GET" || m === "HEAD";
-  const p = pathname.replace(/\/+$/, "");
+  const p = plainPath(pathname);
+  if (p === null) return null;
   const params = new URLSearchParams(search);
 
   // Only the owner changes the owner password.
@@ -211,7 +242,9 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
 
 /** The rule for a screen. `search` matters for the new-voucher screen, where the type is in the address. */
 export function pageRule(pathname: string, search = ""): Rule {
-  const p = pathname.replace(/\/+$/, "") || "/";
+  const decoded = plainPath(pathname);
+  if (decoded === null) return null;
+  const p = decoded || "/";
   const params = new URLSearchParams(search);
   if (p === "/login" || p === "/no-access" || startsWith(p, "/p")) return "public";
   if (p === "/") return ["dashboard"];

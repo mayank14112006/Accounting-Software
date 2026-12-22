@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseVoucherMeta } from "../customisation/meta.ts";
-import { createCustomField, getEntryColumns, getFeatureSwitches, getVoucherBehaviour, listCustomFields, saveEntryColumns, saveVoucherBehaviour } from "./customisation.ts";
+import { createCustomField, getEntryColumns, getFeatureSwitches, getVoucherBehaviour, listCustomFields, saveEntryColumns, saveFeatureSwitches, saveVoucherBehaviour } from "./customisation.ts";
 import { createItem, listUnits } from "./items.ts";
 import { listPrintTemplates } from "./print-templates.ts";
 import { globalSearch } from "./settings.ts";
@@ -337,4 +337,42 @@ describe("Stage 10 gate", () => {
       run.cleanup();
     }
   }, 240_000);
+});
+
+describe("Stage 10 review pass 1: faults found by an independent review", () => {
+  it("a pack finishes on a business with GST switched off, and applying it again adds nothing", () => {
+    const { db, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { gst: false });
+      const first = applyTradePack(db, BIZ, "pharma", TODAY);
+      expect(first.added).toBeGreaterThan(5);
+      // The GST column is not shown while GST is off, and the pack does not keep asking for it.
+      expect(visible(db, "sales")).toEqual(["item", "batch", "expiry", "mrp", "qty", "rate", "discount_pct", "line_total"]);
+      const second = applyTradePack(db, BIZ, "pharma", TODAY);
+      expect(second.added).toBe(0);
+      expect(listTradePacks(db, BIZ).find((p) => p.key === "pharma")!.steps.every((s) => s.state !== "new")).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("the services pack leaves batches and godowns alone and says plainly that it switches Stock off", () => {
+    const { db, cleanup } = setupTempDb();
+    try {
+      applyTradePack(db, BIZ, "pharma", TODAY);
+      saveFeatureSwitches(db, BIZ, { godowns: true });
+      const preview = listTradePacks(db, BIZ).find((p) => p.key === "services")!;
+      expect(preview.steps.some((s) => /Batches|Godowns/.test(s.label))).toBe(false);
+      expect(preview.steps.find((s) => /Stock/.test(s.label))!.label).toBe("Switch off: Stock (quantities and stock screens are hidden; nothing is deleted)");
+      applyTradePack(db, BIZ, "services", TODAY);
+      const f = getFeatureSwitches(db, BIZ);
+      expect(f.stock).toBe(false);
+      // What the medical-store pack set up is still there.
+      expect(f.batches).toBe(true);
+      expect(f.godowns).toBe(true);
+      expect(visible(db, "purchase")).toEqual(expect.arrayContaining(["batch", "expiry"]));
+    } finally {
+      cleanup();
+    }
+  });
 });

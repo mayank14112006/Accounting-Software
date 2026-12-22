@@ -22,8 +22,8 @@ import {
 } from "./insights.ts";
 import { comparisonPeriod, deleteView, getBuilderOptions, listSavedViews, normaliseDefinition, reportToSheet, runReport, saveView } from "./report-builder.ts";
 import { buildExcelBuffer, getOutstandingAging, getProfitAndLoss } from "./reports.ts";
-import { createVoucherSchema, postVoucherBody } from "./voucher-api.ts";
-import { createItemVoucher, createReceiptOrPayment, editPostedVoucher, getMonthSalesAndPurchases } from "./vouchers.ts";
+import { createVoucherSchema, postVoucherBody, withVoucherCostCentre } from "./voucher-api.ts";
+import { createItemVoucher, createReceiptOrPayment, editPostedVoucher, getMonthSalesAndPurchases, getVoucherDetail } from "./vouchers.ts";
 import { BIZ, assertAllInvariants, makeGoods, makeParty, runMixedOperations, setupTempDb, type TestDb, type TestSqlite } from "./test-kit.ts";
 
 const TODAY = "2026-12-22";
@@ -601,4 +601,90 @@ describe("Stage 9 gate", () => {
       run.cleanup();
     }
   }, 240_000);
+});
+
+describe("Stage 9 review pass 1: faults found by an independent review", () => {
+  it("a saved view still opens after a feature it used is switched off", () => {
+    const { db, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { insights: true, costCentres: true });
+      const cust = makeParty(db, "View Customer", "customer");
+      const item = makeGoods(db, "View Item");
+      sale(db, cust.id, item.id, "2026-12-05");
+      const on = features(db);
+      saveView(db, BIZ, { name: "With GST", definition: { dataset: "lines", columns: ["party", "gst", "total"], groupBy: null, filters: { fromDate: "2026-04-01", toDate: "2027-03-31" } } }, on);
+      saveView(db, BIZ, { name: "By centre", definition: { dataset: "lines", columns: ["total"], groupBy: "costCentre", filters: { fromDate: "2026-04-01", toDate: "2027-03-31" } } }, on);
+      saveFeatureSwitches(db, BIZ, { gst: false, costCentres: false });
+      const off = features(db);
+      const views = listSavedViews(db, BIZ);
+      const withGst = runReport(db, BIZ, views.find((v) => v.name === "With GST")!.definition, off);
+      // The hidden column is simply left out; the rest of the view works.
+      expect(withGst.columns.map((c) => c.key)).toEqual(["party", "total"]);
+      const byCentre = runReport(db, BIZ, views.find((v) => v.name === "By centre")!.definition, off);
+      // Its grouping is gone with the feature, so every row is shown instead.
+      expect(byCentre.columns.some((c) => c.key === "group")).toBe(false);
+      expect(byCentre.totalCount).toBe(1);
+      // A name that was never a field is still refused.
+      expect(() => normaliseDefinition({ dataset: "lines", columns: ["made_up"], filters: { fromDate: "2026-04-01", toDate: "2027-03-31" } }, off)).toThrow(/Choose columns from the list/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("comparing with last year keeps 29 February, and the Bills total agrees with itself", () => {
+    const { db, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { insights: true });
+      const f = features(db);
+      const feb = normaliseDefinition({ dataset: "lines", columns: ["total"], groupBy: "party", compare: "previous_year", filters: { fromDate: "2025-02-01", toDate: "2025-02-28" } }, f);
+      expect(comparisonPeriod(feb)).toEqual({ fromDate: "2024-02-01", toDate: "2024-02-29" });
+      const leap = normaliseDefinition({ dataset: "lines", columns: ["total"], groupBy: "party", compare: "previous_year", filters: { fromDate: "2024-02-01", toDate: "2024-02-29" } }, f);
+      expect(comparisonPeriod(leap)).toEqual({ fromDate: "2023-02-01", toDate: "2023-02-28" });
+      // A mid-month date is not stretched.
+      const mid = normaliseDefinition({ dataset: "lines", columns: ["total"], groupBy: "party", compare: "previous_year", filters: { fromDate: "2025-02-10", toDate: "2025-02-20" } }, f);
+      expect(comparisonPeriod(mid)).toEqual({ fromDate: "2024-02-10", toDate: "2024-02-20" });
+
+      // One two-item bill in each year: grouped by item, each item row counts the bill, the total counts it once.
+      const cust = makeParty(db, "Two Item Customer", "customer");
+      const a = makeGoods(db, "Item A");
+      const b = makeGoods(db, "Item B");
+      const twoLines = (date: string) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: date, partyId: cust.id, confirmUnusualDate: true, lines: [{ itemId: a.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800 }, { itemId: b.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800 }] });
+      twoLines("2026-12-05");
+      twoLines("2025-12-05");
+      const r = runReport(db, BIZ, { dataset: "lines", columns: ["bills"], groupBy: "item", compare: "previous_year", filters: { fromDate: "2026-12-01", toDate: "2026-12-31", voucherTypes: ["sales"] } }, f);
+      expect(r.rows.map((x) => [x.group, x.bills, x.previous, x.change])).toEqual([["Item A", 1, 1, 0], ["Item B", 1, 1, 0]]);
+      expect(r.totals).toMatchObject({ bills: 1, previous: 1, change: 0 });
+
+      // A month is written as a month, on screen and in Excel, never as 2026-12.
+      const months = reportToSheet(runReport(db, BIZ, { dataset: "lines", columns: ["month", "total"], groupBy: null, filters: { fromDate: "2026-12-01", toDate: "2026-12-31", voucherTypes: ["sales"] } }, f));
+      expect(months.rows[0]!.month).toBe("Dec 2026");
+      const byMonth = reportToSheet(runReport(db, BIZ, { dataset: "lines", columns: ["total"], groupBy: "month", filters: { fromDate: "2026-12-01", toDate: "2026-12-31", voucherTypes: ["sales"] } }, f));
+      expect(byMonth.rows[0]!.group).toBe("Dec 2026");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("an edit that names a withdrawn cost centre changes nothing at all", () => {
+    const { db, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { costCentres: true });
+      const cust = makeParty(db, "Edit Customer", "customer");
+      const item = makeGoods(db, "Edit Item");
+      const gone = createCostCentre(db, BIZ, "Withdrawn");
+      updateCostCentre(db, BIZ, gone.id, { isActive: false });
+      const v = sale(db, cust.id, item.id, "2026-12-05");
+      const edit = () =>
+        withVoucherCostCentre(db, BIZ, gone.id, (t) =>
+          editPostedVoucher(t, BIZ, v.id, { voucherDate: "2026-12-05", partyId: cust.id, reason: "test", narration: "should not be saved", lines: [{ itemId: item.id, qtyMilli: 20_000, rateTenK: 1_000_000, gstRateBps: 1800 }] }).id
+        );
+      expect(edit).toThrow(/no longer offered/);
+      const after = getVoucherDetail(db, BIZ, v.id);
+      expect(after.voucher.narration ?? null).not.toBe("should not be saved");
+      expect(after.lines[0]!.qtyMilli).toBe(10_000);
+    } finally {
+      cleanup();
+    }
+  });
 });

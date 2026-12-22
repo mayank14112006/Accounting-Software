@@ -1,7 +1,7 @@
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { listPartiesPaged } from "@/lib/services/parties.ts";
-import { listCustomFields } from "@/lib/services/customisation.ts";
+import { getFeatureSwitches, listCustomFields } from "@/lib/services/customisation.ts";
 import { PartiesClient } from "@/components/parties/parties-client";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +30,7 @@ export default async function PartiesPage({
       initialTotalPages={paged.totalPages}
       defaultTypeFilter={defaultTypeFilter}
       customFields={listCustomFields(db, businessId, { level: "party" })}
+      gstOn={getFeatureSwitches(db, businessId).gst}
     />
   );
 }

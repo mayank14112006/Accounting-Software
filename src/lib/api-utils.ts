@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AccountingError, ForbiddenError } from "./accounting/errors.ts";
 import { AUTH_COOKIE_NAME } from "./auth.ts";
-import { allows, apiRule, can, isReadOnly, permissionForTradeSide, voucherChangeRefusal, type Actor, type Permission } from "./permissions.ts";
+import { allows, apiRule, can, isReadOnly, openingBalanceRefusal, permissionForTradeSide, voucherChangeRefusal, type Actor, type Permission } from "./permissions.ts";
 import { getTodayIST } from "./accounting/dates.ts";
 import type { AppDb } from "@/db/index.ts";
 import { APPROVAL_VOUCHER_TYPES, getApprovalSettings } from "./services/approvals.ts";
@@ -39,7 +39,11 @@ export function requireApiAuth(req: NextRequest): NextResponse | null {
   if (changes && isReadOnly(actor) && !readOnlyAllowed.includes(pathname)) {
     return NextResponse.json({ error: "Your sign-in is view only, so changes are not allowed.", code: "FORBIDDEN" }, { status: 403 });
   }
-  enterRequest({ actor, companyId: resolveCompanyId(actor, req.cookies.get(COMPANY_COOKIE_NAME)?.value) });
+  const companyId = resolveCompanyId(actor, req.cookies.get(COMPANY_COOKIE_NAME)?.value);
+  if (!companyId) {
+    return NextResponse.json({ error: "You have not been given a company to work in. Ask the owner.", code: "FORBIDDEN" }, { status: 403 });
+  }
+  enterRequest({ actor, companyId });
   return null;
 }
 
@@ -74,6 +78,18 @@ export function assertMayPostWithoutApproval(db: AppDb, businessId: string, vouc
 /** Refuses work on a sales-side or purchase-side document the signed-in person has no access to. */
 export function assertCanTradeSide(side: string): void {
   if (!can(requestActor(), permissionForTradeSide(side))) throw new ForbiddenError();
+}
+
+/** Refuses cancelling a set of posted vouchers (for example undoing a bank import) unless each one may be changed. */
+export function assertMayChangeVouchers(db: AppDb, businessId: string, list: Array<{ voucherType: string; voucherDate: string }>): void {
+  const needing = new Set<string>(getApprovalSettings(db, businessId).voucherTypes);
+  for (const v of list) assertMayChangeVoucher(v, needing.has(v.voucherType));
+}
+
+/** Refuses entering or changing an opening balance unless the person may post a journal dated at the start of the year. */
+export function assertMayEnterOpeningBalance(db: AppDb, businessId: string): void {
+  const refusal = openingBalanceRefusal(requestActor(), getApprovalSettings(db, businessId).voucherTypes.includes("journal"));
+  if (refusal) throw new ForbiddenError(refusal);
 }
 
 /** Refuses the request unless the signed-in person holds the permission. */

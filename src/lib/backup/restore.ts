@@ -69,9 +69,7 @@ export function validateAndRestoreBackupZip(params: {
       const tableNames = new Set(tableRows.map((r) => r.name));
       const missing = REQUIRED_APP_TABLES.filter((t) => !tableNames.has(t));
       if (missing.length > 0) {
-        throw new ValidationError(
-          `Backup archive does not match this app's schema (missing: ${missing.join(", ")}).`
-        );
+        throw new ValidationError("This file is not a backup made by this app, or it is from a much older version. Nothing was restored.");
       }
     } catch (err) {
       if (err instanceof ValidationError) throw err;
@@ -85,6 +83,36 @@ export function validateAndRestoreBackupZip(params: {
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2b. Check every company file in the backup the same way, before anything at all is replaced.
+  const companyEntries = params.companiesDir
+    ? entries.filter((e) => e.name.startsWith("companies/") && /^c_[a-f0-9]{12}\.db$/.test(path.basename(e.name)) && e.data.subarray(0, 15).toString("latin1") === "SQLite format 3")
+    : [];
+  for (const entry of companyEntries) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-restore-check-"));
+    const candidate = path.join(dir, "company.db");
+    let ok = false;
+    try {
+      fs.writeFileSync(candidate, entry.data);
+      let check: Database.Database | null = null;
+      try {
+        check = new Database(candidate, { readonly: true, fileMustExist: true });
+        const names = new Set((check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name));
+        ok = check.pragma("integrity_check", { simple: true }) === "ok" && REQUIRED_APP_TABLES.every((t) => names.has(t));
+      } catch {
+        ok = false;
+      } finally {
+        try {
+          check?.close();
+        } catch {
+          // ignore
+        }
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    if (!ok) throw new ValidationError("The backup holds a company file that is damaged, so nothing was restored. Your books are unchanged.");
   }
 
   // 3. Flush/close live handle cleanly before copying safety backup & replacing DB
@@ -128,13 +156,12 @@ export function validateAndRestoreBackupZip(params: {
   // 6. Restore the other companies' data files. Only names this app itself gives a company file
   //    are accepted, and only files that really are databases.
   if (params.companiesDir) {
-    for (const entry of entries) {
-      if (!entry.name.startsWith("companies/")) continue;
+    for (const entry of companyEntries) {
       const baseName = path.basename(entry.name);
-      if (!/^c_[a-f0-9]{12}\.db$/.test(baseName)) continue;
-      if (entry.data.subarray(0, 15).toString("latin1") !== "SQLite format 3") continue;
       fs.mkdirSync(params.companiesDir, { recursive: true });
       const target = path.join(params.companiesDir, baseName);
+      // A safety copy of the company file being replaced, beside it.
+      if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.pre-restore-${timestampSlug()}.bak`);
       for (const ext of ["-wal", "-shm"]) fs.rmSync(`${target}${ext}`, { force: true });
       fs.writeFileSync(target, entry.data);
     }

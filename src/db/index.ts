@@ -510,6 +510,7 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
     { table: "parties", column: "custom_search_text" },
     { table: "items", column: "custom_search_text" },
     { table: "vouchers", column: "custom_search_text" },
+    { table: "approval_requests", column: "requested_by_id" },
   ];
   for (const { table, column } of columnAdditions) {
     try {

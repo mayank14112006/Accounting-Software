@@ -93,6 +93,7 @@ export async function POST(req: NextRequest) {
         voucherDate: body.voucherDate,
         payload: body,
         requestedBy: actor.name,
+        requestedById: actor.userId ?? "owner",
       });
       return NextResponse.json(
         { pendingApproval: true, approvalId: request.id, message: "Sent for approval. It will be posted when an approver accepts it." },

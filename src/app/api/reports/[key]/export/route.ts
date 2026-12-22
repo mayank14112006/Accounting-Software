@@ -15,6 +15,7 @@ import {
   getSalesPurchaseRegister,
   registerCustomValue,
 } from "@/lib/services/reports.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 import { getCurrentFyDatesIST, getTodayIST } from "@/lib/accounting/dates.ts";
 
@@ -32,6 +33,11 @@ export async function GET(req: NextRequest,
 
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
+    // A switched-off feature takes its exports with it, as it does its screens.
+    const switches = getFeatureSwitches(db, businessId);
+    if ((key === "stock-summary" && !switches.stock) || (key === "gst-summary" && !switches.gst)) {
+      return NextResponse.json({ error: "This report is switched off in Settings > Customise > Features." }, { status: 404 });
+    }
 
     if (key === "tally-xml" || format === "xml") {
       const xml = buildTallyXmlExport(db, businessId, fromDate, toDate);
