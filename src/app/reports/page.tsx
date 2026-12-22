@@ -53,6 +53,9 @@ const SECTIONS = [
     items: [
       { key: "gst-summary", title: "GST Summary (GSTR-1 / 3B / HSN)", desc: "B2B, B2C, ITC, net payable & HSN table", icon: FileSpreadsheet },
       { key: "gstr2b", title: "GSTR-2B Matching", desc: "Compare purchase bills with what suppliers filed", icon: FileSpreadsheet },
+      { key: "gst-returns", title: "GST Return Files", desc: "GSTR-1 and GSTR-3B files for the portal, checked against your books", icon: FileSpreadsheet },
+      { key: "tds", title: "TDS and TCS", desc: "Record TDS, and see TDS and TCS by section and party", icon: FileSpreadsheet },
+      { key: "edit-log", title: "Edit Log", desc: "Every entry made, changed or cancelled; always on", icon: BookOpen },
     ],
   },
 ];
@@ -65,7 +68,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b") || features.gst)
+      (i) => ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
     ),
   })).filter((s) => s.items.length > 0);
   return (

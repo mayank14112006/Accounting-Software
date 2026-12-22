@@ -148,6 +148,8 @@ export function getFeatureSwitches(db: AppDb, businessId: string): FeatureSwitch
     costCentres: typeof parsed.costCentres === "boolean" ? parsed.costCentres : DEFAULT_FEATURE_SWITCHES.costCentres,
     counterBilling:
       typeof parsed.counterBilling === "boolean" ? parsed.counterBilling : DEFAULT_FEATURE_SWITCHES.counterBilling,
+    eInvoice: typeof parsed.eInvoice === "boolean" ? parsed.eInvoice : DEFAULT_FEATURE_SWITCHES.eInvoice,
+    tds: typeof parsed.tds === "boolean" ? parsed.tds : DEFAULT_FEATURE_SWITCHES.tds,
   };
 }
 

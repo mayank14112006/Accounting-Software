@@ -4,6 +4,7 @@ import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
 import { buildWhatsAppReminderUrl } from "@/lib/services/parties.ts";
 import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money.ts";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { VoucherDetailClient } from "@/components/vouchers/voucher-detail-client";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +38,7 @@ export default async function VoucherDetailPage({
       journalLines={detail.journalLines}
       allocations={detail.allocations}
       waUrl={waUrl}
+      showGovernmentFiles={getFeatureSwitches(db, businessId).eInvoice}
     />
   );
 }

@@ -20,11 +20,16 @@ export class UnbalancedJournalError extends AccountingError {
   }
 }
 
+/** YYYY-MM-DD shown as DD/MM/YYYY; anything else is left as it is. */
+function ddmmyyyy(iso: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso;
+}
+
 export class PeriodLockedError extends AccountingError {
   constructor(date: string, fromDate: string, toDate: string) {
     super(
       "PERIOD_LOCKED",
-      `Cannot post, alter, or cancel entries dated ${date}; period ${fromDate} to ${toDate} is locked.`,
+      `Entries dated ${ddmmyyyy(date)} cannot be added, changed or cancelled: the period ${ddmmyyyy(fromDate)} to ${ddmmyyyy(toDate)} is locked.`,
       409
     );
   }

@@ -146,3 +146,11 @@ Primary groups and standard ledgers seeded automatically:
 - A godown transfer posts nothing: quantity and value of the item are unchanged.
 - A physical stock count posts a stock adjustment for each difference at the item's average cost (increase: Dr Stock-in-Hand, Cr Stock Adjustment; decrease the reverse).
 - A sale (sales invoice or bill of supply) of a batch dated after the batch's expiry is refused unless the user confirms it. Purchase returns of expired stock are allowed.
+
+## 15. Compliance (Stage 6)
+
+- GSTR-1 for a month equals the sales register (sales and bills of supply less credit notes) in value and in tax; GSTR-3B tax payable equals the movement in the GST output ledgers and its input tax credit equals the movement in the GST input ledgers and the purchase register tax, all to the paisa.
+- TDS we deduct: Dr supplier, Cr TDS Payable. TDS a customer deducts: Dr TDS Receivable, Cr customer. Either settles the chosen bill by the tax amount or is kept on account. TDS is rounded to the nearest rupee.
+- TCS collected on a sale is credited to TCS Payable and is part of what the customer owes.
+- A closed financial year is locked: nothing dated in it can be added, changed or cancelled until it is reopened. Balances and stock are carried forward unchanged.
+- The edit log is written for every create, change, cancel, lock, import and undo, and can never be changed, deleted or switched off.

@@ -131,6 +131,44 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 6: TDS and TCS, year-end closing, and an edit log that cannot be altered
+    `CREATE TABLE IF NOT EXISTS tds_sections (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      code TEXT NOT NULL,
+      description TEXT NOT NULL,
+      rate_bps INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_tds_section_code_stage6 ON tds_sections (business_id, kind, code)`,
+    `CREATE TABLE IF NOT EXISTS tds_entries (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      voucher_id TEXT NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE RESTRICT,
+      section_code TEXT NOT NULL,
+      entry_date TEXT NOT NULL,
+      base_paise INTEGER NOT NULL,
+      tax_paise INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_tds_entries_date_stage6 ON tds_entries (business_id, entry_date)`,
+    `CREATE TABLE IF NOT EXISTS year_closings (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      fy_start_date TEXT NOT NULL,
+      fy_end_date TEXT NOT NULL,
+      period_lock_id TEXT,
+      summary_json TEXT NOT NULL,
+      closed_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_year_closing_stage6 ON year_closings (business_id, fy_start_date)`,
+    `CREATE TRIGGER IF NOT EXISTS audit_logs_no_update_stage6 BEFORE UPDATE ON audit_logs
+      BEGIN SELECT RAISE(ABORT, 'The edit log cannot be changed.'); END`,
+    `CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete_stage6 BEFORE DELETE ON audit_logs
+      BEGIN SELECT RAISE(ABORT, 'The edit log cannot be deleted.'); END`,
     // Stage 5: godowns, transfers between them and physical stock counts
     `CREATE TABLE IF NOT EXISTS godowns (
       id TEXT PRIMARY KEY NOT NULL,

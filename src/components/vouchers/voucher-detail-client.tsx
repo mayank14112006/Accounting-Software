@@ -18,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
+import { GovernmentFiles } from "@/components/vouchers/government-files";
 import { amountInWordsINR, formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
 import {
   NUMERIC_COLUMN_KEYS,
@@ -82,6 +83,8 @@ interface VoucherDetailProps {
     amountPaise: number;
   }>;
   waUrl: string | null;
+  /** True when the business has switched on e-invoice and e-way bill files. */
+  showGovernmentFiles?: boolean;
 }
 
 /** How the line table looked before a bill remembered its own columns. */
@@ -104,6 +107,7 @@ export function VoucherDetailClient({
   journalLines,
   allocations,
   waUrl,
+  showGovernmentFiles = false,
 }: VoucherDetailProps) {
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
@@ -205,6 +209,13 @@ export function VoucherDetailClient({
               </Button>
             </Link>
           )}
+          {showGovernmentFiles &&
+            voucher.status === "posted" &&
+            (voucher.voucherType === "sales" || voucher.voucherType === "credit_note" || voucher.voucherType === "debit_note") &&
+            party?.gstin &&
+            voucher.cgstTotalPaise + voucher.sgstTotalPaise + voucher.igstTotalPaise > 0 && (
+              <GovernmentFiles voucherId={voucher.id} voucherType={voucher.voucherType} />
+            )}
           {waUrl && (
             <a href={waUrl} target="_blank" rel="noopener noreferrer">
               <Button variant="outline" size="sm">
