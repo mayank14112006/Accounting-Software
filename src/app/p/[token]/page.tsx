@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getDb } from "@/db/index.ts";
+import { findCompanyDbByCustomerToken } from "@/lib/companies.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money.ts";
 import { generateQrMatrix, qrMatrixToSvgPath } from "@/lib/print/upi-qr.ts";
@@ -14,7 +14,9 @@ export const metadata: Metadata = { title: "Your account", robots: { index: fals
 /** What a customer sees through their view-only link: their own account and nothing else. */
 export default async function CustomerViewPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const db = getDb();
+  // The link itself says which company it belongs to; nothing else about the visitor is trusted.
+  const db = findCompanyDbByCustomerToken(token);
+  if (!db) notFound();
   const today = getTodayIST();
   const view = getCustomerView(db, token, today);
   if (!view) notFound();

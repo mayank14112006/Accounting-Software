@@ -29,6 +29,8 @@ export function validateAndRestoreBackupZip(params: {
   zipBuffer: Buffer;
   dbPath: string;
   uploadsDir: string;
+  /** Where the other companies' data files live. Left out, they are not restored. */
+  companiesDir?: string;
   closeActiveDb?: () => void;
 }): {
   safetyBackupPath: string;
@@ -120,6 +122,21 @@ export function validateAndRestoreBackupZip(params: {
       if (!baseName || baseName === "." || baseName === "..") continue;
       fs.writeFileSync(path.join(params.uploadsDir, baseName), entry.data);
       restoredFiles += 1;
+    }
+  }
+
+  // 6. Restore the other companies' data files. Only names this app itself gives a company file
+  //    are accepted, and only files that really are databases.
+  if (params.companiesDir) {
+    for (const entry of entries) {
+      if (!entry.name.startsWith("companies/")) continue;
+      const baseName = path.basename(entry.name);
+      if (!/^c_[a-f0-9]{12}\.db$/.test(baseName)) continue;
+      if (entry.data.subarray(0, 15).toString("latin1") !== "SQLite format 3") continue;
+      fs.mkdirSync(params.companiesDir, { recursive: true });
+      const target = path.join(params.companiesDir, baseName);
+      for (const ext of ["-wal", "-shm"]) fs.rmSync(`${target}${ext}`, { force: true });
+      fs.writeFileSync(target, entry.data);
     }
   }
 

@@ -6,7 +6,10 @@ import { isValidIsoDate } from "@/lib/accounting/dates.ts";
 import { editPostedVoucher, getVoucherDetail } from "@/lib/services/vouchers.ts";
 import { resolveVoucherCustomisation } from "@/lib/services/customisation.ts";
 import type { VoucherType } from "@/lib/accounting/engine.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayChangeVoucher, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
+import { ForbiddenError } from "@/lib/accounting/errors.ts";
+import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
+import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
 
 const ITEM_TYPES = new Set(["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"]);
 
@@ -114,7 +117,11 @@ export async function GET(req: NextRequest,
     const { id } = await context.params;
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
-    return NextResponse.json(getVoucherDetail(db, businessId, id));
+    const detail = getVoucherDetail(db, businessId, id);
+    const actor = requestActor();
+    if (!can(actor, permissionForVoucherType(detail.voucher.voucherType))) throw new ForbiddenError();
+    // The accounting entries show what the goods cost, so they go only to those who may see costs.
+    return NextResponse.json(maySeeCosts(actor) ? detail : { ...detail, journalLines: [] });
   } catch (error) {
     return apiErrorResponse(error);
   }
@@ -131,6 +138,7 @@ export async function PUT(req: NextRequest,
     const body = editVoucherSchema.parse(await req.json());
     const { charges, customValues, ...rest } = body;
     const current = getVoucherDetail(db, businessId, id).voucher;
+    assertMayChangeVoucher(current, voucherNeedsApproval(db, businessId, current.voucherType));
     const customisation = ITEM_TYPES.has(current.voucherType)
       ? resolveVoucherCustomisation(db, businessId, current.voucherType as VoucherType, {
           customValues,

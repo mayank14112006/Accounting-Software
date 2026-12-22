@@ -88,6 +88,10 @@ interface VoucherDetailProps {
   showGovernmentFiles?: boolean;
   /** Set when "Getting paid" is on: what to say when the bill is shared as a PDF. */
   sharePdf?: { message: string; phone: string | null; email: string | null } | null;
+  /** False for someone who may not see what goods cost: the accounting entries are left out. */
+  showJournal?: boolean;
+  /** False when the signed-in person may not change or cancel this voucher. */
+  canChange?: boolean;
 }
 
 /** How the line table looked before a bill remembered its own columns. */
@@ -112,6 +116,8 @@ export function VoucherDetailClient({
   waUrl,
   showGovernmentFiles = false,
   sharePdf = null,
+  showJournal = true,
+  canChange = true,
 }: VoucherDetailProps) {
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
@@ -238,7 +244,7 @@ export function VoucherDetailClient({
               </Button>
             </a>
           )}
-          {voucher.status === "posted" && (
+          {voucher.status === "posted" && canChange && (
             <>
               <Link href={`/vouchers/${voucher.id}/edit`}>
                 <Button variant="outline" size="sm">
@@ -424,6 +430,7 @@ export function VoucherDetailClient({
       )}
 
       {/* Double-Entry Journal Impact */}
+      {showJournal && (
       <Card className="overflow-hidden">
         <CardHeader>
           <CardTitle className="text-[var(--color-foreground)] font-semibold">
@@ -460,6 +467,7 @@ export function VoucherDetailClient({
           </TableBody>
         </Table>
       </Card>
+      )}
 
       {/* Cancel Modal */}
       {cancelOpen && (

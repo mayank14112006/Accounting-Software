@@ -3,7 +3,8 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { itemInputSchema } from "@/lib/accounting/validators.ts";
 import { createItem, listItemsPaged } from "@/lib/services/items.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
+import { maySeeCosts } from "@/lib/permissions.ts";
 
 export async function GET(req: NextRequest) {
   const denied = requireApiAuth(req);
@@ -42,10 +43,12 @@ export async function GET(req: NextRequest) {
           : 50,
       sort,
     });
+    // Buying prices and stock value go only to those who may see costs.
+    const costs = maySeeCosts(requestActor());
     return NextResponse.json({
-      items: paged.rows,
+      items: costs ? paged.rows : paged.rows.map((r) => ({ ...r, purchaseRateTenK: 0, avgCostTenK: 0, stockValuePaise: 0 })),
       totalCount: paged.totalCount,
-      totalStockValuePaise: paged.totalStockValuePaise,
+      totalStockValuePaise: costs ? paged.totalStockValuePaise : 0,
       page: paged.page,
       pageSize: paged.pageSize,
       totalPages: paged.totalPages,

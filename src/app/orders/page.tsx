@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, permissionForTradeSide } from "@/lib/permissions.ts";
 import { Plus } from "lucide-react";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -26,7 +28,12 @@ export default async function OrdersPage({
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   if (!getFeatureSwitches(db, businessId).orders) notFound();
-  const docType: TradeDocType = (TRADE_DOC_TYPES as readonly string[]).includes(sp.type ?? "") ? (sp.type as TradeDocType) : "sales_order";
+  // Stage 8: only the kinds of document this person has access to.
+  const actor = pageActor();
+  const myTypes = TRADE_DOC_TYPES.filter((t) => can(actor, permissionForTradeSide(TRADE_DOC_META[t].side)));
+  const asked: TradeDocType | null = (TRADE_DOC_TYPES as readonly string[]).includes(sp.type ?? "") ? (sp.type as TradeDocType) : null;
+  if (asked ? !myTypes.includes(asked) : myTypes.length === 0) redirect("/no-access");
+  const docType: TradeDocType = asked ?? (myTypes.includes("sales_order") ? "sales_order" : myTypes[0]!);
   const meta = TRADE_DOC_META[docType];
   const status = sp.status === "pending" ? "pending" : "all";
   const search = sp.search?.trim() ?? "";
@@ -64,7 +71,7 @@ export default async function OrdersPage({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {TRADE_DOC_TYPES.map((t) => (
+        {myTypes.map((t) => (
           <Link key={t} href={`/orders?type=${t}`}>
             <Button size="sm" variant={t === docType ? "default" : "outline"}>
               {TRADE_DOC_META[t].plural}

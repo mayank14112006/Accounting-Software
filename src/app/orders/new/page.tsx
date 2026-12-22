@@ -1,9 +1,11 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, permissionForTradeSide } from "@/lib/permissions.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getGstRateSettings } from "@/lib/services/settings.ts";
-import { TRADE_DOC_TYPES, getTradeDoc, type TradeDocType } from "@/lib/services/trade-docs.ts";
+import { TRADE_DOC_META, TRADE_DOC_TYPES, getTradeDoc, type TradeDocType } from "@/lib/services/trade-docs.ts";
 import { getReorderSuggestions } from "@/lib/services/stock-depth.ts";
 import { OrderFormClient } from "@/components/orders/order-form-client";
 
@@ -15,6 +17,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   const { businessId } = ensureDefaultWorkspace(db);
   if (!getFeatureSwitches(db, businessId).orders) notFound();
   const docType: TradeDocType = (TRADE_DOC_TYPES as readonly string[]).includes(sp.type ?? "") ? (sp.type as TradeDocType) : "sales_order";
+  if (!can(pageActor(), permissionForTradeSide(TRADE_DOC_META[docType].side))) redirect("/no-access");
 
   let source = null;
   if (sp.from) {

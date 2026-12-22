@@ -53,6 +53,13 @@ export class ValidationError extends AccountingError {
   }
 }
 
+/** The signed-in person is not allowed to do this. */
+export class ForbiddenError extends AccountingError {
+  constructor(message = "You do not have access to this. Ask the owner if you need it.") {
+    super("FORBIDDEN", message, 403);
+  }
+}
+
 export class ConflictError extends AccountingError {
   constructor(message: string) {
     super("CONFLICT", message, 409);

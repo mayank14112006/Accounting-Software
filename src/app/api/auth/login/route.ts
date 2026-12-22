@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/db/index.ts";
-import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
+import { getControlDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace, writeAuditLog } from "@/lib/accounting/engine.ts";
+import { actorOf, checkTeamLogin } from "@/lib/team.ts";
+import { homePathFor } from "@/lib/permissions.ts";
 import {
   AUTH_COOKIE_NAME,
   checkOwnerPassword,
@@ -15,11 +17,13 @@ import { apiErrorResponse } from "@/lib/api-utils.ts";
 
 const loginSchema = z.object({
   password: z.string().min(1, "Enter your password.").max(128),
+  /** Empty for the owner; a team member's sign-in name otherwise. */
+  username: z.string().max(40).optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
+    const db = getControlDb();
     const { businessId } = ensureDefaultWorkspace(db);
     if (!isOwnerPasswordSet(db, businessId)) {
       return NextResponse.json(
@@ -41,7 +45,10 @@ export async function POST(req: NextRequest) {
     }
 
     const body = loginSchema.parse(await req.json());
-    if (!checkOwnerPassword(db, businessId, body.password)) {
+    const username = (body.username ?? "").trim().toLowerCase();
+    const member = username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
+    const passwordOk = username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
+    if (!passwordOk) {
       const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
       const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
       await new Promise((r) => setTimeout(r, delayMs));
@@ -53,14 +60,15 @@ export async function POST(req: NextRequest) {
       }
       const left = 5 - failed.attempts;
       return NextResponse.json(
-        { error: `Incorrect password. ${left} attempt(s) left before a 15-minute lock.` },
+        { error: `Incorrect ${username ? "sign-in name or password" : "password"}. ${left} attempt(s) left before a 15-minute lock.` },
         { status: 401 }
       );
     }
 
     resetLoginAttempts(db, businessId, sourceKey);
-    const token = createSessionToken(db, businessId, "Owner");
-    const res = NextResponse.json({ ok: true });
+    const token = member ? createSessionToken(db, businessId, member.name, member.id) : createSessionToken(db, businessId, "Owner");
+    writeAuditLog(db, { businessId, entityType: "session", entityId: member?.id ?? "owner", action: "create", actorName: member?.name ?? "Owner", reason: "Signed in" });
+    const res = NextResponse.json({ ok: true, home: member ? homePathFor(actorOf(member)) : "/" });
     res.cookies.set(AUTH_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: "lax",

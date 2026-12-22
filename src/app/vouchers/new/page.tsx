@@ -1,4 +1,7 @@
 import { getDb } from "@/db/index.ts";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
+import { getApprovalSettings } from "@/lib/services/approvals.ts";
 import { ensureDefaultWorkspace, type VoucherType } from "@/lib/accounting/engine.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { listParties } from "@/lib/services/parties.ts";
@@ -88,15 +91,24 @@ export default async function NewVoucherPage({
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
   const hasPackUnits = Boolean(sqlite.prepare("SELECT 1 FROM item_alt_units LIMIT 1").get());
 
+  // Stage 8: only this person's kinds of voucher, no buying prices for those who may not see costs,
+  // and the save button says so when the entry will wait for approval.
+  const actor = pageActor();
+  const myTypes = VOUCHER_TYPES.filter((t) => can(actor, permissionForVoucherType(t))) as VoucherType[];
+  const approvalTypes = can(actor, "approve") ? [] : getApprovalSettings(db, businessId).voucherTypes.filter((t) => myTypes.includes(t));
+  const shownItems = maySeeCosts(actor) ? items : items.map((i) => ({ ...i, purchaseRateTenK: 0, avgCostTenK: 0, stockValuePaise: 0 }));
+
   return (
     <VoucherEntryClient
+      allowedTypes={myTypes.length === VOUCHER_TYPES.length ? undefined : myTypes}
+      approvalTypes={approvalTypes}
       initialType={prefill && typeFromDoc ? typeFromDoc : initialType}
       prefill={prefill}
       pricingEnabled={hasPricingRules(db, businessId) || hasPackUnits}
       godowns={listGodowns(db, businessId).map((g) => g.name)}
       businessStateCode={stateCode}
       parties={parties}
-      items={items}
+      items={shownItems}
       accounts={accounts}
       gstRateConfig={gstRateConfig}
       customisation={getCustomisationBundle(db, businessId)}

@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
-import { cancelVoucherWithSettlements } from "@/lib/services/vouchers.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { cancelVoucherWithSettlements, getVoucherDetail } from "@/lib/services/vouchers.ts";
+import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
+import { apiErrorResponse, assertMayChangeVoucher, requireApiAuth } from "@/lib/api-utils.ts";
 
 const cancelSchema = z.object({
   reason: z.string().trim().min(2, "Please enter a cancellation reason").max(300),
@@ -19,6 +20,8 @@ export async function POST(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = cancelSchema.parse(await req.json());
+    const current = getVoucherDetail(db, businessId, id).voucher;
+    assertMayChangeVoucher(current, voucherNeedsApproval(db, businessId, current.voucherType));
     const voucher = cancelVoucherWithSettlements(db, {
       businessId,
       voucherId: id,

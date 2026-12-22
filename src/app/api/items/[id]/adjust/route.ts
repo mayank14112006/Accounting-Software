@@ -3,7 +3,7 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { stockAdjustmentInputSchema } from "@/lib/accounting/validators.ts";
 import { recordStockAdjustment } from "@/lib/services/items.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
 
 export async function POST(req: NextRequest,
   context: { params: Promise<{ id: string }> }) {
@@ -16,6 +16,7 @@ export async function POST(req: NextRequest,
     const body = await req.json();
     const confirmNegativeStock = Boolean(body?.confirmNegativeStock);
     const parsed = stockAdjustmentInputSchema.parse(body);
+    assertMayPostWithoutApproval(db, businessId, ["journal"]);
     const result = recordStockAdjustment(db, businessId, id, parsed, { confirmNegativeStock });
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

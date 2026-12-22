@@ -23,7 +23,9 @@ export interface GlobalSearchResult {
 export function globalSearch(
   db: AppDb,
   businessId: string,
-  rawQuery: string
+  rawQuery: string,
+  /** What the person searching may see. Left out, everything is searched. */
+  scope?: { voucherTypes?: readonly string[] | null; items?: boolean; accounts?: boolean }
 ): GlobalSearchResult {
   const q = rawQuery.trim().toLowerCase();
   if (!q) {
@@ -88,6 +90,7 @@ export function globalSearch(
     .where(eq(vouchers.businessId, businessId))
     .orderBy(desc(vouchers.voucherDate))
     .all()
+    .filter((v) => !scope?.voucherTypes || scope.voucherTypes.includes(v.voucherType))
     .filter((v) =>
       `${v.voucherNumber} ${v.narration ?? ""} ${v.customSearchText ?? ""}`.toLowerCase().includes(q)
     )
@@ -113,7 +116,12 @@ export function globalSearch(
       href: `/reports/ledger/${a.id}`,
     }));
 
-  return { parties: partyHits, items: itemHits, vouchers: voucherHits, accounts: accountHits };
+  return {
+    parties: partyHits,
+    items: scope?.items === false ? [] : itemHits,
+    vouchers: voucherHits,
+    accounts: scope?.accounts === false ? [] : accountHits,
+  };
 }
 
 export const businessProfilePatchSchema = z.object({

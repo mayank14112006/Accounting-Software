@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, permissionForTradeSide } from "@/lib/permissions.ts";
 import { ArrowLeft } from "lucide-react";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -18,7 +20,12 @@ export default async function PendingOrdersPage({ searchParams }: { searchParams
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   if (!getFeatureSwitches(db, businessId).orders) notFound();
-  const side = sp.side === "purchase" ? "purchase" : "sales";
+  // Stage 8: each side of the report needs its own access.
+  const actor = pageActor();
+  const maySales = can(actor, permissionForTradeSide("sales"));
+  const mayPurchase = can(actor, permissionForTradeSide("purchase"));
+  const side = sp.side === "purchase" ? "purchase" : sp.side === "sales" || maySales ? "sales" : "purchase";
+  if (side === "purchase" ? !mayPurchase : !maySales) redirect("/no-access");
   const by = sp.by === "item" ? "item" : "party";
   const data = getPendingOrders(db, businessId, side, by);
 
@@ -48,7 +55,7 @@ export default async function PendingOrdersPage({ searchParams }: { searchParams
             ["purchase", "party", "To receive, by supplier"],
             ["purchase", "item", "To receive, by item"],
           ] as const
-        ).map(([s, b, label]) => (
+        ).filter(([s]) => (s === "purchase" ? mayPurchase : maySales)).map(([s, b, label]) => (
           <Link key={label} href={`/reports/pending-orders?side=${s}&by=${b}`}>
             <Button size="sm" variant={s === side && b === by ? "default" : "outline"}>{label}</Button>
           </Link>

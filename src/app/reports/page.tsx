@@ -16,6 +16,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { getCurrentFyDatesIST } from "@/lib/accounting/dates.ts";
 import { getDb } from "@/db/index.ts";
+import { pageActor } from "@/lib/request-context.ts";
+import { allows, can, pageRule } from "@/lib/permissions.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 
@@ -64,11 +66,13 @@ export default function ReportsHubPage() {
   const fy = getCurrentFyDatesIST();
   const db = getDb();
   const features = getFeatureSwitches(db, ensureDefaultWorkspace(db).businessId);
+  // Stage 8: a person sees only the reports they have access to.
+  const actor = pageActor();
   // A switched-off feature takes its reports with it.
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
+      (i) => allows(pageRule(`/reports/${i.key}`), actor) && ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
     ),
   })).filter((s) => s.items.length > 0);
   return (
@@ -81,12 +85,14 @@ export default function ReportsHubPage() {
           </p>
         </div>
 
-        <a href={`/api/reports/tally-xml/export?format=xml&fromDate=${fy.startDate}&toDate=${fy.endDate}`}>
-          <Button variant="outline" size="sm">
-            <FileCode2 className="h-3.5 w-3.5" />
-            <span>Export Tally XML</span>
-          </Button>
-        </a>
+        {can(actor, "reportsFinancial") && (
+          <a href={`/api/reports/tally-xml/export?format=xml&fromDate=${fy.startDate}&toDate=${fy.endDate}`}>
+            <Button variant="outline" size="sm">
+              <FileCode2 className="h-3.5 w-3.5" />
+              <span>Export Tally XML</span>
+            </Button>
+          </a>
+        )}
       </div>
 
       {sections.map((section) => (

@@ -13,6 +13,9 @@ function isPublicPath(pathname: string): boolean {
 
 /** Marks a request as a customer's view-only page. Only this file may set the mark. */
 const PUBLIC_PAGE_HEADER = "x-public-page";
+/** The address being opened, passed on so the permission check knows which screen it is guarding. */
+const PATH_HEADER = "x-app-pathname";
+const SEARCH_HEADER = "x-app-search";
 
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
@@ -20,6 +23,9 @@ export function middleware(req: NextRequest) {
   // so no other page can be opened without signing in by forging it.
   const requestHeaders = new Headers(req.headers);
   requestHeaders.delete(PUBLIC_PAGE_HEADER);
+  // These two are always written here, so a visitor cannot pretend to be opening another screen.
+  requestHeaders.set(PATH_HEADER, pathname);
+  requestHeaders.set(SEARCH_HEADER, search);
   if (pathname.startsWith("/p/")) {
     requestHeaders.set(PUBLIC_PAGE_HEADER, "1");
     return NextResponse.next({ request: { headers: requestHeaders } });

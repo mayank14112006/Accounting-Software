@@ -6,7 +6,11 @@ import "./globals.css";
 import { AppShell } from "@/components/layout/app-shell";
 import { LoginClient } from "@/components/auth/login-client";
 import { en } from "@/lib/i18n/en";
-import { getDb } from "@/db/index.ts";
+import { getControlDb } from "@/db/index.ts";
+import { MAIN_COMPANY_ID, getCompanyDb } from "@/lib/companies.ts";
+import { getPageSession, type PageSession } from "@/lib/request-context.ts";
+import { hasTeamUsers } from "@/lib/team.ts";
+import { getApprovalMenuState } from "@/lib/services/approvals.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getUiPreferences } from "@/lib/services/preferences.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
@@ -41,18 +45,31 @@ export default async function RootLayout({
   let needsSetup = true;
   let menuFeatures = { orders: false, counterBilling: false, gettingPaid: false };
 
+  let hasTeam = false;
+  let session: PageSession = { actor: null, companyId: MAIN_COMPANY_ID, companies: [] };
+  let approvals = { enabled: false, pending: 0 };
+
   try {
-    const db = getDb();
-    const workspace = ensureDefaultWorkspace(db);
+    // Sign-in, users and the list of companies are read from the main database.
+    const control = getControlDb();
+    const workspace = ensureDefaultWorkspace(control);
     businessName = workspace.businessName;
     fyLabel = workspace.fyLabel;
-    prefs = getUiPreferences(db, workspace.businessId);
-    const switches = getFeatureSwitches(db, workspace.businessId);
-    menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling, gettingPaid: switches.gettingPaid };
-    needsSetup = !isOwnerPasswordSet(db, workspace.businessId);
-    const cookieStore = await cookies();
-    const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-    isAuthenticated = verifySessionToken(db, workspace.businessId, token).ok;
+    prefs = getUiPreferences(control, workspace.businessId);
+    needsSetup = !isOwnerPasswordSet(control, workspace.businessId);
+    hasTeam = hasTeamUsers(control);
+    session = await getPageSession();
+    isAuthenticated = Boolean(session.actor);
+    if (session.actor) {
+      // The menu reflects the company being worked in.
+      const companyDb = getCompanyDb(session.companyId);
+      const company = ensureDefaultWorkspace(companyDb);
+      businessName = company.businessName;
+      fyLabel = company.fyLabel;
+      const switches = getFeatureSwitches(companyDb, company.businessId);
+      menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling, gettingPaid: switches.gettingPaid };
+      approvals = getApprovalMenuState(companyDb, company.businessId);
+    }
   } catch {
     // Keep defaults if database is not yet initialized
   }
@@ -78,12 +95,16 @@ export default async function RootLayout({
             initialTheme={prefs.theme}
             initialUiMode={prefs.uiMode}
             features={menuFeatures}
+            user={session.actor ? { name: session.actor.name, role: session.actor.role, permissions: session.actor.permissions } : undefined}
+            companies={session.companies.map((c) => ({ id: c.id, name: c.name }))}
+            companyId={session.companyId}
+            approvals={approvals}
           >
             {children}
           </AppShell>
         ) : (
           <Suspense>
-            <LoginClient needsSetup={needsSetup} businessName={businessName} />
+            <LoginClient needsSetup={needsSetup} hasTeam={hasTeam} businessName={businessName} />
           </Suspense>
         )}
       </body>

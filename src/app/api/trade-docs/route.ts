@@ -4,13 +4,15 @@ import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { isValidIsoDate } from "@/lib/accounting/dates.ts";
 import {
+  TRADE_DOC_META,
   TRADE_DOC_TYPES,
+  getTradeDoc,
   cancelTradeDoc,
   createTradeDoc,
   listTradeDocsPaged,
   setTradeDocClosed,
 } from "@/lib/services/trade-docs.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCanTradeSide, requireApiAuth } from "@/lib/api-utils.ts";
 
 const docType = z.enum(TRADE_DOC_TYPES);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
@@ -50,6 +52,7 @@ export async function GET(req: NextRequest) {
     const { businessId } = ensureDefaultWorkspace(db);
     const sp = req.nextUrl.searchParams;
     const type = docType.parse(sp.get("docType") ?? "sales_order");
+    assertCanTradeSide(TRADE_DOC_META[type].side);
     return NextResponse.json(
       listTradeDocsPaged(db, businessId, {
         docType: type,
@@ -71,6 +74,8 @@ export async function POST(req: NextRequest) {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = bodySchema.parse(await req.json());
+    // Stage 8: sales-side and purchase-side documents each need their own access.
+    assertCanTradeSide(TRADE_DOC_META[body.action === "create" ? body.docType : getTradeDoc(db, businessId, body.id).docType].side);
     if (body.action === "create") {
       return NextResponse.json({ doc: createTradeDoc(db, businessId, body) }, { status: 201 });
     }

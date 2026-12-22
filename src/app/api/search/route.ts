@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { globalSearch } from "@/lib/services/settings.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
+import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
+import { can, permissionForVoucherType } from "@/lib/permissions.ts";
 
 export async function GET(req: NextRequest) {
   const denied = requireApiAuth(req);
@@ -11,7 +13,16 @@ export async function GET(req: NextRequest) {
     const q = req.nextUrl.searchParams.get("q") ?? "";
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
-    return NextResponse.json(globalSearch(db, businessId, q));
+    // Results are limited to what the person may open.
+    const actor = requestActor();
+    const voucherTypes = VOUCHER_TYPES.filter((t) => can(actor, permissionForVoucherType(t)));
+    return NextResponse.json(
+      globalSearch(db, businessId, q, {
+        voucherTypes: voucherTypes.length === VOUCHER_TYPES.length ? null : voucherTypes,
+        items: can(actor, "items"),
+        accounts: can(actor, "reportsFinancial"),
+      })
+    );
   } catch (error) {
     return apiErrorResponse(error);
   }

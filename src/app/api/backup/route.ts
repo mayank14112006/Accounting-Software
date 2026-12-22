@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { getSqlite, resolveDbPath } from "@/db/index.ts";
+import { getControlDb, resolveDbPath, sqliteOf } from "@/db/index.ts";
+import { closeCompanyDbs, companiesDir, flushCompanyDbs, listCompanyFiles } from "@/lib/companies.ts";
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
 import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
@@ -13,15 +14,22 @@ export async function GET(req: NextRequest) {
   try {
     // Flush SQLite WAL so app.db is a consistent single-file snapshot
     try {
-      getSqlite().pragma("wal_checkpoint(TRUNCATE)");
+      sqliteOf(getControlDb()).pragma("wal_checkpoint(TRUNCATE)");
     } catch {
       // ignore if already checkpointed
     }
+    flushCompanyDbs();
 
     const dbPath = resolveDbPath();
     const entries: ZipEntry[] = [];
     if (fs.existsSync(dbPath)) {
       entries.push({ name: "app.db", data: fs.readFileSync(dbPath) });
+    }
+    // Every other company's data file goes into the same backup.
+    for (const company of listCompanyFiles()) {
+      if (fs.existsSync(company.fullPath)) {
+        entries.push({ name: `companies/${company.fileName}`, data: fs.readFileSync(company.fullPath) });
+      }
     }
 
     const uploadsDir = resolveUploadsDir();
@@ -66,7 +74,9 @@ export async function POST(req: NextRequest) {
       zipBuffer: buf,
       dbPath,
       uploadsDir,
+      companiesDir: companiesDir(),
       closeActiveDb: () => {
+        closeCompanyDbs();
         if (globalThis.__appSqlite) {
           try {
             globalThis.__appSqlite.close();

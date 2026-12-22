@@ -232,7 +232,9 @@ function signPayload(payloadB64: string, secret: string): string {
 export function createSessionToken(
   db: AppDb,
   businessId: string,
-  name = "Owner"
+  name = "Owner",
+  /** Set for a team member; left out for the owner. */
+  userId?: string | null
 ): string {
   const rec = readAuthRecord(db, businessId);
   if (!rec) {
@@ -242,6 +244,8 @@ export function createSessionToken(
     name,
     biz: businessId,
     exp: Date.now() + SESSION_TTL_MS,
+    iat: Date.now(),
+    ...(userId ? { uid: userId } : {}),
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(payloadB64, rec.sessionSecret);
@@ -252,7 +256,7 @@ export function verifySessionToken(
   db: AppDb,
   businessId: string,
   token: string | undefined | null
-): { ok: boolean; name?: string } {
+): { ok: boolean; name?: string; userId?: string | null; issuedAt?: number } {
   if (!token) return { ok: false };
   const rec = readAuthRecord(db, businessId);
   if (!rec) return { ok: false };
@@ -275,10 +279,17 @@ export function verifySessionToken(
       name?: string;
       biz?: string;
       exp?: number;
+      iat?: number;
+      uid?: string;
     };
     if (parsed.biz !== businessId) return { ok: false };
     if (typeof parsed.exp !== "number" || Date.now() > parsed.exp) return { ok: false };
-    return { ok: true, name: parsed.name ?? "Owner" };
+    return {
+      ok: true,
+      name: parsed.name ?? "Owner",
+      userId: typeof parsed.uid === "string" ? parsed.uid : null,
+      issuedAt: typeof parsed.iat === "number" ? parsed.iat : 0,
+    };
   } catch {
     return { ok: false };
   }

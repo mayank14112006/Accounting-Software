@@ -9,7 +9,7 @@ import { listTdsSections, recordTds, saveTdsSection, setupTcsCharge } from "@/li
 import { closeFinancialYear, listFinancialYears, reopenFinancialYear } from "@/lib/services/year-end.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { ValidationError } from "@/lib/accounting/errors.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
 
 /** A switched-off feature is off here too, not only on the screens. */
 function requireSwitch(on: boolean, name: string) {
@@ -111,6 +111,7 @@ export async function POST(req: NextRequest) {
     }
     switch (body.action) {
       case "recordTds":
+        assertMayPostWithoutApproval(db, businessId, ["payment", "journal"]);
         return NextResponse.json({ entry: recordTds(db, businessId, body) }, { status: 201 });
       case "saveTdsSection":
         return NextResponse.json({ sections: saveTdsSection(db, businessId, body) });

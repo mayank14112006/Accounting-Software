@@ -1,34 +1,82 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { getDb } from "@/db/index.ts";
-import { ensureDefaultWorkspace } from "./accounting/engine.ts";
-import { AccountingError } from "./accounting/errors.ts";
-import { AUTH_COOKIE_NAME, verifySessionToken } from "./auth.ts";
+import { AccountingError, ForbiddenError } from "./accounting/errors.ts";
+import { AUTH_COOKIE_NAME } from "./auth.ts";
+import { allows, apiRule, can, isReadOnly, permissionForTradeSide, voucherChangeRefusal, type Actor, type Permission } from "./permissions.ts";
+import { getTodayIST } from "./accounting/dates.ts";
+import type { AppDb } from "@/db/index.ts";
+import { APPROVAL_VOUCHER_TYPES, getApprovalSettings } from "./services/approvals.ts";
+import { COMPANY_COOKIE_NAME, currentActor, enterRequest, resolveCompanyId } from "./request-context.ts";
+import { actorFromToken } from "./team.ts";
 
 /**
- * Shared server-side authentication guard for every protected `/api/*` route.
- * Verifies the HMAC-signed session cookie against the live database secret.
- * Returns a 401 NextResponse when unauthenticated or forged, or `null` when valid.
+ * The guard at the top of every protected `/api/*` route. It checks, against the main database:
+ * 1. that the sign-in cookie is genuine and still valid;
+ * 2. that this person's permissions allow this address and method (src/lib/permissions.ts);
+ * 3. that a view-only person is not changing anything;
+ * and then records who is asking and which company they are working in for the rest of the request.
+ * Returns the refusal to send back, or `null` when the request may go ahead.
  */
 export function requireApiAuth(req: NextRequest): NextResponse | null {
+  let actor: ReturnType<typeof actorFromToken>;
   try {
-    const db = getDb();
-    const { businessId } = ensureDefaultWorkspace(db);
-    const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-    const check = verifySessionToken(db, businessId, token);
-    if (!check.ok) {
-      return NextResponse.json(
-        { error: "Please sign in to continue." },
-        { status: 401 }
-      );
-    }
-    return null;
+    actor = actorFromToken(req.cookies.get(AUTH_COOKIE_NAME)?.value);
   } catch {
-    return NextResponse.json(
-      { error: "Please sign in to continue." },
-      { status: 401 }
-    );
+    actor = null;
   }
+  if (!actor) {
+    return NextResponse.json({ error: "Please sign in to continue." }, { status: 401 });
+  }
+  const method = req.method.toUpperCase();
+  const pathname = req.nextUrl.pathname;
+  const rule = apiRule(method, pathname, req.nextUrl.search);
+  if (!allows(rule, actor)) {
+    return NextResponse.json({ error: "You do not have access to this. Ask the owner if you need it.", code: "FORBIDDEN" }, { status: 403 });
+  }
+  const changes = method !== "GET" && method !== "HEAD";
+  if (changes && isReadOnly(actor) && pathname !== "/api/preferences" && pathname !== "/api/team/companies/switch") {
+    return NextResponse.json({ error: "Your sign-in is view only, so changes are not allowed.", code: "FORBIDDEN" }, { status: 403 });
+  }
+  enterRequest({ actor, companyId: resolveCompanyId(actor, req.cookies.get(COMPANY_COOKIE_NAME)?.value) });
+  return null;
+}
+
+/** The signed-in person for the request being handled (after `requireApiAuth`). */
+export function requestActor(): Actor {
+  const actor = currentActor();
+  if (!actor) throw new ForbiddenError("Please sign in to continue.");
+  return actor;
+}
+
+/** Refuses a change to a posted voucher the signed-in person may not make. */
+export function assertMayChangeVoucher(voucher: { voucherType: string; voucherDate: string }, needsApproval: boolean): void {
+  const refusal = voucherChangeRefusal(requestActor(), voucher, getTodayIST(), needsApproval);
+  if (refusal) throw new ForbiddenError(refusal);
+}
+
+/**
+ * Screens that post vouchers in bulk or in one step (counter billing, uploads, recurring
+ * invoices and the like) cannot file an approval request. Where the kind of voucher they post
+ * needs approval, they are open only to an approver, so approval can never be side-stepped.
+ */
+export function assertMayPostWithoutApproval(db: AppDb, businessId: string, voucherTypes: string[]): void {
+  const actor = requestActor();
+  if (can(actor, "approve")) return;
+  const needing = getApprovalSettings(db, businessId).voucherTypes;
+  const hit = APPROVAL_VOUCHER_TYPES.find((t) => voucherTypes.includes(t.type) && needing.includes(t.type));
+  if (hit) {
+    throw new ForbiddenError(`${hit.label} need approval before they are posted, so this can be done only by someone who can approve.`);
+  }
+}
+
+/** Refuses work on a sales-side or purchase-side document the signed-in person has no access to. */
+export function assertCanTradeSide(side: string): void {
+  if (!can(requestActor(), permissionForTradeSide(side))) throw new ForbiddenError();
+}
+
+/** Refuses the request unless the signed-in person holds the permission. */
+export function assertCan(permission: Permission): void {
+  if (!can(requestActor(), permission)) throw new ForbiddenError();
 }
 
 export function apiErrorResponse(error: unknown) {

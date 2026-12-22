@@ -23,7 +23,7 @@ import {
   saveReminderSchedule,
   setRecurringActive,
 } from "@/lib/services/collect.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -113,6 +113,7 @@ export async function POST(req: NextRequest) {
         deleteRecurringInvoice(db, businessId, body.id);
         return NextResponse.json({ recurring: listRecurringInvoices(db, businessId, today) });
       case "runRecurring": {
+        assertMayPostWithoutApproval(db, businessId, ["sales", "bill_of_supply"]);
         const result = runRecurringInvoices(db, businessId, today, { ids: body.ids });
         return NextResponse.json({ result, recurring: listRecurringInvoices(db, businessId, today) });
       }
@@ -120,6 +121,7 @@ export async function POST(req: NextRequest) {
         saveInterestSettings(db, businessId, { annualRateBps: body.annualRateBps, graceDays: body.graceDays });
         return NextResponse.json({ interest: getInterestDue(db, businessId, today) });
       case "chargeInterest": {
+        assertMayPostWithoutApproval(db, businessId, ["sales"]);
         const result = chargeInterest(db, businessId, { asOfDate: today, billIds: body.billIds });
         return NextResponse.json({ result, interest: getInterestDue(db, businessId, today) }, { status: 201 });
       }

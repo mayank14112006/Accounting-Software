@@ -1,4 +1,8 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { can, canAny, maySeeCosts, permissionForVoucherType, voucherChangeRefusal } from "@/lib/permissions.ts";
+import { getTodayIST } from "@/lib/accounting/dates.ts";
+import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
@@ -25,6 +29,10 @@ export default async function VoucherDetailPage({
     notFound();
   }
 
+  const actor = pageActor();
+  if (!can(actor, permissionForVoucherType(detail.voucher.voucherType))) redirect("/no-access");
+  const changeRefusal = voucherChangeRefusal(actor, detail.voucher, getTodayIST(), voucherNeedsApproval(db, businessId, detail.voucher.voucherType));
+
   const msg = `Hello ${detail.party?.name ?? ""}, ${detail.voucher.voucherNumber} dated ${formatDateDDMMYYYY(
     detail.voucher.voucherDate
   )} for ${formatINR(detail.voucher.grandTotalPaise)} from ${detail.business.name}. Thank you.`;
@@ -35,12 +43,14 @@ export default async function VoucherDetailPage({
       voucher={detail.voucher}
       party={detail.party}
       lines={detail.lines}
-      journalLines={detail.journalLines}
+      journalLines={maySeeCosts(actor) ? detail.journalLines : []}
+      showJournal={maySeeCosts(actor)}
+      canChange={changeRefusal === null}
       allocations={detail.allocations}
       waUrl={waUrl}
-      showGovernmentFiles={getFeatureSwitches(db, businessId).eInvoice}
+      showGovernmentFiles={getFeatureSwitches(db, businessId).eInvoice && canAny(actor, ["sales", "compliance"])}
       sharePdf={
-        getFeatureSwitches(db, businessId).gettingPaid
+        getFeatureSwitches(db, businessId).gettingPaid && can(actor, "collect")
           ? { message: msg, phone: detail.party?.phone ?? null, email: detail.party?.email ?? null }
           : null
       }

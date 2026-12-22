@@ -50,6 +50,7 @@ export const en = {
     orders: "Quotations & Orders",
     counter: "Counter Billing",
     collect: "Getting Paid",
+    approvals: "Approvals",
     newMenu: "+ New",
     uploadFab: "Upload",
     searchPlaceholder: "Search parties, bills, items...",

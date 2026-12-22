@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/db/index.ts";
+import { getControlDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import {
   AUTH_COOKIE_NAME,
@@ -17,7 +17,7 @@ const setupSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
+    const db = getControlDb();
     const { businessId } = ensureDefaultWorkspace(db);
     if (isOwnerPasswordSet(db, businessId)) {
       return NextResponse.json(

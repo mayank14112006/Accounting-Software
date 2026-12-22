@@ -258,7 +258,8 @@ export function writeAuditLog(
       entityId: entry.entityId,
       action: entry.action,
       actorUserId: entry.actorUserId ?? null,
-      actorName: entry.actorName ?? "Owner",
+      // Inside the running app the signed-in person is always recorded, whatever the caller passed.
+      actorName: globalThis.__currentActorNameHook?.() ?? entry.actorName ?? "Owner",
       oldValueJson: entry.oldValue !== undefined ? JSON.stringify(entry.oldValue) : null,
       newValueJson: entry.newValue !== undefined ? JSON.stringify(entry.newValue) : null,
       reason: entry.reason ?? null,

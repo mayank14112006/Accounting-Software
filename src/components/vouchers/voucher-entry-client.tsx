@@ -209,6 +209,10 @@ interface VoucherEntryClientProps {
   pricingEnabled?: boolean;
   /** Stage 5: godown names offered on bill lines. */
   godowns?: string[];
+  /** Stage 8: the kinds of voucher this person may make. Left out, all kinds are offered. */
+  allowedTypes?: VoucherType[];
+  /** Stage 8: kinds that will be sent for approval when this person saves them. */
+  approvalTypes?: VoucherType[];
 }
 
 interface AltUnitOption {
@@ -386,6 +390,8 @@ export function VoucherEntryClient({
   prefill,
   pricingEnabled = false,
   godowns = [],
+  allowedTypes,
+  approvalTypes = [],
 }: VoucherEntryClientProps) {
   const router = useRouter();
   const isEditing = Boolean(editVoucher);
@@ -1165,6 +1171,12 @@ export function VoucherEntryClient({
       setConfirmWarningsOpen(false);
       setConfirmDateMsg(null);
       setConfirmExpiredMsg(null);
+      if (data.pendingApproval) {
+        // Nothing was posted: the entry waits for an approver.
+        router.push(`/approvals?sent=${encodeURIComponent(data.approvalId)}`);
+        router.refresh();
+        return;
+      }
       const printNow = !isEditing && isItemMode && typeConfig.behaviour.printAfterSave;
       router.push(printNow ? `/vouchers/${data.voucher.id}/print` : `/vouchers/${data.voucher.id}`);
       router.refresh();
@@ -1632,7 +1644,7 @@ export function VoucherEntryClient({
             className="w-48"
             aria-label="Voucher type"
           >
-            {(Object.keys(en.vouchers.types) as VoucherType[]).map((t) => (
+            {(Object.keys(en.vouchers.types) as VoucherType[]).filter((t) => !allowedTypes || allowedTypes.includes(t)).map((t) => (
               <option key={t} value={t}>
                 {customisation.byType[t]?.behaviour.title || en.vouchers.types[t]}
               </option>
@@ -2298,7 +2310,7 @@ export function VoucherEntryClient({
               {en.common.cancel}
             </Button>
             <Button onClick={() => void submitVoucher()} disabled={saving}>
-              {saving ? en.common.saving : en.vouchers.form.savePost}
+              {saving ? en.common.saving : !isEditing && approvalTypes.includes(voucherType) ? "Send for approval (Ctrl+S)" : en.vouchers.form.savePost}
             </Button>
           </div>
         </CardContent>

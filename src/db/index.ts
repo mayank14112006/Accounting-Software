@@ -48,6 +48,12 @@ declare global {
   var __appSqlite: Database.Database | undefined;
   // eslint-disable-next-line no-var
   var __appDb: AppDb | undefined;
+  /** Set once by the running app (see src/lib/request-context.ts): resolves and checks each request. */
+  // eslint-disable-next-line no-var
+  var __requestDbHook: (() => AppDb) | undefined;
+  /** Other companies' databases that are open, by company id. */
+  // eslint-disable-next-line no-var
+  var __companyDbs: Map<string, { sqlite: Database.Database; db: AppDb }> | undefined;
 }
 
 export function ensurePerformanceIndexes(sqlite: Database.Database): void {
@@ -131,6 +137,43 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 8: team and companies. Users and the list of companies are read from the main database only.
+    `CREATE TABLE IF NOT EXISTS app_users (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      username TEXT NOT NULL,
+      role TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      permissions_json TEXT NOT NULL,
+      company_ids_json TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sessions_valid_after INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_username_stage8 ON app_users (username COLLATE NOCASE)`,
+    `CREATE TABLE IF NOT EXISTS companies (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS approval_requests (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      voucher_type TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      amount_paise INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      requested_by TEXT NOT NULL,
+      requested_at TEXT NOT NULL,
+      decided_by TEXT,
+      decided_at TEXT,
+      decision_note TEXT,
+      voucher_id TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_approval_requests_status_stage8 ON approval_requests (business_id, status, requested_at)`,
     // Stage 7: getting paid (reminders, recurring invoices, interest, view-only customer links)
     `CREATE TABLE IF NOT EXISTS reminder_log (
       id TEXT PRIMARY KEY NOT NULL,
@@ -439,7 +482,11 @@ export function sqliteOf(db: AppDb): Database.Database {
   return found;
 }
 
-export function getDb(): AppDb {
+/**
+ * The main database: the first company's books, and the one place that holds what is shared by
+ * every company (users, the list of companies, the sign-in secret).
+ */
+export function getControlDb(): AppDb {
   if (!globalThis.__appDb) {
     const { sqlite, db } = createDatabase();
     globalThis.__appSqlite = sqlite;
@@ -460,9 +507,23 @@ export function getDb(): AppDb {
   return globalThis.__appDb;
 }
 
-export function getSqlite(): Database.Database {
-  if (!globalThis.__appSqlite) {
-    getDb();
+/**
+ * The books of the company the current request is working in.
+ *
+ * Inside the running app this goes through the request hook, which also checks that the person
+ * is signed in and may open the screen being rendered. Outside it (tests, scripts) there is no
+ * request, and the main database is returned.
+ */
+export function getDb(): AppDb {
+  const hook = globalThis.__requestDbHook;
+  if (hook) return hook();
+  if (process.env.NEXT_RUNTIME && process.env.NEXT_PHASE !== "phase-production-build") {
+    // Never fall back to unchecked access inside the running app.
+    throw new Error("The app is still starting. Please try again in a moment.");
   }
-  return globalThis.__appSqlite!;
+  return getControlDb();
+}
+
+export function getSqlite(): Database.Database {
+  return sqliteOf(getDb());
 }

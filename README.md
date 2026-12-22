@@ -46,7 +46,7 @@ npm run build
 ```
 
 ## Backup & Restore
-Go to **Settings → Backup & Restore** to download or restore a standard `.zip` containing `./data/app.db` (WAL-checkpointed) and `./data/uploads/`.
+Go to **Settings → Backup & Restore** to download or restore a standard `.zip` containing `./data/app.db` (WAL-checkpointed) and `./data/uploads/`. When more than one company is kept, the backup also holds each other company's data file from `./data/companies/`, and a restore brings every company back. Backup and restore are for the owner only.
 
 ## Reset Owner Password (Local Machine)
 If you forget the owner password, run this command on the computer holding `./data/app.db`:

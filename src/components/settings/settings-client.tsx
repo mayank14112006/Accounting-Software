@@ -85,7 +85,13 @@ export function SettingsClient({
   initialLocks,
   initialLogs,
   initialUsers,
+  isOwner = true,
+  canSeeLog = true,
 }: {
+  /** Backup, restore, the owner password and users are for the owner only. */
+  isOwner?: boolean;
+  /** The edit log needs its own permission. */
+  canSeeLog?: boolean;
   initialBusiness: BusinessData;
   initialLocks: LockRow[];
   initialLogs: AuditRow[];
@@ -377,15 +383,17 @@ export function SettingsClient({
     }
   };
 
-  const tabs: Array<[TabKey, string]> = [
+  const canManageTeam = isOwner;
+  const allTabs: Array<[TabKey, string]> = [
     ["profile", "Business Profile"],
     ["gst", "GST Rates"],
     ["locks", "Period Locks"],
     ["audit", "Audit Log"],
     ["opening", "Opening Balances CSV"],
     ["backup", "Backup & Restore"],
-    ["ai", "AI & Security"],
+    ["ai", isOwner ? "AI & Security" : "AI Reading"],
   ];
+  const tabs = allTabs.filter(([key]) => (key === "backup" ? isOwner : key === "audit" ? canSeeLog : true));
 
   return (
     <div className="space-y-4">
@@ -415,6 +423,20 @@ export function SettingsClient({
             className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
           >
             Price Lists &amp; Schemes
+          </a>
+          {canManageTeam && (
+            <a
+              href="/settings/team"
+              className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+            >
+              Users &amp; Companies
+            </a>
+          )}
+          <a
+            href="/approvals"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Approvals
           </a>
           <a
             href="/settings/year-end"
@@ -710,6 +732,7 @@ export function SettingsClient({
             </CardContent>
           </Card>
 
+          {isOwner && (
           <Card>
             <CardHeader>
               <CardTitle className="font-semibold text-[var(--color-foreground)]">
@@ -766,6 +789,7 @@ export function SettingsClient({
               <p>Changing your password immediately signs out all open sessions.</p>
             </CardContent>
           </Card>
+          )}
         </div>
       )}
 

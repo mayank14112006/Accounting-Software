@@ -160,3 +160,11 @@ Primary groups and standard ledgers seeded automatically:
 - Reminders, PDFs and customer links never post to the books.
 - A recurring invoice is an ordinary sales invoice dated on its due date; it is created only when the user asks, once per due date.
 - Interest on an overdue bill = amount still to receive x yearly rate x days / 365, to the nearest paisa, from the due date or the day up to which interest was last charged. It is invoiced to the customer (Dr customer, Cr Interest Received) and becomes an open bill of its own, which carries no further interest.
+
+## 17. Team and Companies (Stage 8)
+
+- Roles and permissions decide who may enter, change or see something. They never change how an entry is posted: a voucher saved by any person goes through the same posting rules and the five invariants.
+- An entry waiting for approval is not a voucher. It has no number, no journal lines, no stock movement and no bill, and it appears in no report. Approving it posts an ordinary voucher on the date entered, through every normal check; refusing it posts nothing.
+- Approval can never be side-stepped: while a kind of voucher needs approval, only an approver may post it in any other way (counter billing, uploads, recurring invoices, interest, TDS, stock counts) or change or cancel a posted one.
+- Each company is a separate set of books. Nothing is shared between companies except the people who may sign in. The invariants hold within each company on its own; there are no inter-company entries.
+- The edit log records the signed-in person for every entry, change and cancellation, and still cannot be changed or switched off.

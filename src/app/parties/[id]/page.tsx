@@ -1,3 +1,5 @@
+import { pageActor } from "@/lib/request-context.ts";
+import { can } from "@/lib/permissions.ts";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, MessageCircle } from "lucide-react";
@@ -65,7 +67,7 @@ export default async function PartyLedgerPage({
   )}. Thank you.`;
   const waUrl = buildWhatsAppReminderUrl(party.phone, reminderMsg);
   // Stage 7: sharing a statement as a PDF and the view-only link, when "Getting paid" is on.
-  const gettingPaid = getFeatureSwitches(db, businessId).gettingPaid;
+  const gettingPaid = getFeatureSwitches(db, businessId).gettingPaid && can(pageActor(), "collect");
   let customerLinkUrl: string | null = null;
   if (gettingPaid) {
     const token = getCustomerLinkToken(db, businessId, party.id);

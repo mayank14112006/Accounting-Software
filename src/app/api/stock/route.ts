@@ -13,7 +13,7 @@ import {
   postStockCount,
   setGodownActive,
 } from "@/lib/services/stock-depth.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -69,6 +69,7 @@ export async function POST(req: NextRequest) {
     const { businessId } = ensureDefaultWorkspace(db);
     const body = bodySchema.parse(await req.json());
     if (body.action === "stockCount") {
+      assertMayPostWithoutApproval(db, businessId, ["journal"]);
       return NextResponse.json({ result: postStockCount(db, businessId, body) }, { status: 201 });
     }
     if (body.action === "createGodown") createGodown(db, businessId, body.name);

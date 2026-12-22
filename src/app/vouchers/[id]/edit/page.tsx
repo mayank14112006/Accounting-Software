@@ -1,4 +1,8 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { pageActor } from "@/lib/request-context.ts";
+import { voucherChangeRefusal } from "@/lib/permissions.ts";
+import { getTodayIST } from "@/lib/accounting/dates.ts";
+import { voucherNeedsApproval } from "@/lib/services/approvals.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, type VoucherType } from "@/lib/accounting/engine.ts";
 import { getPartyById, listParties } from "@/lib/services/parties.ts";
@@ -28,6 +32,10 @@ export default async function EditVoucherPage({
   }
   if (detail.voucher.status === "cancelled") {
     notFound();
+  }
+  // Stage 8: the edit screen opens only for someone who may change this voucher.
+  if (voucherChangeRefusal(pageActor(), detail.voucher, getTodayIST(), voucherNeedsApproval(db, businessId, detail.voucher.voucherType))) {
+    redirect("/no-access");
   }
 
   const gstRates = getGstRateSettings(db, businessId);
