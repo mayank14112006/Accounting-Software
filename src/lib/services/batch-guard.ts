@@ -35,13 +35,18 @@ export function assertNoExpiredBatchSold(
     const known = sqlite
       .prepare(
         `SELECT (SELECT name FROM items WHERE id = ? AND business_id = ?) AS name,
+                -- The expiry is the one entered when the batch was bought; a date typed on a sales return never extends it.
                 (SELECT MAX(json_extract(vl.custom_values_json, '$.extras.expiryDate')) FROM voucher_lines vl
                  JOIN vouchers v ON v.id = vl.voucher_id
-                 WHERE v.business_id = ? AND v.status = 'posted' AND v.voucher_type IN ('purchase', 'credit_note') AND vl.item_id = ?
-                   AND TRIM(json_extract(vl.custom_values_json, '$.extras.batchNo')) = ?) AS exp`
+                 WHERE v.business_id = ? AND v.status = 'posted' AND v.voucher_type = 'purchase' AND vl.item_id = ?
+                   AND UPPER(TRIM(json_extract(vl.custom_values_json, '$.extras.batchNo'))) = UPPER(?)) AS exp,
+                (SELECT MIN(json_extract(vl.custom_values_json, '$.extras.expiryDate')) FROM voucher_lines vl
+                 JOIN vouchers v ON v.id = vl.voucher_id
+                 WHERE v.business_id = ? AND v.status = 'posted' AND v.voucher_type = 'credit_note' AND vl.item_id = ?
+                   AND UPPER(TRIM(json_extract(vl.custom_values_json, '$.extras.batchNo'))) = UPPER(?)) AS returnedExp`
       )
-      .get(l.itemId, businessId, businessId, l.itemId, batchNo) as { exp: string | null; name: string | null } | undefined;
-    const expiry = known?.exp || cleanName(l.extras?.expiryDate) || null;
+      .get(l.itemId, businessId, businessId, l.itemId, batchNo, businessId, l.itemId, batchNo) as { exp: string | null; returnedExp: string | null; name: string | null } | undefined;
+    const expiry = known?.exp || known?.returnedExp || cleanName(l.extras?.expiryDate) || null;
     if (expiry && expiry < input.voucherDate) {
       throw new ExpiredBatchError(
         `Batch ${batchNo} of ${known?.name ?? l.description ?? "this item"} expired on ${formatDateDDMMYYYY(expiry)}. Confirm to sell it anyway.`

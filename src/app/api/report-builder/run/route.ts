@@ -3,10 +3,10 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { ValidationError } from "@/lib/accounting/errors.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCan, requireApiAuth } from "@/lib/api-utils.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { buildExcelBuffer } from "@/lib/services/reports.ts";
-import { reportToSheet, runReport } from "@/lib/services/report-builder.ts";
+import { definitionNeedsAccountsAccess, normaliseDefinition, reportToSheet, runReport } from "@/lib/services/report-builder.ts";
 
 /**
  * Runs a report from the builder, as a page of rows or as an Excel file. It only reads, so a
@@ -28,6 +28,7 @@ export async function POST(req: NextRequest) {
     const features = getFeatureSwitches(db, businessId);
     if (!features.insights) throw new ValidationError("Insight and automation is switched off. Switch it on in Settings > Customise > Features.");
     const body = schema.parse(await req.json());
+    if (definitionNeedsAccountsAccess(normaliseDefinition(body.definition, features))) assertCan("reportsFinancial");
     if (body.format === "xlsx") {
       const result = runReport(db, businessId, body.definition, features, { all: true });
       const sheet = reportToSheet(result);

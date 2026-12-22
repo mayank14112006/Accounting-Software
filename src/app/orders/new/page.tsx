@@ -26,6 +26,8 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
     } catch {
       notFound();
     }
+    // The document being carried forward needs access to its own side as well.
+    if (!can(pageActor(), permissionForTradeSide(TRADE_DOC_META[source.docType].side))) redirect("/no-access");
   }
 
   // From the reorder list: one purchase order for everything last bought from this supplier.

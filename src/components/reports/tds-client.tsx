@@ -54,6 +54,8 @@ export function TdsClient({
   const router = useRouter();
   const [sections, setSections] = React.useState(initialSections);
   const tdsSections = sections.filter((s) => s.kind === "tds" && s.isActive);
+  // Sent with each save so that a double click records one entry.
+  const [saveKey, setSaveKey] = React.useState(() => crypto.randomUUID());
   const [form, setForm] = React.useState({
     kind: "deducted_by_us" as "deducted_by_us" | "deducted_by_customer",
     partyId: "",
@@ -140,10 +142,12 @@ export function TdsClient({
     const data = await post("record", {
       action: "recordTds", kind: form.kind, partyId: form.partyId, entryDate: form.date, sectionId: form.sectionId, basePaise, taxPaise,
       billReferenceId: form.billId || null,
+      idempotencyKey: saveKey,
     });
     if (data) {
       setMsg(`Saved as ${data.entry.voucherNumber}: tax of ${formatINR(data.entry.taxPaise)}.`);
       setForm((f) => ({ ...f, partyId: "", partyName: "", base: "", tax: "", billId: "" }));
+      setSaveKey(crypto.randomUUID());
       router.refresh();
     }
   };

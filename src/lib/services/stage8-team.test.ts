@@ -6,8 +6,13 @@ import { getDb, sqliteOf } from "@/db/index.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace, getTrialBalance, writeAuditLog } from "../accounting/engine.ts";
 import { assertCanTradeSide, assertMayPostWithoutApproval, requireApiAuth } from "../api-utils.ts";
-import { AUTH_COOKIE_NAME, NAME_MAX_FAILED_ATTEMPTS, countLoginLockSlots, createSessionToken, getLoginLockStatus, nameLockKey, recordFailedLoginAttempt, setOwnerPassword } from "../auth.ts";
-import { listBatchPostedVouchers, postConfirmedBankRows } from "./bank-import.ts";
+import { AUTH_COOKIE_NAME, NAME_MAX_FAILED_ATTEMPTS, countLoginLockSlots, createSessionToken, getLoginLockStatus, nameLockKey, recordFailedLoginAttempt, resetLoginAttempts, setOwnerPassword } from "../auth.ts";
+import { listBatchPostedVouchers, listBatchVoucherTypesToPost, postConfirmedBankRows } from "./bank-import.ts";
+import { createCostCentre, getVoucherCostCentre } from "./cost-centres.ts";
+import { getFeatureSwitches } from "./customisation.ts";
+import { updateLedgerAccount } from "./masters.ts";
+import { definitionNeedsAccountsAccess, getBuilderOptions, normaliseDefinition } from "./report-builder.ts";
+import { createItemVoucher } from "./vouchers.ts";
 import { tdsVoucherType } from "./tds.ts";
 import { createZipBuffer, type ZipEntry } from "../backup/zip.ts";
 import { validateAndRestoreBackupZip } from "../backup/restore.ts";
@@ -30,11 +35,11 @@ import {
   type Actor,
 } from "../permissions.ts";
 import { COMPANY_COOKIE_NAME, enterRequest, resolveCompanyId } from "../request-context.ts";
-import { actorFromToken, actorOf, checkTeamLogin, createTeamUser, hasTeamUsers, listTeamUsers, updateTeamUser } from "../team.ts";
+import { actorFromToken, actorOf, checkTeamLogin, createTeamUser, hasTeamUsers, listTeamUsers, teamUsernameExists, updateTeamUser } from "../team.ts";
 import { decideApproval, describeApproval, dryRunVoucher, getApprovalMenuState, getApprovalSettings, listApprovals, requestApproval, saveApprovalSettings, voucherNeedsApproval } from "./approvals.ts";
-import { createCustomerLink } from "./collect.ts";
+import { createCustomerLink, getCustomerView } from "./collect.ts";
 import { saveFeatureSwitches } from "./customisation.ts";
-import { createVoucherSchema, estimateVoucherAmountPaise, postVoucherBody } from "./voucher-api.ts";
+import { createVoucherSchema, estimateVoucherAmountPaise, postVoucherBody, withoutLineCosts } from "./voucher-api.ts";
 import { BIZ, assertAllInvariants, makeBankBatch, makeGoods, makeParty, runMixedOperations, setupTempDb, type TestDb, type TestSqlite } from "./test-kit.ts";
 
 /** Makes a temporary database the app's main database for the length of a test. */
@@ -410,8 +415,7 @@ describe("Stage 8 more than one company", () => {
     flushCompanyDbs();
     const entries: ZipEntry[] = [{ name: "app.db", data: fs.readFileSync(dbPath) }];
     for (const c of listCompanyFiles()) entries.push({ name: `companies/${c.fileName}`, data: fs.readFileSync(c.fullPath) });
-    // Files that are not databases, and names a company file never has, are ignored on restore.
-    entries.push({ name: "companies/c_aaaaaaaaaaaa.db", data: Buffer.from("not a database") });
+    // A name a company file never has is ignored on restore.
     entries.push({ name: "companies/other-name.db", data: Buffer.from("SQLite format 3\0junk") });
     const zip = createZipBuffer(entries);
     // A backup that tries to write outside its own folders is refused outright.
@@ -433,7 +437,6 @@ describe("Stage 8 more than one company", () => {
         globalThis.__appSqlite = undefined;
       },
     });
-    expect(fs.existsSync(path.join(companiesDir(), "c_aaaaaaaaaaaa.db"))).toBe(false);
     expect(fs.existsSync(path.join(companiesDir(), "other-name.db"))).toBe(false);
     expect(fs.existsSync(path.join(path.dirname(tmpDir), "evil.db"))).toBe(false);
     const restored = sqliteOf(getCompanyDb(second.id));
@@ -762,6 +765,103 @@ describe("Stage 8 review pass 1: faults found by an independent review", () => {
     });
     expect(fs.readdirSync(companiesDir()).some((f) => f.startsWith(`${file.fileName}.pre-restore-`))).toBe(true);
     globalThis.__appSqlite?.close();
+    void db;
+  });
+});
+
+describe("Review pass 2: access faults found by a second independent review", () => {
+  it("a save sent again changes nothing, and a key typed by a person cannot name one of the app's own postings", () => {
+    const { db, sqlite } = app();
+    saveFeatureSwitches(db, BIZ, { costCentres: true });
+    const centre = createCostCentre(db, BIZ, "Replay Centre");
+    const cust = makeParty(db, "Replay Customer", "customer");
+    const item = makeGoods(db, "Replay Item");
+    // A voucher the app posted itself, with the kind of key it uses for an uploaded bill.
+    const internal = createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-01", partyId: cust.id, idempotencyKey: "billdoc_doc123", lines: [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800 }] }).voucher;
+    const before = voucherCount(sqlite);
+    // Someone sends that same key from a screen, with a cost centre: it must not touch the app's voucher.
+    const sent = postVoucherBody(db, BIZ, saleBody(cust.id, item.id, "2026-12-02", { idempotencyKey: "billdoc_doc123", costCentreId: centre.id }));
+    const made = sent.json.voucher as { id: string };
+    expect(made.id).not.toBe(internal.id);
+    expect(voucherCount(sqlite)).toBe(before + 1);
+    expect(getVoucherCostCentre(db, internal.id)).toBeNull();
+    expect(getVoucherCostCentre(db, made.id)?.name).toBe("Replay Centre");
+    // The same save sent twice: one voucher, and the second send cannot change its cost centre.
+    const other = createCostCentre(db, BIZ, "Other Centre");
+    const again = postVoucherBody(db, BIZ, saleBody(cust.id, item.id, "2026-12-02", { idempotencyKey: "billdoc_doc123", costCentreId: other.id }));
+    expect((again.json.voucher as { id: string }).id).toBe(made.id);
+    expect(voucherCount(sqlite)).toBe(before + 1);
+    expect(getVoucherCostCentre(db, made.id)?.name).toBe("Replay Centre");
+    // Sent again as a different kind of entry: refused.
+    const cash = (sqlite.prepare("SELECT a.id FROM accounts a JOIN account_groups g ON g.id = a.group_id WHERE g.code = 'CASH_IN_HAND' LIMIT 1").get() as { id: string }).id;
+    expect(() => postVoucherBody(db, BIZ, createVoucherSchema.parse({ voucherType: "receipt", voucherDate: "2026-12-02", partyId: cust.id, cashBankAccountId: cash, amountPaise: 100, idempotencyKey: "billdoc_doc123" }))).toThrow(/already saved/);
+  });
+
+  it("costs, accounts-only reports, open bills and ledger openings are kept from those without access", () => {
+    const { db } = app();
+    // The cost of goods on each line is blanked for someone who may not see costs.
+    expect(withoutLineCosts([{ id: "l1", cogsPaise: 4200 }, { id: "l2", cogsPaise: null }])).toEqual([{ id: "l1", cogsPaise: 0 }, { id: "l2", cogsPaise: 0 }]);
+    // Receipts, payments, journals and contras in the report builder are the day book: accounts access only.
+    const f = getFeatureSwitches(db, BIZ);
+    const dates = { fromDate: "2026-04-01", toDate: "2027-03-31" };
+    expect(definitionNeedsAccountsAccess(normaliseDefinition({ dataset: "vouchers", filters: { ...dates, voucherTypes: ["journal", "payment"] } }, f))).toBe(true);
+    expect(definitionNeedsAccountsAccess(normaliseDefinition({ dataset: "vouchers", filters: { ...dates, voucherTypes: ["sales", "purchase"] } }, f))).toBe(false);
+    expect(definitionNeedsAccountsAccess(normaliseDefinition({ dataset: "lines", filters: dates }, f))).toBe(false);
+    expect(getBuilderOptions(f, { accountsAccess: false }).find((d) => d.key === "vouchers")!.voucherTypes.map((t) => t.key)).toEqual(["sales", "bill_of_supply", "credit_note", "purchase", "debit_note"]);
+    expect(getBuilderOptions(f, { accountsAccess: true }).find((d) => d.key === "vouchers")!.voucherTypes).toHaveLength(9);
+    // A party's unpaid bills are not for someone who only looks after items.
+    const itemsOnly: Actor = { userId: "u5", name: "Stock", role: "accountant", permissions: ["items"] };
+    expect(allows(apiRule("GET", "/api/parties/p1/open-bills"), itemsOnly)).toBe(false);
+    expect(allows(apiRule("GET", "/api/parties/p1/open-bills"), billingActor)).toBe(true);
+    // A party ledger's opening balance is changed on the party, never through the ledger list.
+    const cust = makeParty(db, "Ledger Guard", "customer");
+    const ledgerId = (sqliteOf(db).prepare("SELECT account_id AS a FROM parties WHERE id = ?").get(cust.id) as { a: string }).a;
+    expect(() => updateLedgerAccount(db, BIZ, ledgerId, { openingBalancePaise: 500_000, openingBalanceSide: "dr" })).toThrow(/belongs to a party/);
+    // The customer's own page shows the kind of entry, never the business's notes.
+    saveFeatureSwitches(db, BIZ, { gettingPaid: true });
+    const item = makeGoods(db, "Private Note Item");
+    createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-05", partyId: cust.id, narration: "internal: charge 10% extra, slow payer", lines: [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800 }] });
+    const view = getCustomerView(db, createCustomerLink(db, BIZ, cust.id), "2026-12-22")!;
+    expect(view.entries.map((e) => e.narration)).toEqual(["Invoice"]);
+    expect(JSON.stringify(view)).not.toContain("slow payer");
+  });
+
+  it("the sign-in counters for names cannot be reached through the address a request claims", () => {
+    const { db } = app();
+    setOwnerPassword(db, BIZ, "owner-pass-1");
+    for (let i = 0; i < 10; i++) recordFailedLoginAttempt(db, BIZ, nameLockKey("owner"), NAME_MAX_FAILED_ATTEMPTS);
+    // What the sign-in address does with a claimed source of "name:owner": it is stored under "src:", so clearing it leaves the name's count.
+    resetLoginAttempts(db, BIZ, "src:name:owner");
+    expect(getLoginLockStatus(db, BIZ, nameLockKey("owner")).attempts).toBe(10);
+    recordFailedLoginAttempt(db, BIZ, "src:name:owner");
+    expect(getLoginLockStatus(db, BIZ, nameLockKey("owner")).attempts).toBe(10);
+    expect(teamUsernameExists("nobody-here")).toBe(false);
+    createTeamUser({ name: "Real", username: "real.user", role: "viewer", password: "abcdef1" });
+    expect(teamUsernameExists("REAL.user")).toBe(true);
+  });
+
+  it("a statement's lines need the permission for each kind of entry they will post", () => {
+    const { db } = app();
+    const cust = makeParty(db, "Kinds Customer", "customer");
+    const batch = makeBankBatch(db);
+    batch.addRow({ txnDate: "2026-12-01", narration: "in", creditPaise: 10_000, partyId: cust.id });
+    batch.addRow({ txnDate: "2026-12-02", narration: "out", debitPaise: 5_000, partyId: cust.id });
+    batch.addRow({ txnDate: "2026-12-03", narration: "not confirmed", debitPaise: 5_000, partyId: cust.id, confirmed: false });
+    expect(listBatchVoucherTypesToPost(db, BIZ, batch.batchId).sort()).toEqual(["payment", "receipt"]);
+  });
+
+  it("a restore refuses a backup whose company file is damaged at the start or missing", () => {
+    const { db, sqlite, dbPath, tmpDir } = app();
+    const second = createCompany("Complete Backup Co");
+    makeParty(getCompanyDb(second.id), "Still Here", "customer");
+    sqlite.pragma("wal_checkpoint(TRUNCATE)");
+    flushCompanyDbs();
+    const file = listCompanyFiles()[0]!;
+    const main = fs.readFileSync(dbPath);
+    const restore = (entries: ZipEntry[]) => validateAndRestoreBackupZip({ zipBuffer: createZipBuffer(entries), dbPath, uploadsDir: path.join(tmpDir, "uploads"), companiesDir: companiesDir() });
+    expect(() => restore([{ name: "app.db", data: main }, { name: `companies/${file.fileName}`, data: Buffer.from("this is not a database at all, just text that is long enough") }])).toThrow(/damaged, so nothing was restored/);
+    expect(() => restore([{ name: "app.db", data: main }])).toThrow(/missing the file of one of its companies/);
+    expect(sqliteOf(getCompanyDb(second.id)).prepare("SELECT 1 FROM parties WHERE name = 'Still Here'").get()).toBeTruthy();
     void db;
   });
 });

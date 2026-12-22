@@ -11,7 +11,7 @@ import {
   setPartyPrintDefault,
   updatePrintTemplate,
 } from "@/lib/services/print-templates.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 
 const voucherType = z.enum(PRINTABLE_VOUCHER_TYPES);
 
@@ -52,7 +52,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
@@ -81,4 +81,14 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Each action below is written to the edit log once it has succeeded. */
+const ACTION_WORDS: Record<string, string> = { create: "Print layout added", update: "Print layout changed", delete: "Print layout removed", setDefault: "Default print layout chosen", setPartyDefault: "Print layout chosen for a party" };
+
+export async function POST(req: NextRequest) {
+  const copy = req.clone() as NextRequest;
+  const res = await handlePost(req);
+  if (res.status < 300) await logApiAction(new NextRequest(copy), "print_template", ACTION_WORDS);
+  return res;
 }

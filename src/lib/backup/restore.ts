@@ -25,6 +25,32 @@ function timestampSlug(now = new Date()): string {
  * tables and passes `PRAGMA integrity_check`, creates a timestamped safety copy of the
  * live database first, and only then replaces the database and restores `uploads/*`.
  */
+/** The company files a backup's main database says it has. Backups made before companies existed list none. */
+function listCompaniesInBackup(mainDb: Buffer): string[] {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-restore-check-"));
+  const file = path.join(dir, "main.db");
+  try {
+    fs.writeFileSync(file, mainDb);
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(file, { readonly: true, fileMustExist: true });
+      const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'companies'").get();
+      if (!has) return [];
+      return (db.prepare("SELECT file_name AS f FROM companies").all() as Array<{ f: string }>).map((r) => path.basename(r.f));
+    } catch {
+      return [];
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function validateAndRestoreBackupZip(params: {
   zipBuffer: Buffer;
   dbPath: string;
@@ -86,9 +112,16 @@ export function validateAndRestoreBackupZip(params: {
   }
 
   // 2b. Check every company file in the backup the same way, before anything at all is replaced.
-  const companyEntries = params.companiesDir
-    ? entries.filter((e) => e.name.startsWith("companies/") && /^c_[a-f0-9]{12}\.db$/.test(path.basename(e.name)) && e.data.subarray(0, 15).toString("latin1") === "SQLite format 3")
-    : [];
+  // Any file named like a company file is checked; one that is not a sound database stops the restore.
+  const companyEntries = params.companiesDir ? entries.filter((e) => e.name.startsWith("companies/") && /^c_[a-f0-9]{12}\.db$/.test(path.basename(e.name))) : [];
+  if (params.companiesDir) {
+    // Every company the backup's own list names must have its file in the backup.
+    const listed = listCompaniesInBackup(dbEntry.data);
+    const present = new Set(companyEntries.map((e) => path.basename(e.name)));
+    if (listed.some((f) => !present.has(f))) {
+      throw new ValidationError("The backup is missing the file of one of its companies, so nothing was restored. Your books are unchanged.");
+    }
+  }
   for (const entry of companyEntries) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-restore-check-"));
     const candidate = path.join(dir, "company.db");

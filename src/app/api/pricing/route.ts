@@ -21,7 +21,7 @@ import {
   setPriceListRate,
   setSchemeActive,
 } from "@/lib/services/pricing.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -94,7 +94,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
@@ -140,4 +140,14 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Each action below is written to the edit log once it has succeeded. */
+const ACTION_WORDS: Record<string, string> = { createPriceList: "Price list added", setPriceListActive: "Price list switched on or off", deletePriceList: "Price list removed", setRate: "Price list rate set", deleteRate: "Price list rate removed", setPartyPriceList: "Price list chosen for a party", createScheme: "Scheme added", setSchemeActive: "Scheme switched on or off", deleteScheme: "Scheme removed", setAltUnit: "Pack unit set on an item", deleteAltUnit: "Pack unit removed from an item" };
+
+export async function POST(req: NextRequest) {
+  const copy = req.clone() as NextRequest;
+  const res = await handlePost(req);
+  if (res.status < 300) await logApiAction(new NextRequest(copy), "pricing", ACTION_WORDS);
+  return res;
 }

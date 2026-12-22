@@ -1,3 +1,4 @@
+import { can } from "@/lib/permissions.ts";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db/index.ts";
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
     const features = getFeatureSwitches(db, businessId);
     requireInsights(features.insights);
     return NextResponse.json({
-      datasets: getBuilderOptions(features),
+      datasets: getBuilderOptions(features, { accountsAccess: can(requestActor(), "reportsFinancial") }),
       views: listSavedViews(db, businessId),
       costCentres: features.costCentres ? listCostCentres(db, businessId, { includeInactive: true }) : [],
     });

@@ -3,7 +3,8 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { confirmAndPostExtractedBill } from "@/lib/services/bill-import.ts";
-import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCan, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
+import { permissionForVoucherType } from "@/lib/permissions.ts";
 
 const postSchema = z.object({
   voucherType: z.enum(["purchase", "sales"]),
@@ -43,6 +44,7 @@ export async function POST(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = postSchema.parse(await req.json());
+    assertCan(permissionForVoucherType(body.voucherType));
     assertMayPostWithoutApproval(db, businessId, [body.voucherType]);
     const result = confirmAndPostExtractedBill(db, businessId, batchId, body);
     return NextResponse.json(result, { status: 201 });

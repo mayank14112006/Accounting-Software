@@ -45,10 +45,10 @@ function rupeesToPaise(v: unknown): number {
 
 /** Bill numbers are compared without spaces, punctuation, case or zeros in front of a number ("AS/0012" = "as-12"). */
 export function billNumberKey(n: string | null | undefined): string {
-  return (n ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .replace(/(^|[A-Z])0+(?=\d)/g, "$1");
+  // Split into runs of letters and runs of digits. Zeros in front of each number are dropped, and
+  // the runs are kept apart, so "25-26/007" = "25-26/7" while "1/23" and "12/3" stay different.
+  const runs = (n ?? "").toUpperCase().match(/[A-Z]+|\d+/g) ?? [];
+  return runs.map((r) => (/^\d+$/.test(r) ? r.replace(/^0+(?=\d)/, "") : r)).join("|");
 }
 
 /** Reads the JSON file the GST portal gives for GSTR-2B (the "B2B" supplier invoices in it). */

@@ -110,6 +110,8 @@ interface InvoicePrintProps {
   /** Templates saved in the print designer for this kind of bill, and the one to open with. */
   savedTemplates?: { templates: PrintTemplateDTO[]; selectedId: string | null; partyDefaultId: string | null };
   pendingPaise?: number | null;
+  /** Feature switches as they are now, so a chosen layout leaves out columns of a switched-off feature. */
+  features?: { gst?: boolean; batches?: boolean; godowns?: boolean; discounts?: boolean };
 }
 
 export function InvoicePrintClient({
@@ -120,6 +122,7 @@ export function InvoicePrintClient({
   initialPrintPrefs,
   savedTemplates,
   pendingPaise = null,
+  features,
 }: InvoicePrintProps) {
   const designed = savedTemplates?.templates ?? [];
   const [designedId, setDesignedId] = React.useState<string>(savedTemplates?.selectedId ?? "");
@@ -415,7 +418,7 @@ export function InvoicePrintClient({
             {Array.from({ length: designedTemplate.config.copies }, (_, i) => (
               <div key={i} className="print-copy mx-auto w-fit border border-[var(--color-border)] mb-4">
                 <InvoiceSheet
-                  data={{ voucher, business, party, lines, pendingPaise }}
+                  data={{ voucher, business, party, lines, pendingPaise, features }}
                   config={designedTemplate.config}
                   copyLabel={
                     designedTemplate.config.showCopyLabels

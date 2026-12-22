@@ -20,6 +20,8 @@ import {
   paddingRowCount,
   paperSizeMm,
   resolvePrintColumns,
+  upiAmountForPrint,
+  type PrintFeatureSwitches,
   type PrintTemplateConfig,
 } from "@/lib/print/template";
 
@@ -95,6 +97,8 @@ export interface SheetData {
   lines: SheetLine[];
   /** How much of the bill is still to be received or paid; null when the bill has no open-bill record. */
   pendingPaise: number | null;
+  /** Feature switches as they are now; columns of a switched-off feature are not printed from a chosen layout. */
+  features?: PrintFeatureSwitches;
 }
 
 /** The line table every bill printed with before bills remembered their own columns. */
@@ -154,7 +158,7 @@ export function InvoiceSheet({
             ? en.vouchers.types.debit_note
             : en.vouchers.detail.taxInvoice;
 
-  const columns = resolvePrintColumns(config, meta, EARLIER_PRINT_COLUMNS);
+  const columns = resolvePrintColumns(config, meta, EARLIER_PRINT_COLUMNS, data.features);
   const isNumeric = (key: string) =>
     NUMERIC_COLUMN_KEYS.has(key) ||
     key === "tax_amount" ||
@@ -175,16 +179,18 @@ export function InvoiceSheet({
     : [];
 
   const qr = React.useMemo(() => {
-    if (!b.upiQr || !business.upiId) return null;
+    // The code asks for what is still to be received, and only on a bill the customer pays.
+    const amountPaise = upiAmountForPrint(voucher.voucherType, voucher.grandTotalPaise, data.pendingPaise);
+    if (!b.upiQr || !business.upiId || amountPaise === null) return null;
     const uri = buildUpiPaymentUri({
       upiId: business.upiId,
       payeeName: business.name,
-      amountPaise: voucher.grandTotalPaise,
+      amountPaise,
       note: voucher.voucherNumber,
     });
     const matrix = generateQrMatrix(uri);
     return matrix ? { size: matrix.length, path: qrMatrixToSvgPath(matrix), uri } : null;
-  }, [b.upiQr, business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber]);
+  }, [b.upiQr, business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber, voucher.voucherType, data.pendingPaise]);
 
   const itemsTaxablePaise = lines.reduce((sum, l) => sum + l.taxableValuePaise, 0);
   const hsnRows = b.hsnSummary && !thermal ? buildHsnSummary(lines) : [];

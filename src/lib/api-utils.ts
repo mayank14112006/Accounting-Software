@@ -4,7 +4,8 @@ import { AccountingError, ForbiddenError } from "./accounting/errors.ts";
 import { AUTH_COOKIE_NAME } from "./auth.ts";
 import { allows, apiRule, can, isReadOnly, openingBalanceRefusal, permissionForTradeSide, voucherChangeRefusal, type Actor, type Permission } from "./permissions.ts";
 import { getTodayIST } from "./accounting/dates.ts";
-import type { AppDb } from "@/db/index.ts";
+import { getDb, type AppDb } from "@/db/index.ts";
+import { ensureDefaultWorkspace, writeAuditLog } from "./accounting/engine.ts";
 import { APPROVAL_VOUCHER_TYPES, getApprovalSettings } from "./services/approvals.ts";
 import { COMPANY_COOKIE_NAME, currentActor, enterRequest, resolveCompanyId } from "./request-context.ts";
 import { actorFromToken } from "./team.ts";
@@ -119,4 +120,33 @@ export function apiErrorResponse(error: unknown) {
     { error: "Something went wrong. Please retry." },
     { status: 500 }
   );
+}
+
+/**
+ * Writes an edit-log entry for a settings or document action that has no voucher behind it
+ * (a transfer, a price list, a print layout, a customer link...). Called by the address after the
+ * action has succeeded, with a copy of the request. `words` gives each action in plain words;
+ * an action not listed is not logged here (it is logged elsewhere, or changes nothing).
+ */
+export async function logApiAction(req: NextRequest, entityType: string, words: Record<string, string>): Promise<void> {
+  try {
+    if (requireApiAuth(req)) return;
+    const body = (await req.json()) as { action?: unknown; id?: unknown; partyId?: unknown; itemId?: unknown; name?: unknown };
+    const action = typeof body.action === "string" ? body.action : "";
+    const text = words[action];
+    if (!text) return;
+    const db = getDb();
+    const { businessId } = ensureDefaultWorkspace(db);
+    const subject = [body.id, body.partyId, body.itemId].find((x) => typeof x === "string" && x) as string | undefined;
+    const named = typeof body.name === "string" && body.name.trim() ? `: ${body.name.trim().slice(0, 80)}` : "";
+    writeAuditLog(db, {
+      businessId,
+      entityType,
+      entityId: subject ?? action,
+      action: /^(delete|remove|revoke)/i.test(action) ? "delete" : /^create/i.test(action) ? "create" : "alter",
+      reason: `${text}${named}`,
+    });
+  } catch {
+    // The action itself has already succeeded; it is not undone because its log line could not be written.
+  }
 }

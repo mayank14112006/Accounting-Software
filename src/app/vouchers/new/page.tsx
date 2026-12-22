@@ -1,6 +1,6 @@
 import { getDb } from "@/db/index.ts";
 import { pageActor } from "@/lib/request-context.ts";
-import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
+import { can, maySeeCosts, permissionForTradeSide, permissionForVoucherType } from "@/lib/permissions.ts";
 import { getApprovalSettings } from "@/lib/services/approvals.ts";
 import { listCostCentres } from "@/lib/services/cost-centres.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
@@ -52,6 +52,7 @@ export default async function NewVoucherPage({
   if (sp.fromDoc) {
     try {
       const doc = getTradeDoc(db, businessId, sp.fromDoc);
+      if (!can(pageActor(), permissionForTradeSide(TRADE_DOC_META[doc.docType].side))) throw new Error("no access to this document");
       const party = getPartyById(db, businessId, doc.partyId);
       typeFromDoc = TRADE_DOC_META[doc.docType].voucherType;
       const pending = doc.status === "cancelled" ? [] : doc.lines.filter((l) => l.pendingQtyMilli > 0);

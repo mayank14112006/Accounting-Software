@@ -5,7 +5,7 @@ import { vouchers } from "@/db/schema/accounting.ts";
 import { bankRows, extractedDocuments, uploadBatches } from "@/db/schema/imports.ts";
 import { getAccountByCode, newId } from "../accounting/engine.ts";
 import { extractPdfLines, parsePdfStatementLines, type PdfLine } from "../bank/pdf-statement.ts";
-import { createItemVoucher, createReceiptOrPayment, getVoucherDetail } from "./vouchers.ts";
+import { cancelVoucherWithSettlements, createItemVoucher, createReceiptOrPayment, getVoucherDetail } from "./vouchers.ts";
 import { createCustomField, saveVoucherBehaviour } from "./customisation.ts";
 import { parseVoucherMeta } from "../customisation/meta.ts";
 import {
@@ -486,6 +486,60 @@ describe("Review pass 1: an uploaded bill follows the Customise settings", () =>
       const second = read();
       const calc = post(second, "CF/2", { customValues: { vehicle_no: "HR55AB9999" } }, { customValues: { pieces: 6, length: 2.5 } });
       expect(getVoucherDetail(db, BIZ, calc.voucher.id).lines[0]!.qtyMilli).toBe(15_000);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Review pass 2: a bank line is never left 'posted' without a live voucher", () => {
+  it("cancelling the voucher of a bank line frees the line; one part of a split line cannot be cancelled alone; undo still works afterwards", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Bank Cancel Customer", "customer");
+      const { batchId, addRow } = makeBankBatch(db);
+      const single = addRow({ txnDate: "2026-12-05", narration: "NEFT ONE", creditPaise: 40_000, partyId: cust.id });
+      const splitRow = addRow({ txnDate: "2026-12-06", narration: "NEFT SPLIT", creditPaise: 30_000, confirmed: false });
+      updateBankRow(db, BIZ, batchId, splitRow, { splits: [{ partyId: cust.id, amountPaise: 20_000 }, { accountId: getAccountByCode(db, BIZ, "INTEREST_RECEIVED").id, amountPaise: 10_000 }] });
+      expect(postConfirmedBankRows(db, BIZ, batchId).postedCount).toBe(2);
+      const rowOf = (id: string) => sqlite.prepare("SELECT review_status AS s, posted_voucher_id AS v, raw_json AS m FROM bank_rows WHERE id = ?").get(id) as { s: string; v: string | null; m: string | null };
+
+      // Cancelling the single line's voucher from the voucher screen puts the line back to be reviewed.
+      const singleVoucher = rowOf(single).v!;
+      cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: singleVoucher, reason: "entered twice" });
+      expect(rowOf(single)).toMatchObject({ s: "pending", v: null });
+
+      // One part of a split line cannot be cancelled on its own: the line would be half posted.
+      const parts = parseBankRowMeta(rowOf(splitRow).m).postedVoucherIds ?? [];
+      expect(parts.length).toBe(2);
+      expect(() => cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: parts[0]!, reason: "one part" })).toThrow(/part of a split bank line/);
+      expect(rowOf(splitRow).s).toBe("posted");
+      expect((sqlite.prepare("SELECT status FROM vouchers WHERE id = ?").get(parts[0]!) as { status: string }).status).toBe("posted");
+
+      // Every posted line has live vouchers, and undo works.
+      const posted = sqlite.prepare("SELECT COUNT(*) AS n FROM bank_rows WHERE batch_id = ? AND review_status = 'posted'").get(batchId) as { n: number };
+      expect(posted.n).toBe(1);
+      expect(undoBankBatchImport(db, BIZ, batchId).cancelledCount).toBe(1);
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM bank_rows WHERE batch_id = ? AND review_status = 'posted'").get(batchId) as { n: number }).n).toBe(0);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("undo skips a voucher that was already cancelled before this rule existed", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Old Data Customer", "customer");
+      const { batchId, addRow } = makeBankBatch(db);
+      const row = addRow({ txnDate: "2026-12-05", narration: "NEFT OLD", creditPaise: 40_000, partyId: cust.id });
+      postConfirmedBankRows(db, BIZ, batchId);
+      const v = (sqlite.prepare("SELECT posted_voucher_id AS v FROM bank_rows WHERE id = ?").get(row) as { v: string }).v;
+      // As older data could be: the voucher cancelled but the line still marked posted.
+      cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: v, reason: "old", fromBankUndo: true });
+      expect(() => undoBankBatchImport(db, BIZ, batchId)).not.toThrow();
+      expect((sqlite.prepare("SELECT review_status AS s FROM bank_rows WHERE id = ?").get(row) as { s: string }).s).toBe("pending");
       assertAllInvariants(db, sqlite);
     } finally {
       cleanup();

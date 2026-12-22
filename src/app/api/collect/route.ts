@@ -23,7 +23,7 @@ import {
   saveReminderSchedule,
   setRecurringActive,
 } from "@/lib/services/collect.ts";
-import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCan, assertMayPostWithoutApproval, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -79,7 +79,7 @@ function baseUrlOf(req: NextRequest): string {
   return `${req.nextUrl.protocol}//${req.headers.get("host") ?? req.nextUrl.host}`;
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
@@ -113,6 +113,7 @@ export async function POST(req: NextRequest) {
         deleteRecurringInvoice(db, businessId, body.id);
         return NextResponse.json({ recurring: listRecurringInvoices(db, businessId, today) });
       case "runRecurring": {
+        assertCan("sales");
         assertMayPostWithoutApproval(db, businessId, ["sales", "bill_of_supply"]);
         const result = runRecurringInvoices(db, businessId, today, { ids: body.ids });
         return NextResponse.json({ result, recurring: listRecurringInvoices(db, businessId, today) });
@@ -121,6 +122,7 @@ export async function POST(req: NextRequest) {
         saveInterestSettings(db, businessId, { annualRateBps: body.annualRateBps, graceDays: body.graceDays });
         return NextResponse.json({ ok: true });
       case "chargeInterest": {
+        assertCan("sales");
         assertMayPostWithoutApproval(db, businessId, ["sales"]);
         const result = chargeInterest(db, businessId, { asOfDate: today, billIds: body.billIds });
         return NextResponse.json({ result }, { status: 201 });
@@ -136,4 +138,14 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Each action below is written to the edit log once it has succeeded. */
+const ACTION_WORDS: Record<string, string> = { saveSchedule: "Reminder schedule changed", markReminder: "Reminder marked sent or skipped", createRecurring: "Recurring invoice added", setRecurringActive: "Recurring invoice paused or resumed", deleteRecurring: "Recurring invoice removed", saveInterestSettings: "Interest rate or days changed", createLink: "Customer view-only link made", revokeLink: "Customer view-only link stopped" };
+
+export async function POST(req: NextRequest) {
+  const copy = req.clone() as NextRequest;
+  const res = await handlePost(req);
+  if (res.status < 300) await logApiAction(new NextRequest(copy), "getting_paid", ACTION_WORDS);
+  return res;
 }

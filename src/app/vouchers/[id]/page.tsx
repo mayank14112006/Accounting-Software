@@ -1,3 +1,4 @@
+import { withoutLineCosts } from "@/lib/services/voucher-api.ts";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
 import { can, canAny, maySeeCosts, permissionForVoucherType, voucherChangeRefusal } from "@/lib/permissions.ts";
@@ -43,7 +44,7 @@ export default async function VoucherDetailPage({
     <VoucherDetailClient
       voucher={detail.voucher}
       party={detail.party}
-      lines={detail.lines}
+      lines={maySeeCosts(actor) ? detail.lines : withoutLineCosts(detail.lines)}
       journalLines={maySeeCosts(actor) ? detail.journalLines : []}
       showJournal={maySeeCosts(actor)}
       canChange={changeRefusal === null}

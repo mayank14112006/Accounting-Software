@@ -99,6 +99,16 @@ export function computeTdsPaise(basePaise: number, rateBps: number): number {
  * `deducted_by_us`: we held back tax from a supplier's payment (Dr supplier, Cr TDS Payable).
  * `deducted_by_customer`: a customer held back tax from what it paid us (Dr TDS Receivable, Cr customer).
  */
+/**
+ * The payment or receipt behind a TDS entry cannot be edited: the entry's section, base amount
+ * and tax would no longer match it. It is cancelled and recorded again instead.
+ */
+export function assertNotTdsVoucher(db: AppDb, voucherId: string): void {
+  if (sqliteOf(db).prepare("SELECT 1 FROM tds_entries WHERE voucher_id = ?").get(voucherId)) {
+    throw new ValidationError("A TDS entry cannot be changed. Cancel it and record it again with the right figures.");
+  }
+}
+
 /** The kind of voucher a TDS entry posts: a payment when we deducted, a receipt when the customer did. */
 export function tdsVoucherType(kind: "deducted_by_us" | "deducted_by_customer"): "payment" | "receipt" {
   return kind === "deducted_by_us" ? "payment" : "receipt";
@@ -116,6 +126,8 @@ export function recordTds(
     basePaise: number;
     /** Left out: worked out from the section's rate. */
     taxPaise?: number | null;
+    /** Sent by the screen so that a double click records one entry. */
+    idempotencyKey?: string | null;
     /** The bill being settled by this deduction; otherwise it is kept on account. */
     billReferenceId?: string | null;
   }
@@ -144,11 +156,15 @@ export function recordTds(
       cashBankAccountId: ledger.id,
       partyId: input.partyId,
       amountPaise: taxPaise,
+      idempotencyKey: input.idempotencyKey ? `tds:${input.idempotencyKey}` : undefined,
       narration: `TDS under section ${section.code} on ${baseText}`,
       allocations: input.billReferenceId
         ? [{ allocationType: "against_ref", billReferenceId: input.billReferenceId, amountPaise: taxPaise }]
         : [],
     });
+    // The same save sent twice returns the entry already made.
+    const already = sqliteOf(tdb).prepare("SELECT tax_paise AS t FROM tds_entries WHERE voucher_id = ?").get(voucher.id) as { t: number } | undefined;
+    if (already) return { voucherId: voucher.id, voucherNumber: voucher.voucherNumber, taxPaise: Number(already.t) };
     sqliteOf(tdb)
       .prepare(
         `INSERT INTO tds_entries (id, business_id, voucher_id, kind, party_id, section_code, entry_date, base_paise, tax_paise, created_at)
@@ -177,7 +193,8 @@ function ledgerMovement(db: AppDb, accountId: string, fromDate: string, toDate: 
   const r = sqliteOf(db)
     .prepare(
       `SELECT COALESCE(SUM(jl.debit_paise), 0) AS d, COALESCE(SUM(jl.credit_paise), 0) AS c FROM journal_lines jl
-       JOIN vouchers v ON v.id = jl.voucher_id WHERE jl.account_id = ? AND v.voucher_date >= ? AND v.voucher_date <= ?`
+       JOIN vouchers v ON v.id = jl.voucher_id
+       WHERE jl.account_id = ? AND v.voucher_date >= ? AND v.voucher_date <= ? AND v.status = 'posted' AND jl.is_reversal = 0`
     )
     .get(accountId, fromDate, toDate) as { d: number; c: number };
   return { debitPaise: Number(r.d), creditPaise: Number(r.c) };

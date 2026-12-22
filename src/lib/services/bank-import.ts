@@ -689,6 +689,22 @@ export function listUploadBatches(db: AppDb, businessId: string) {
     }));
 }
 
+/** The kinds of voucher that posting a statement's confirmed lines will make. */
+export function listBatchVoucherTypesToPost(db: AppDb, businessId: string, batchId: string): string[] {
+  const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
+  const rows = sqlite
+    .prepare("SELECT suggested_voucher_type AS t, debit_paise AS d, credit_paise AS c, raw_json AS m FROM bank_rows WHERE business_id = ? AND batch_id = ? AND review_status = 'confirmed'")
+    .all(businessId, batchId) as Array<{ t: string | null; d: number; c: number; m: string | null }>;
+  const kinds = new Set<string>();
+  for (const r of rows) {
+    const byDirection = r.c > 0 ? "receipt" : "payment";
+    kinds.add(r.t ?? byDirection);
+    // A split line posts one receipt or payment for each part.
+    if ((parseBankRowMeta(r.m).splits ?? []).length > 0) kinds.add(byDirection);
+  }
+  return [...kinds];
+}
+
 /** The live vouchers a bank import posted (including each part of a split line). */
 export function listBatchPostedVouchers(db: AppDb, businessId: string, batchId: string): Array<{ id: string; voucherType: string; voucherDate: string }> {
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
@@ -1348,11 +1364,15 @@ export function undoBankBatchImport(
         ...(Array.isArray(meta.postedVoucherIds) ? meta.postedVoucherIds : []),
       ]);
       for (const voucherId of voucherIds) {
+        // A voucher already cancelled (older data) is skipped, so the rest of the import can still be undone.
+        const live = tdb.select({ status: vouchers.status }).from(vouchers).where(eq(vouchers.id, voucherId)).get();
+        if (!live || live.status !== "posted") continue;
         cancelVoucherWithSettlements(tdb, {
           businessId,
           voucherId,
           reason: `Undo bank import batch ${batchId}`,
           actorName: options?.actorName ?? "Owner",
+          fromBankUndo: true,
         });
       }
       if (voucherIds.size > 0) cancelledCount += 1;

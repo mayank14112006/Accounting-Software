@@ -165,6 +165,7 @@ export function runReminders(db: AppDb, businessId: string, today: string, opts:
     "SELECT MAX(run_date) AS d FROM reminder_log WHERE kind = 'after_due' AND (bill_reference_id = ? OR (bill_voucher_id IS NOT NULL AND bill_voucher_id = ?))"
   );
   const linkOf = sqlite.prepare("SELECT token FROM customer_links WHERE party_id = ? AND business_id = ?");
+  const sameDay = sqlite.prepare("SELECT 1 FROM reminder_log WHERE bill_voucher_id = ? AND kind = ? AND run_date = ? LIMIT 1");
   const insert = sqlite.prepare(
     `INSERT OR IGNORE INTO reminder_log (id, business_id, bill_reference_id, bill_voucher_id, ref_number, party_id, kind, run_date, due_date, pending_paise, message, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`
@@ -185,6 +186,8 @@ export function runReminders(db: AppDb, businessId: string, today: string, opts:
       if (schedule.beforeDue) kind = "before_due";
     }
     if (!kind) continue;
+    // Editing a bill gives it a new bill record, so "already prepared today" is asked of the voucher too.
+    if (bill.voucherId && sameDay.get(bill.voucherId, kind, today)) continue;
     const token = (linkOf.get(bill.partyId, businessId) as { token: string } | undefined)?.token;
     const message = buildReminderMessage({
       businessName: biz.name,
@@ -644,7 +647,10 @@ export function getCustomerView(db: AppDb, token: string, today: string): Custom
     .map((b) => ({ refNumber: b.refNumber, refDate: b.refDate, dueDate: b.dueDate, pendingPaise: b.pendingPaise, overdueDays: b.overdueDays }));
   const entries = sqlite
     .prepare(
-      `SELECT v.voucher_date AS date, v.voucher_number AS voucherNumber, COALESCE(v.narration, '') AS narration,
+      // The customer is shown what kind of entry it is, never the business's own notes on it.
+      `SELECT v.voucher_date AS date, v.voucher_number AS voucherNumber,
+              (CASE v.voucher_type WHEN 'sales' THEN 'Invoice' WHEN 'bill_of_supply' THEN 'Invoice' WHEN 'credit_note' THEN 'Credit note' WHEN 'receipt' THEN 'Payment received'
+                WHEN 'payment' THEN 'Payment made' WHEN 'purchase' THEN 'Purchase' WHEN 'debit_note' THEN 'Debit note' ELSE 'Adjustment' END) AS narration,
               jl.debit_paise AS debitPaise, jl.credit_paise AS creditPaise
        FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id
        WHERE jl.account_id = ? AND v.status = 'posted' ORDER BY v.voucher_date DESC, v.created_at DESC LIMIT 50`

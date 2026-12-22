@@ -221,6 +221,7 @@ export function buildGstr1(db: AppDb, businessId: string, period: string): Gstr1
   const cdnur: Array<Record<string, unknown>> = [];
   const nil = new Map<string, { nil: number; expt: number; ngsup: number }>();
 
+  const originalOf = sqlite.prepare("SELECT o.grand_total_paise AS g FROM vouchers n JOIN vouchers o ON o.id = n.reference_voucher_id WHERE n.id = ?");
   for (const d of docs) {
     const isNote = d.voucherType === "credit_note";
     const sign = isNote ? -1 : 1;
@@ -246,7 +247,9 @@ export function buildGstr1(db: AppDb, businessId: string, period: string): Gstr1
     }
     if (d.buckets.filter(taxed).length === 0) continue;
 
-    const large = !registered && d.isInterstate && d.grandTotalPaise > B2CL_LIMIT_PAISE;
+    // A credit note is reported where its invoice was: a small return against a large inter-state invoice is still a "large" note.
+    const judgedOnPaise = isNote ? Number((originalOf.get(d.voucherId) as { g: number } | undefined)?.g ?? d.grandTotalPaise) : d.grandTotalPaise;
+    const large = !registered && d.isInterstate && judgedOnPaise > B2CL_LIMIT_PAISE;
     if (!isNote && registered) {
       addTotals(summary.b2b, t);
       summary.b2b.count++;
@@ -300,19 +303,47 @@ export function buildGstr1(db: AppDb, businessId: string, period: string): Gstr1
     .all(businessId, fromDate, toDate) as Array<{ hsn: string; rate: number; uqc: string; qty: number; taxable: number; igst: number; cgst: number; sgst: number; cess: number }>;
   summary.hsnTaxablePaise = hsnRows.reduce((s, r) => s + Number(r.taxable), 0);
 
-  const issued = sqlite
-    .prepare(
-      `SELECT voucher_type AS type, MIN(voucher_number) AS first, MAX(voucher_number) AS last, COUNT(*) AS total,
-              SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
-       FROM vouchers WHERE business_id = ? AND voucher_type IN ('sales', 'bill_of_supply', 'credit_note')
-         AND voucher_date >= ? AND voucher_date <= ? GROUP BY voucher_type`
-    )
-    .all(businessId, fromDate, toDate) as Array<{ type: string; first: string; last: string; total: number; cancelled: number }>;
   const docName: Record<string, [number, string]> = {
     sales: [1, "Invoices for outward supply"],
     bill_of_supply: [1, "Invoices for outward supply"],
     credit_note: [5, "Credit Note"],
   };
+  // Documents issued: one entry per kind of document, one line per numbering series, each from its
+  // lowest to its highest number (compared as numbers, so INV/10000 comes after INV/9999).
+  const issuedRows = sqlite
+    .prepare(
+      `SELECT voucher_type AS type, voucher_number AS number, status FROM vouchers
+       WHERE business_id = ? AND voucher_type IN ('sales', 'bill_of_supply', 'credit_note') AND voucher_date >= ? AND voucher_date <= ?`
+    )
+    .all(businessId, fromDate, toDate) as Array<{ type: string; number: string; status: string }>;
+  const seriesByDoc = new Map<number, Map<string, { first: string; firstN: number; last: string; lastN: number; total: number; cancelled: number }>>();
+  for (const r of issuedRows) {
+    const docNum = docName[r.type]?.[0] ?? 1;
+    const digits = /(\d+)$/.exec(r.number);
+    const prefix = digits ? r.number.slice(0, r.number.length - digits[1]!.length) : r.number;
+    const n = digits ? Number(digits[1]) : 0;
+    const series = seriesByDoc.get(docNum) ?? new Map();
+    const s = series.get(prefix) ?? { first: r.number, firstN: n, last: r.number, lastN: n, total: 0, cancelled: 0 };
+    if (n < s.firstN) {
+      s.first = r.number;
+      s.firstN = n;
+    }
+    if (n > s.lastN) {
+      s.last = r.number;
+      s.lastN = n;
+    }
+    s.total += 1;
+    if (r.status === "cancelled") s.cancelled += 1;
+    series.set(prefix, s);
+    seriesByDoc.set(docNum, series);
+  }
+  const issued = [...seriesByDoc.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([docNum, series]) => ({
+      docNum,
+      docType: docNum === 5 ? "Credit Note" : "Invoices for outward supply",
+      series: [...series.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, s]) => s),
+    }));
 
   const json: Record<string, unknown> = {
     gstin: biz?.gstin ?? "",
@@ -335,10 +366,10 @@ export function buildGstr1(db: AppDb, businessId: string, period: string): Gstr1
       })),
     },
     doc_issue: {
-      doc_det: issued.map((r) => ({
-        doc_num: docName[r.type]?.[0] ?? 1,
-        doc_typ: docName[r.type]?.[1] ?? "Invoices for outward supply",
-        docs: [{ num: 1, from: r.first, to: r.last, totnum: Number(r.total), cancel: Number(r.cancelled), net_issue: Number(r.total) - Number(r.cancelled) }],
+      doc_det: issued.map((d) => ({
+        doc_num: d.docNum,
+        doc_typ: d.docType,
+        docs: d.series.map((s, i) => ({ num: i + 1, from: s.first, to: s.last, totnum: s.total, cancel: s.cancelled, net_issue: s.total - s.cancelled })),
       })),
     },
   };

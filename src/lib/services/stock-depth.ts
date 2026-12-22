@@ -1,5 +1,5 @@
 import { sqliteOf, type AppDb } from "@/db/index.ts";
-import { newId } from "../accounting/engine.ts";
+import { assertPeriodOpen, newId, writeAuditLog } from "../accounting/engine.ts";
 import { assertValidIsoDate } from "../accounting/dates.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
 import { assertQtyInRange } from "../accounting/limits.ts";
@@ -260,8 +260,12 @@ export function createGodownTransfer(
   input: { transferDate: string; itemId: string; batchNo?: string | null; fromGodown: string; toGodown: string; qtyMilli: number; note?: string | null }
 ): string {
   assertValidIsoDate(input.transferDate, "Date");
-  const from = godownKey(input.fromGodown);
-  const to = godownKey(input.toGodown);
+  assertPeriodOpen(db, businessId, input.transferDate);
+  // The godown's own spelling is used, so "shop" and "Shop" are always the same godown.
+  const names = listGodowns(db, businessId).map((g) => g.name);
+  const own = (typed: string) => names.find((n) => n.toLowerCase() === typed.toLowerCase()) ?? typed;
+  const from = own(godownKey(input.fromGodown));
+  const to = own(godownKey(input.toGodown));
   if (from.toLowerCase() === to.toLowerCase()) throw new ValidationError("Choose two different godowns.");
   if (!Number.isInteger(input.qtyMilli) || input.qtyMilli <= 0) throw new ValidationError("Enter a quantity greater than zero.");
   assertQtyInRange(input.qtyMilli, "Quantity");
@@ -288,6 +292,13 @@ export function createGodownTransfer(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(id, businessId, input.transferDate, input.itemId, batchNo, from, to, input.qtyMilli, cleanName(input.note).slice(0, 300) || null, new Date().toISOString());
+  writeAuditLog(db, {
+    businessId,
+    entityType: "stock_setup",
+    entityId: id,
+    action: "create",
+    reason: `Moved ${(input.qtyMilli / 1000).toLocaleString("en-IN")} of ${item.name}${batchNo ? ` (batch ${batchNo})` : ""} from ${from} to ${to}`,
+  });
   return id;
 }
 

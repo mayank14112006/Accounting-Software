@@ -173,6 +173,10 @@ export function checkTeamLogin(username: string, password: string, db?: AppDb): 
   return verifyPassword(password, row.password_hash) ? toUser(row) : null;
 }
 
+export function teamUsernameExists(username: string, db?: AppDb): boolean {
+  return Boolean(control(db).prepare("SELECT 1 FROM app_users WHERE LOWER(username) = ?").get((username ?? "").trim().toLowerCase()));
+}
+
 export function actorOf(user: TeamUser): Actor {
   return { userId: user.id, name: user.name, role: user.role, permissions: user.permissions };
 }

@@ -1,6 +1,8 @@
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
-import { can, permissionForVoucherType } from "@/lib/permissions.ts";
+import { can, maySeeCosts, permissionForVoucherType } from "@/lib/permissions.ts";
+import { withoutLineCosts } from "@/lib/services/voucher-api.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getVoucherDetail } from "@/lib/services/vouchers.ts";
@@ -34,10 +36,11 @@ export default async function VoucherPrintPage({
       voucher={detail.voucher}
       business={detail.business}
       party={detail.party}
-      lines={detail.lines}
+      lines={maySeeCosts(pageActor()) ? detail.lines : withoutLineCosts(detail.lines)}
       initialPrintPrefs={initialPrintPrefs}
       savedTemplates={resolvePrintTemplates(db, businessId, detail.voucher.voucherType, detail.voucher.partyId)}
       pendingPaise={getVoucherSettlement(db, detail.voucher.id)?.pendingPaise ?? null}
+      features={(({ gst, batches, godowns, discounts }) => ({ gst, batches, godowns, discounts }))(getFeatureSwitches(db, businessId))}
     />
   );
 }

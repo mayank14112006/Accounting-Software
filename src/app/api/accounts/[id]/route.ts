@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { updateLedgerAccount } from "@/lib/services/masters.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayEnterOpeningBalance, requireApiAuth } from "@/lib/api-utils.ts";
 
 const patchSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
@@ -22,6 +22,7 @@ export async function PATCH(req: NextRequest,
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = patchSchema.parse(await req.json());
+    if (body.openingBalancePaise !== undefined || body.openingBalanceSide !== undefined) assertMayEnterOpeningBalance(db, businessId);
     return NextResponse.json({ account: updateLedgerAccount(db, businessId, id, body) });
   } catch (error) {
     return apiErrorResponse(error);

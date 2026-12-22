@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { createBankAccount, listBankAccounts } from "@/lib/services/bank-import.ts";
-import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayEnterOpeningBalance, requireApiAuth } from "@/lib/api-utils.ts";
 
 const createBankSchema = z.object({
   bankName: z.string().trim().min(2, "Bank name is required").max(80),
@@ -34,6 +34,7 @@ export async function POST(req: NextRequest) {
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
     const body = createBankSchema.parse(await req.json());
+    if ((body.openingBalancePaise ?? 0) !== 0) assertMayEnterOpeningBalance(db, businessId);
     const bankAccount = createBankAccount(db, businessId, body);
     return NextResponse.json({ bankAccount }, { status: 201 });
   } catch (error) {

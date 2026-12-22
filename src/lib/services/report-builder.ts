@@ -84,6 +84,14 @@ const DATASETS: Record<Dataset, { label: string; from: string; types: string[]; 
   },
 };
 
+/** Receipts, payments, journals and contras together are the day book, which needs access to the accounts reports. */
+const ACCOUNTS_ONLY_TYPES = ["receipt", "payment", "journal", "contra"];
+
+/** True when a report reads kinds of entry that only someone with the accounts reports may see. */
+export function definitionNeedsAccountsAccess(def: Pick<ReportDefinition, "filters">): boolean {
+  return def.filters.voucherTypes.some((t) => ACCOUNTS_ONLY_TYPES.includes(t));
+}
+
 export const VOUCHER_TYPE_NAMES: Record<string, string> = {
   sales: "Sales invoices",
   bill_of_supply: "Bills of supply",
@@ -125,11 +133,12 @@ function fieldsFor(dataset: Dataset, features: FeatureSwitches): FieldDef[] {
 }
 
 /** What the builder screen offers, with switched-off features left out. */
-export function getBuilderOptions(features: FeatureSwitches) {
+export function getBuilderOptions(features: FeatureSwitches, opts: { accountsAccess?: boolean } = {}) {
+  const offered = (t: string) => opts.accountsAccess !== false || !ACCOUNTS_ONLY_TYPES.includes(t);
   return (Object.keys(DATASETS) as Dataset[]).map((key) => ({
     key,
     label: DATASETS[key].label,
-    voucherTypes: DATASETS[key].types.map((t) => ({ key: t, label: VOUCHER_TYPE_NAMES[t]! })),
+    voucherTypes: DATASETS[key].types.filter(offered).map((t) => ({ key: t, label: VOUCHER_TYPE_NAMES[t]! })),
     defaultTypes: DATASETS[key].defaultTypes,
     fields: fieldsFor(key, features).map((f) => ({ key: f.key, label: f.label, kind: f.kind, measure: Boolean(f.measure), groupable: Boolean(f.groupable), groupOnly: Boolean(f.groupOnly) })),
   }));

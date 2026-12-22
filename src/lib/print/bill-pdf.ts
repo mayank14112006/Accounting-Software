@@ -117,6 +117,9 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
     y += 6;
   }
 
+  // A bill that carries no GST at all (GST switched off, or nothing taxable) prints without the GST
+  // columns. A bill entered with GST always prints them, whatever the switch says now.
+  const showGst = v.cgstTotalPaise + v.sgstTotalPaise + v.igstTotalPaise + v.cessTotalPaise > 0 || lines.some((l) => Boolean(l.hsnSac) || l.gstRateBps > 0);
   // Item table. Column right edges for the figures, left edges for the words.
   const cols = { no: LEFT + 2, item: LEFT + 24, hsn: 270, qty: 345, rate: 405, gst: 445, taxable: 500, total: RIGHT - 2 };
   const tableHead = () => {
@@ -124,11 +127,11 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
     const ty = y + 11;
     doc.text(cols.no, ty, "#", { size: 8, bold: true });
     doc.text(cols.item, ty, "Item", { size: 8, bold: true });
-    doc.text(cols.hsn, ty, "HSN/SAC", { size: 8, bold: true });
+    if (showGst) doc.text(cols.hsn, ty, "HSN/SAC", { size: 8, bold: true });
     doc.text(cols.qty, ty, "Qty", { size: 8, bold: true, align: "right" });
     doc.text(cols.rate, ty, "Rate", { size: 8, bold: true, align: "right" });
-    doc.text(cols.gst, ty, "GST", { size: 8, bold: true, align: "right" });
-    doc.text(cols.taxable, ty, "Taxable", { size: 8, bold: true, align: "right" });
+    if (showGst) doc.text(cols.gst, ty, "GST", { size: 8, bold: true, align: "right" });
+    if (showGst) doc.text(cols.taxable, ty, "Taxable", { size: 8, bold: true, align: "right" });
     doc.text(cols.total, ty, "Total", { size: 8, bold: true, align: "right" });
     y += 16;
   };
@@ -147,11 +150,11 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
     const ty = y + 12;
     doc.text(cols.no, ty, String(l.lineNo), { size: 9 });
     nameLines.forEach((t, i) => doc.text(cols.item, ty + i * 11, t, { size: 9 }));
-    doc.text(cols.hsn, ty, fitText(l.hsnSac ?? "", 50, 9), { size: 9 });
+    if (showGst) doc.text(cols.hsn, ty, fitText(l.hsnSac ?? "", 50, 9), { size: 9 });
     doc.text(cols.qty, ty, `${formatQty(l.qtyMilli)}${l.unitCode ? ` ${l.unitCode}` : ""}`, { size: 9, align: "right" });
     doc.text(cols.rate, ty, formatRate(l.rateTenK), { size: 9, align: "right" });
-    doc.text(cols.gst, ty, formatBps(l.gstRateBps), { size: 9, align: "right" });
-    doc.text(cols.taxable, ty, money(l.taxableValuePaise), { size: 9, align: "right" });
+    if (showGst) doc.text(cols.gst, ty, formatBps(l.gstRateBps), { size: 9, align: "right" });
+    if (showGst) doc.text(cols.taxable, ty, money(l.taxableValuePaise), { size: 9, align: "right" });
     doc.text(cols.total, ty, money(l.lineTotalPaise), { size: 9, bold: true, align: "right" });
     y += rowH;
     doc.line(LEFT, y, RIGHT, y, { gray: 0.85 });
@@ -163,7 +166,7 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
   const before = meta.charges.filter((c) => c.timing === "before_tax");
   if (before.length > 0) totalRows.push(["Items", money(itemsTaxable)]);
   for (const c of before) totalRows.push([c.effect === "deduct" ? `Less: ${c.name}` : c.name, `${c.effect === "deduct" ? "-" : ""}${money(c.amountPaise)}`]);
-  totalRows.push(["Taxable value", money(v.taxableTotalPaise)]);
+  if (showGst) totalRows.push(["Taxable value", money(v.taxableTotalPaise)]);
   if (v.cgstTotalPaise > 0) totalRows.push(["CGST", money(v.cgstTotalPaise)]);
   if (v.sgstTotalPaise > 0) totalRows.push(["SGST", money(v.sgstTotalPaise)]);
   if (v.igstTotalPaise > 0) totalRows.push(["IGST", money(v.igstTotalPaise)]);

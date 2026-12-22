@@ -272,8 +272,11 @@ export async function extractPdfLines(buffer: Buffer, password?: string): Promis
       password: password || undefined,
       useSystemFonts: true,
     }).promise;
+    // A statement longer than can be read here is not read in part: a partly read statement could
+    // still pass its balance check and silently lose its last pages.
+    if (tooLongToReadWithoutHelp(doc.numPages)) return [];
     const out: PdfLine[] = [];
-    for (let p = 1; p <= Math.min(doc.numPages, 60); p++) {
+    for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
       const content = await page.getTextContent();
       const byY = new Map<number, PdfLineCell[]>();
@@ -307,4 +310,10 @@ export async function extractPdfLines(buffer: Buffer, password?: string): Promis
   } catch {
     return null;
   }
+}
+
+/** The most pages of a PDF statement that are read here; a longer one goes to the other reader or is split by the user. */
+export const MAX_STATEMENT_PAGES = 60;
+export function tooLongToReadWithoutHelp(pages: number): boolean {
+  return pages > MAX_STATEMENT_PAGES;
 }

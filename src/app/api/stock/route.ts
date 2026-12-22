@@ -13,7 +13,7 @@ import {
   postStockCount,
   setGodownActive,
 } from "@/lib/services/stock-depth.ts";
-import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
@@ -80,4 +80,14 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Each action below is written to the edit log once it has succeeded. */
+const ACTION_WORDS: Record<string, string> = { createGodown: "Godown added", setGodownActive: "Godown switched on or off", deleteTransfer: "Godown transfer taken back" };
+
+export async function POST(req: NextRequest) {
+  const copy = req.clone() as NextRequest;
+  const res = await handlePost(req);
+  if (res.status < 300) await logApiAction(new NextRequest(copy), "stock_setup", ACTION_WORDS);
+  return res;
 }

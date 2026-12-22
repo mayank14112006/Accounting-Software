@@ -204,7 +204,8 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
   if (p === "/api/items") return read ? "any" : ["items"];
   if (startsWith(p, "/api/items")) return ["items"];
   if (p === "/api/parties") return read ? "any" : ["parties"];
-  if (/^\/api\/parties\/[^/]+\/open-bills$/.test(p)) return read ? "any" : null;
+  // A party's unpaid bills: for those who enter vouchers, look after parties, or collect money.
+  if (/^\/api\/parties\/[^/]+\/open-bills$/.test(p)) return read ? [...VOUCHER_PERMISSIONS, "parties", "collect", "uploads"] : null;
   if (/^\/api\/parties\/[^/]+\/statement-pdf$/.test(p)) return ["collect"];
   if (startsWith(p, "/api/parties")) return ["parties"];
   if (p === "/api/pricing") return read ? "any" : ["settings", "items"];

@@ -198,6 +198,10 @@ export function updateLedgerAccount(
     .from(accounts)
     .where(and(eq(accounts.id, accountId), eq(accounts.businessId, businessId)))
     .get();
+  // A party's opening balance is a journal with a bill behind it; it is changed on the party, never here.
+  if (existing && existing.isPartyLedger === 1 && (input.openingBalancePaise !== undefined || input.openingBalanceSide !== undefined)) {
+    throw new ValidationError("This ledger belongs to a party. Change its opening balance on the party's own screen.");
+  }
   if (!existing) throw new NotFoundError("Ledger not found.");
 
   const nextName = input.name?.trim() || existing.name;

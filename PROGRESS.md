@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Review pass 2** — Complete (23 faults reported, 21 fixed with tests, 2 recorded as known limits; 32/32 test files / 202/202 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Review pass 1** — Complete (27 faults found and fixed, each with a test; 31/31 test files / 187/187 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Stage 10: Trade packs** — Complete (31/31 test files / 174/174 tests including a 650-operation invariant run with three packs applied part-way, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px). All ten stages of the round-4 plan are built. Next: the review passes.
 - **Stage 9: Insight and automation** — Complete (30/30 test files / 166/166 tests including a 650-operation invariant run with cost centres, rule runs and report runs, `tsc --noEmit` 0 errors, `next build` clean, production-build browser run on desktop and 390 px against 10,000 vouchers).
@@ -315,6 +316,35 @@ Project build status across phases.
   - Checked on the running production build with 10,000 vouchers: a reports-only user got the sales register (200) but was refused Profit & Loss by its plain and its disguised address and the disguised Excel download (403); a billing user was refused the print page of a purchase bill, an opening balance (plain message), and the counter settings; a "preview only" receipt returned no warnings and the number of receipts stayed at 944; a party's phone number could still be saved by the billing user. With Stock and GST switched off in the test company, the Items screen showed only Name, Sale Rate and Actions, the item's stock ledger gave "not found", and both downloads were refused; both were switched back on. Uploads, reminders and interest pages answered in 37 to 118 ms.
   - **Not tested in a browser:** the own fields on the uploaded-bill review screen (no uploaded bill was waiting in the test data; covered by a new Vitest test of the posting); the name lock on the sign-in page; a restore with a damaged company file (both covered by Vitest).
 
+- **Review pass 2** (two fresh independent reviewers: one re-checked the pass-1 fixes and every address for access gaps, one read Stages 2 to 7, which had not been independently reviewed before; each fault got a test first):
+  - 23 faults were reported. 21 were fixed; 2 were kept as they are and are now written down as known limits (see "Known limits after review pass 2").
+  - **Access (10 reported, all fixed):**
+    - The whole-books Tally export could be had through any report's address by adding "format=xml". It now answers only at its own address.
+    - Opening balances could still be entered through the opening-balances file, the ledger list and a new bank account. All three now make the same check; a party's opening balance can no longer be changed through the ledger list at all.
+    - The sign-in counter for a name could be cleared, or the owner locked out, by claiming an address that looked like a name. Addresses and names are now kept apart, and made-up names share one counter.
+    - A save sent again with an old key could change another voucher's cost centre or order link. A repeat now changes nothing, and a key typed by a person can never name one of the app's own postings.
+    - Posting an uploaded statement or bill, TDS, recurring invoices and interest needed only the upload or screen permission. Each now also needs the permission for the kind of entry it posts.
+    - The cost of goods on each line reached people who may not see costs (voucher screen, its address and the print page). It is now blanked for them.
+    - The report builder let someone with "other reports" list receipts, payments, journals and contras (the day book). Those kinds now need the accounts reports.
+    - Any signed-in person could read a party's unpaid bills and the full ledger list with opening balances. Both now need a fitting permission.
+    - A restore skipped a company file that was damaged at its start, and did not notice a company file missing from the backup. Both now stop the restore with nothing replaced.
+    - Smaller ones: a bill started from a document of the other side (sales or purchase) is refused; moving settled receipts to "on account" while cancelling needs the receipts permission; reopening a closed year needs the "older entries" permission; the customer's view-only page shows the kind of entry, never the business's own notes.
+  - **Stages 2 to 7 (13 reported, 11 fixed):**
+    - Cancelling a voucher that came from a bank statement left its line marked "posted" (against invariant 5), and "Undo import" then failed for the whole statement. The line now goes back to be reviewed; one part of a split line cannot be cancelled alone; undo skips vouchers already cancelled.
+    - A PDF statement longer than 60 pages was read in part and could still pass its balance check. It is no longer read in part.
+    - The TDS report counted a cancelled entry as deducted and deposited, a TDS payment could be edited so the report no longer matched the ledger, and a double click recorded two entries. All three fixed.
+    - GSTR-1: "documents issued" compared numbers as words (INV/10000 before INV/9999) and merged series; a small credit note against a large inter-state invoice was put with small sales. Both fixed.
+    - A reminder could be queued twice in one day when the bill was edited in between.
+    - The expired-batch guard missed a batch typed with different capitals, and a later expiry typed on a sales return could make an expired batch sellable.
+    - A godown transfer kept the godown's name as typed ("shop" beside "Shop"), ignored a locked period and wrote no edit-log entry.
+    - GSTR-2B: "25-26/007" did not match "25-26/7", and "1/23" could match "12/3".
+    - A print layout with every column unticked printed no item table; a chosen layout still printed columns of a switched-off feature; the bill PDF always printed GST columns. Fixed (a bill entered with GST still prints them).
+    - The printed UPI code asked for the whole bill even when part was paid, and appeared on purchase bills and credit notes.
+    - Settings and document actions (godowns, quotations and orders, price lists and schemes, print layouts, reminder schedule, interest rate, recurring invoices, customer links, counter ledgers, TDS rates) wrote nothing to the edit log. Each now writes an entry naming the person.
+  - Checks run: `npm test` 32/32 files, 202/202 tests (15 new tests for these faults); `tsc --noEmit` 0 errors; `next build` clean.
+  - Confirmed on the running production build: a reports-only user got 403 for the Tally export, a builder report with journals, a party's unpaid bills and the full ledger list, and 200 for a builder report of sales; the cost of goods on a sale read 0 for the billing user and ₹660.00 for the owner; a billing user was refused posting a statement and charging interest; three wrong passwords sent with a claimed address of "name:owner" did not stop the owner signing in; adding a price list wrote "Owner | Price lists and schemes | Price list added: Review Wholesale" to the edit log.
+  - **Not tested in a browser:** the bank-line release, the GSTR-1 document list, the print-layout fallbacks and the restore refusals (each covered by a new Vitest test).
+
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
 
@@ -336,6 +366,13 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits after review pass 2
+- Interest on an overdue bill is worked out on what is still unpaid on the day it is charged, for all the days since the due date (or since interest was last charged). A part-payment made during those days therefore lowers the interest for the whole stretch. This was pointed out in review and left as it is, because it never charges more than is owed; charge interest before recording a large part-payment if the earlier balance should count.
+- A PDF bank statement that prints no opening-balance line is read by working the opening balance out from the first line, so the balance check cannot catch a first line read the wrong way round. Check the first line of such a statement on the review screen. A PDF statement of more than 60 pages is not read without the AI reader; split it or use the CSV or Excel file.
+- A voucher posted from one part of a split bank line cannot be cancelled on its own; undo the import to cancel all parts together.
+- The payment or receipt behind a TDS entry cannot be edited; cancel it and record it again.
+- The edit-log entry for a settings or document action is written just after the action succeeds; if the app stopped in that instant the action would stand without its entry. Vouchers, cancellations and edits are logged inside the same step as the change itself.
 
 ### Known limits after review pass 1
 - Sign-in is slowed in two ways: 5 wrong passwords from one address lock that address for 15 minutes, and 30 wrong passwords for one sign-in name lock that name for 15 minutes. Someone on the same network could therefore keep the owner's name locked by guessing on purpose; a person already signed in is not affected, and the password reset command still works.

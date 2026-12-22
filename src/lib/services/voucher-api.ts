@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { postJournalVoucher } from "../accounting/engine.ts";
 import { isValidIsoDate } from "../accounting/dates.ts";
 import { ValidationError } from "../accounting/errors.ts";
@@ -128,8 +128,29 @@ export const createVoucherSchema = z.object({
 
 export type CreateVoucherBody = z.infer<typeof createVoucherSchema>;
 
+/** The stored form of a key sent with a save from a screen. */
+export function userIdempotencyKey(key: string): string {
+  return key.startsWith("ui:") ? key : `ui:${key}`;
+}
+
+/** Leaves out what goods cost (the cost of goods sold on each line) for someone who may not see costs. */
+export function withoutLineCosts<T extends { cogsPaise?: number | null }>(lines: readonly T[]): T[] {
+  return lines.map((l) => ({ ...l, cogsPaise: 0 }));
+}
+
 /** Posts a voucher from a checked request body. Returns what the address answers with. */
-export function postVoucherBody(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+export function postVoucherBody(db: AppDb, businessId: string, input: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+  // A key sent by a person is kept apart from the keys the app makes for its own postings (uploads,
+  // bank lines, recurring invoices), so it can never name one of those vouchers.
+  const body: CreateVoucherBody = input.idempotencyKey ? { ...input, idempotencyKey: userIdempotencyKey(input.idempotencyKey) } : input;
+  if (body.idempotencyKey && !body.previewWarnings) {
+    const earlier = sqliteOf(db).prepare("SELECT voucher_type AS t FROM vouchers WHERE idempotency_key = ? AND business_id = ?").get(body.idempotencyKey, businessId) as { t: string } | undefined;
+    if (earlier) {
+      // The same save sent twice: answer with the voucher already made and change nothing about it.
+      if (earlier.t !== body.voucherType) throw new ValidationError("This entry was already saved. Open it from the list instead of saving it again.");
+      return postVoucherBodyInner(db, businessId, { ...body, sourceDocId: null });
+    }
+  }
   if (!body.costCentreId || body.previewWarnings) return postVoucherBodyInner(db, businessId, body);
   let result: { status: number; json: Record<string, unknown> } | null = null;
   withVoucherCostCentre(db, businessId, body.costCentreId, (t) => {

@@ -1314,6 +1314,41 @@ export function createReceiptOrPayment(
  * Blocks cancelling an invoice/bill that has live receipts or notes allocated against it
  * unless `detachAllocations` is true (in which case those allocations move to on-account).
  */
+/**
+ * A bank line marked "posted" must always have a live voucher behind it. When the voucher of a
+ * bank line is cancelled, the line goes back to be reviewed. One part of a split line cannot be
+ * cancelled on its own, because the line would then be half posted.
+ */
+function releaseBankLineOf(db: AppDb, businessId: string, voucherId: string): void {
+  const sqlite = (db as unknown as { $client?: import("better-sqlite3").Database; session?: { client?: import("better-sqlite3").Database } });
+  const conn = sqlite.$client ?? sqlite.session?.client;
+  if (!conn) return;
+  const row = conn
+    .prepare(
+      `SELECT id, batch_id AS batchId, posted_voucher_id AS v, raw_json AS m FROM bank_rows
+       WHERE business_id = ? AND review_status = 'posted' AND (posted_voucher_id = ? OR raw_json LIKE ?) LIMIT 1`
+    )
+    .get(businessId, voucherId, `%${voucherId}%`) as { id: string; batchId: string; v: string | null; m: string | null } | undefined;
+  if (!row) return;
+  let parts: string[] = [];
+  try {
+    const meta = JSON.parse(row.m ?? "{}") as { postedVoucherIds?: unknown };
+    parts = Array.isArray(meta.postedVoucherIds) ? meta.postedVoucherIds.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    parts = [];
+  }
+  const all = new Set<string>([...(row.v ? [row.v] : []), ...parts]);
+  if (!all.has(voucherId)) return;
+  if (all.size > 1) {
+    throw new ValidationError("This entry is one part of a split bank line. Undo the import on the Upload screen to cancel all its parts together.");
+  }
+  const now = new Date().toISOString();
+  conn.prepare("UPDATE bank_rows SET review_status = 'pending', posted_voucher_id = NULL, updated_at = ? WHERE id = ?").run(now, row.id);
+  conn
+    .prepare("UPDATE upload_batches SET posted_rows = MAX(0, posted_rows - 1), status = CASE WHEN status = 'posted' THEN 'partial_posted' ELSE status END, updated_at = ? WHERE id = ?")
+    .run(now, row.batchId);
+}
+
 export function cancelVoucherWithSettlements(
   db: AppDb,
   input: {
@@ -1322,10 +1357,13 @@ export function cancelVoucherWithSettlements(
     reason?: string;
     actorName?: string;
     detachAllocations?: boolean;
+    /** Set by the bank-import undo, which resets its own lines. */
+    fromBankUndo?: boolean;
   }
 ) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
+    if (!input.fromBankUndo) releaseBankLineOf(tdb, input.businessId, input.voucherId);
     const allocs = tdb
       .select()
       .from(billAllocations)

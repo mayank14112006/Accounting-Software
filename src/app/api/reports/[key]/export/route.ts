@@ -29,7 +29,6 @@ export async function GET(req: NextRequest,
     const isAging = key === "outstanding-receivable" || key === "outstanding-payable";
     const fromDate = req.nextUrl.searchParams.get("fromDate") || fy.startDate;
     const toDate = req.nextUrl.searchParams.get("toDate") || (isAging ? getTodayIST() : fy.endDate);
-    const format = req.nextUrl.searchParams.get("format") ?? "xlsx";
 
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
@@ -39,7 +38,8 @@ export async function GET(req: NextRequest,
       return NextResponse.json({ error: "This report is switched off in Settings > Customise > Features." }, { status: 404 });
     }
 
-    if (key === "tally-xml" || format === "xml") {
+    // The whole-books export is reached only by its own address, which has its own rule.
+    if (key === "tally-xml") {
       const xml = buildTallyXmlExport(db, businessId, fromDate, toDate);
       return new NextResponse(xml, {
         status: 200,

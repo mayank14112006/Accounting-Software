@@ -1,3 +1,4 @@
+import { permissionForVoucherType } from "@/lib/permissions.ts";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db/index.ts";
@@ -9,7 +10,7 @@ import { listTdsSections, recordTds, saveTdsSection, setupTcsCharge, tdsVoucherT
 import { closeFinancialYear, listFinancialYears, reopenFinancialYear } from "@/lib/services/year-end.ts";
 import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { ValidationError } from "@/lib/accounting/errors.ts";
-import { apiErrorResponse, assertMayPostWithoutApproval, requireApiAuth } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCan, assertMayPostWithoutApproval, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 
 /** A switched-off feature is off here too, not only on the screens. */
 function requireSwitch(on: boolean, name: string) {
@@ -28,6 +29,7 @@ const bodySchema = z.discriminatedUnion("action", [
     basePaise: z.number().int().positive("Enter the amount the tax is worked out on."),
     taxPaise: z.number().int().positive().optional().nullable(),
     billReferenceId: z.string().optional().nullable(),
+    idempotencyKey: z.string().max(80).optional().nullable(),
   }),
   z.object({
     action: z.literal("saveTdsSection"),
@@ -99,7 +101,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
@@ -111,6 +113,7 @@ export async function POST(req: NextRequest) {
     }
     switch (body.action) {
       case "recordTds":
+        assertCan(permissionForVoucherType(tdsVoucherType(body.kind)));
         assertMayPostWithoutApproval(db, businessId, [tdsVoucherType(body.kind)]);
         return NextResponse.json({ entry: recordTds(db, businessId, body) }, { status: 201 });
       case "saveTdsSection":
@@ -122,10 +125,22 @@ export async function POST(req: NextRequest) {
         closeFinancialYear(db, businessId, body.startDate, getTodayIST());
         return NextResponse.json({ years: listFinancialYears(db, businessId, getTodayIST()) });
       case "reopenYear":
+        // Reopening a closed year lets its entries be changed again, so it needs that permission too.
+        assertCan("editOld");
         reopenFinancialYear(db, businessId, body.startDate);
         return NextResponse.json({ years: listFinancialYears(db, businessId, getTodayIST()) });
     }
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Each action below is written to the edit log once it has succeeded. */
+const ACTION_WORDS: Record<string, string> = { saveTdsSection: "TDS section or rate changed", setupTcs: "TCS charge set up" };
+
+export async function POST(req: NextRequest) {
+  const copy = req.clone() as NextRequest;
+  const res = await handlePost(req);
+  if (res.status < 300) await logApiAction(new NextRequest(copy), "tds_setup", ACTION_WORDS);
+  return res;
 }

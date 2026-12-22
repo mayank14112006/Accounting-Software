@@ -237,16 +237,55 @@ export function normalizePrintTemplateConfig(raw: unknown): PrintTemplateConfig 
 }
 
 /** The columns a bill prints with under a template, in order, with optional widths. */
+export interface PrintFeatureSwitches {
+  gst?: boolean;
+  batches?: boolean;
+  godowns?: boolean;
+  discounts?: boolean;
+}
+
+const COLUMN_FEATURE: Record<string, keyof PrintFeatureSwitches> = {
+  hsn_sac: "gst",
+  gst_pct: "gst",
+  cess: "gst",
+  tax_type: "gst",
+  batch: "batches",
+  mfg: "batches",
+  expiry: "batches",
+  godown: "godowns",
+  discount_pct: "discounts",
+  discount_amt: "discounts",
+};
+
+function columnSwitchedOff(key: string, features?: PrintFeatureSwitches): boolean {
+  const feature = COLUMN_FEATURE[key];
+  return Boolean(feature && features && features[feature] === false);
+}
+
+/**
+ * The amount the printed UPI code asks for: what is still to be received on a sales bill.
+ * Nothing is asked for on a purchase bill or a note, or once the bill is fully paid.
+ */
+export function upiAmountForPrint(voucherType: string, grandTotalPaise: number, pendingPaise: number | null): number | null {
+  if (voucherType !== "sales" && voucherType !== "bill_of_supply") return null;
+  const amount = pendingPaise ?? grandTotalPaise;
+  return amount > 0 ? amount : null;
+}
+
 export function resolvePrintColumns(
   config: PrintTemplateConfig,
   meta: Pick<VoucherMeta, "columns" | "lineFields">,
-  earlierColumns: readonly ColumnSnapshot[]
+  earlierColumns: readonly ColumnSnapshot[],
+  /** Feature switches as they are now. A column chosen in a layout is left out while its feature is off. */
+  features?: PrintFeatureSwitches
 ): Array<ColumnSnapshot & { widthPct: number }> {
   const thermal = isThermalPaper(config.paper);
   if (config.columnsMode === "custom") {
-    return config.columns
-      .filter((c) => c.visible)
+    const chosen = config.columns
+      .filter((c) => c.visible && !columnSwitchedOff(c.key, features))
       .map((c) => ({ key: c.key, label: c.label, widthPct: c.widthPct }));
+    // A layout with nothing ticked would print a bill with no item table; the bill's own columns are used instead.
+    if (chosen.length > 0) return chosen;
   }
   const source = meta.columns ?? earlierColumns;
   return source

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getControlDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace, writeAuditLog } from "@/lib/accounting/engine.ts";
-import { actorOf, checkTeamLogin } from "@/lib/team.ts";
+import { actorOf, checkTeamLogin, teamUsernameExists } from "@/lib/team.ts";
 import { homePathFor } from "@/lib/permissions.ts";
 import {
   AUTH_COOKIE_NAME,
@@ -35,7 +35,8 @@ export async function POST(req: NextRequest) {
     }
 
     const forwarded = req.headers.get("x-forwarded-for");
-    const sourceKey = (forwarded ? forwarded.split(",")[0] : req.headers.get("x-real-ip"))?.trim() || "local";
+    // The address is whatever the caller claims, so it is kept apart from the per-name counters ("src:" against "name:").
+    const sourceKey = `src:${(forwarded ? forwarded.split(",")[0] : req.headers.get("x-real-ip"))?.trim() || "local"}`;
 
     const lock = getLoginLockStatus(db, businessId, sourceKey);
     if (lock.locked) {
@@ -49,7 +50,8 @@ export async function POST(req: NextRequest) {
     const body = loginSchema.parse(await req.json());
     const username = (body.username ?? "").trim().toLowerCase();
     // A second brake that does not depend on where the request says it comes from.
-    const nameKey = nameLockKey(username);
+    // Only real sign-in names get a counter of their own; made-up names share one, so the list cannot be filled with them.
+    const nameKey = nameLockKey(!username || username === "owner" || teamUsernameExists(username, db) ? username : "(unknown)");
     const nameLock = getLoginLockStatus(db, businessId, nameKey);
     if (nameLock.locked) {
       const mins = Math.max(1, Math.ceil(nameLock.retryAfterSeconds / 60));
