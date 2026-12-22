@@ -49,6 +49,7 @@ export const en = {
     settings: "Settings",
     orders: "Quotations & Orders",
     counter: "Counter Billing",
+    collect: "Getting Paid",
     newMenu: "+ New",
     uploadFab: "Upload",
     searchPlaceholder: "Search parties, bills, items...",

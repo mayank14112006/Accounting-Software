@@ -227,7 +227,7 @@ export function InvoicePrintClient({
     });
     const matrix = generateQrMatrix(uri);
     if (!matrix) return null;
-    return { size: matrix.length, path: qrMatrixToSvgPath(matrix) };
+    return { size: matrix.length, path: qrMatrixToSvgPath(matrix), uri };
   }, [business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber]);
 
   const meta = React.useMemo(() => parseVoucherMeta(voucher.metadataJson), [voucher.metadataJson]);
@@ -675,6 +675,9 @@ export function InvoicePrintClient({
                       </svg>
                       <div className="text-[9px] text-slate-600 mt-0.5">
                         {en.vouchers.print.scanToPay}
+                        <a href={qr.uri} className="block underline text-[#0f5c6e]">
+                          Pay by UPI
+                        </a>
                       </div>
                     </div>
                   )}
@@ -744,6 +747,9 @@ export function InvoicePrintClient({
               <path d={qr.path} fill="#000000" />
             </svg>
             <div className="text-[9px]">{en.vouchers.print.scanToPay}</div>
+            <a href={qr.uri} className="text-[9px] underline">
+              Pay by UPI
+            </a>
           </div>
         )}
 

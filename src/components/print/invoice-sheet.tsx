@@ -176,15 +176,14 @@ export function InvoiceSheet({
 
   const qr = React.useMemo(() => {
     if (!b.upiQr || !business.upiId) return null;
-    const matrix = generateQrMatrix(
-      buildUpiPaymentUri({
-        upiId: business.upiId,
-        payeeName: business.name,
-        amountPaise: voucher.grandTotalPaise,
-        note: voucher.voucherNumber,
-      })
-    );
-    return matrix ? { size: matrix.length, path: qrMatrixToSvgPath(matrix) } : null;
+    const uri = buildUpiPaymentUri({
+      upiId: business.upiId,
+      payeeName: business.name,
+      amountPaise: voucher.grandTotalPaise,
+      note: voucher.voucherNumber,
+    });
+    const matrix = generateQrMatrix(uri);
+    return matrix ? { size: matrix.length, path: qrMatrixToSvgPath(matrix), uri } : null;
   }, [b.upiQr, business.upiId, business.name, voucher.grandTotalPaise, voucher.voucherNumber]);
 
   const itemsTaxablePaise = lines.reduce((sum, l) => sum + l.taxableValuePaise, 0);
@@ -434,6 +433,9 @@ export function InvoiceSheet({
                       <path d={qr.path} fill="#000000" />
                     </svg>
                     <div style={{ fontSize: "0.8em", color: "#475569" }}>{en.vouchers.print.scanToPay}</div>
+                    <a href={qr.uri} style={{ fontSize: "0.8em", color: accent, textDecoration: "underline" }}>
+                      Pay by UPI
+                    </a>
                   </div>
                 )}
               </div>
@@ -477,6 +479,9 @@ export function InvoiceSheet({
             <path d={qr.path} fill="#000000" />
           </svg>
           <div style={{ fontSize: "0.8em" }}>{en.vouchers.print.scanToPay}</div>
+          <a href={qr.uri} style={{ fontSize: "0.8em", color: "#000", textDecoration: "underline" }}>
+            Pay by UPI
+          </a>
         </div>
       )}
 

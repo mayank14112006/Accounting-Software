@@ -131,6 +131,68 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       updated_at TEXT NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_behaviour ON voucher_behaviour_configs (business_id, voucher_type)`,
+    // Stage 7: getting paid (reminders, recurring invoices, interest, view-only customer links)
+    `CREATE TABLE IF NOT EXISTS reminder_log (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      bill_reference_id TEXT NOT NULL,
+      bill_voucher_id TEXT,
+      ref_number TEXT NOT NULL,
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      run_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      pending_paise INTEGER NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      channel TEXT,
+      acted_at TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_reminder_log_stage7 ON reminder_log (bill_reference_id, kind, run_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_reminder_log_status_stage7 ON reminder_log (business_id, status, run_date)`,
+    `CREATE TABLE IF NOT EXISTS recurring_invoices (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE RESTRICT,
+      frequency TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      next_date TEXT NOT NULL,
+      end_date TEXT,
+      narration TEXT,
+      lines_json TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_count INTEGER NOT NULL DEFAULT 0,
+      last_voucher_id TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS interest_charges (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      bill_reference_id TEXT NOT NULL,
+      bill_voucher_id TEXT,
+      party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+      from_date TEXT NOT NULL,
+      to_date TEXT NOT NULL,
+      days INTEGER NOT NULL,
+      rate_bps INTEGER NOT NULL,
+      principal_paise INTEGER NOT NULL,
+      interest_paise INTEGER NOT NULL,
+      voucher_id TEXT NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_interest_charges_bill_stage7 ON interest_charges (bill_reference_id, to_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_interest_charges_billv_stage7 ON interest_charges (bill_voucher_id, to_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_reminder_log_billv_stage7 ON reminder_log (bill_voucher_id, kind, run_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_interest_charges_voucher_stage7 ON interest_charges (voucher_id)`,
+    `CREATE TABLE IF NOT EXISTS customer_links (
+      party_id TEXT PRIMARY KEY NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      token TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_links_token_stage7 ON customer_links (token)`,
     // Stage 6: TDS and TCS, year-end closing, and an edit log that cannot be altered
     `CREATE TABLE IF NOT EXISTS tds_sections (
       id TEXT PRIMARY KEY NOT NULL,

@@ -19,6 +19,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
+import { headers } from "next/headers";
+import { getFeatureSwitches } from "@/lib/services/customisation.ts";
+import { getCustomerLinkToken } from "@/lib/services/collect.ts";
+import { SharePdfButton } from "@/components/collect/share-pdf-button";
+import { CustomerLinkControl } from "@/components/collect/customer-link-control";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +64,17 @@ export default async function PartyLedgerPage({
     { side: ledger.closingBalanceSide }
   )}. Thank you.`;
   const waUrl = buildWhatsAppReminderUrl(party.phone, reminderMsg);
+  // Stage 7: sharing a statement as a PDF and the view-only link, when "Getting paid" is on.
+  const gettingPaid = getFeatureSwitches(db, businessId).gettingPaid;
+  let customerLinkUrl: string | null = null;
+  if (gettingPaid) {
+    const token = getCustomerLinkToken(db, businessId, party.id);
+    if (token) {
+      const h = await headers();
+      customerLinkUrl = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host") ?? "localhost"}/p/${token}`;
+    }
+  }
+  const statementQuery = new URLSearchParams(pageQuery).toString();
 
   return (
     <div className="space-y-5">
@@ -88,7 +104,18 @@ export default async function PartyLedgerPage({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {gettingPaid && (
+            <SharePdfButton
+              pdfUrl={`/api/parties/${party.id}/statement-pdf${statementQuery ? `?${statementQuery}` : ""}`}
+              fileName={`Statement_${party.name.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 40)}.pdf`}
+              label="Share statement"
+              message={reminderMsg}
+              subject={`Statement of account from ${businessName}`}
+              phone={party.phone}
+              email={party.email}
+            />
+          )}
           {waUrl && (
             <a href={waUrl} target="_blank" rel="noopener noreferrer">
               <Button variant="outline" size="sm">
@@ -99,6 +126,8 @@ export default async function PartyLedgerPage({
           )}
         </div>
       </div>
+
+      {gettingPaid && <CustomerLinkControl partyId={party.id} partyName={party.name} initialUrl={customerLinkUrl} />}
 
       {/* Balance Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

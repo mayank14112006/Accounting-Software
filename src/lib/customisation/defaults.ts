@@ -70,6 +70,7 @@ export interface FeatureSwitches {
   counterBilling: boolean;
   eInvoice: boolean;
   tds: boolean;
+  gettingPaid: boolean;
 }
 
 export const DEFAULT_FEATURE_SWITCHES: FeatureSwitches = {
@@ -84,6 +85,7 @@ export const DEFAULT_FEATURE_SWITCHES: FeatureSwitches = {
   counterBilling: false,
   eInvoice: false,
   tds: false,
+  gettingPaid: false,
 };
 
 /** Only switches that already change something on screen are offered. */
@@ -102,6 +104,7 @@ export const FEATURE_SWITCH_META: ReadonlyArray<{
   { key: "counterBilling", label: "Counter billing", description: "A fast billing screen for a shop counter: scan or type items, hold and recall a bill, take cash, card and UPI, and see the day's totals by counter." },
   { key: "eInvoice", label: "e-invoice and e-way bill files", description: "On a sales bill to a registered buyer, buttons that make the e-invoice and e-way bill files for you to upload on the government portals. Nothing is sent from this app." },
   { key: "tds", label: "TDS and TCS", description: "Record tax deducted at source, collect TCS on sales as a charge, and see both by section and party." },
+  { key: "gettingPaid", label: "Getting paid", description: "Share bills and statements as PDF files, payment reminders on a schedule, recurring invoices, interest on overdue bills, and a view-only link where a customer sees their own account." },
 ];
 
 export const DEFAULT_VOUCHER_TITLES: Record<string, string> = {

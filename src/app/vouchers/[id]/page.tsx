@@ -39,6 +39,11 @@ export default async function VoucherDetailPage({
       allocations={detail.allocations}
       waUrl={waUrl}
       showGovernmentFiles={getFeatureSwitches(db, businessId).eInvoice}
+      sharePdf={
+        getFeatureSwitches(db, businessId).gettingPaid
+          ? { message: msg, phone: detail.party?.phone ?? null, email: detail.party?.email ?? null }
+          : null
+      }
     />
   );
 }

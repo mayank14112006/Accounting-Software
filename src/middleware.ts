@@ -11,10 +11,21 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
+/** Marks a request as a customer's view-only page. Only this file may set the mark. */
+const PUBLIC_PAGE_HEADER = "x-public-page";
+
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
+  // The mark is always decided here: anything a visitor sends under that name is thrown away,
+  // so no other page can be opened without signing in by forging it.
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.delete(PUBLIC_PAGE_HEADER);
+  if (pathname.startsWith("/p/")) {
+    requestHeaders.set(PUBLIC_PAGE_HEADER, "1");
+    return NextResponse.next({ request: { headers: requestHeaders } });
+  }
   if (isPublicPath(pathname)) {
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
@@ -31,7 +42,7 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  return NextResponse.next();
+  return NextResponse.next({ request: { headers: requestHeaders } });
 }
 
 export const config = {

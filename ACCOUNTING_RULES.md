@@ -154,3 +154,9 @@ Primary groups and standard ledgers seeded automatically:
 - TCS collected on a sale is credited to TCS Payable and is part of what the customer owes.
 - A closed financial year is locked: nothing dated in it can be added, changed or cancelled until it is reopened. Balances and stock are carried forward unchanged.
 - The edit log is written for every create, change, cancel, lock, import and undo, and can never be changed, deleted or switched off.
+
+## 16. Getting Paid (Stage 7)
+
+- Reminders, PDFs and customer links never post to the books.
+- A recurring invoice is an ordinary sales invoice dated on its due date; it is created only when the user asks, once per due date.
+- Interest on an overdue bill = amount still to receive x yearly rate x days / 365, to the nearest paisa, from the due date or the day up to which interest was last charged. It is invoiced to the customer (Dr customer, Cr Interest Received) and becomes an open bill of its own, which carries no further interest.

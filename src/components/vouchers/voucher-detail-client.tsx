@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
 import { GovernmentFiles } from "@/components/vouchers/government-files";
+import { SharePdfButton } from "@/components/collect/share-pdf-button";
 import { amountInWordsINR, formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
 import {
   NUMERIC_COLUMN_KEYS,
@@ -85,6 +86,8 @@ interface VoucherDetailProps {
   waUrl: string | null;
   /** True when the business has switched on e-invoice and e-way bill files. */
   showGovernmentFiles?: boolean;
+  /** Set when "Getting paid" is on: what to say when the bill is shared as a PDF. */
+  sharePdf?: { message: string; phone: string | null; email: string | null } | null;
 }
 
 /** How the line table looked before a bill remembered its own columns. */
@@ -108,6 +111,7 @@ export function VoucherDetailClient({
   allocations,
   waUrl,
   showGovernmentFiles = false,
+  sharePdf = null,
 }: VoucherDetailProps) {
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
@@ -208,6 +212,16 @@ export function VoucherDetailClient({
                 <span>{en.common.print}</span>
               </Button>
             </Link>
+          )}
+          {sharePdf && ["sales", "bill_of_supply", "purchase", "credit_note", "debit_note"].includes(voucher.voucherType) && (
+            <SharePdfButton
+              pdfUrl={`/api/vouchers/${voucher.id}/pdf`}
+              fileName={`${voucher.voucherNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`}
+              message={sharePdf.message}
+              subject={`${voucher.voucherNumber} from us`}
+              phone={sharePdf.phone}
+              email={sharePdf.email}
+            />
           )}
           {showGovernmentFiles &&
             voucher.status === "posted" &&

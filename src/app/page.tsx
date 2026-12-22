@@ -17,15 +17,23 @@ import { getFeatureSwitches } from "@/lib/services/customisation.ts";
 import { getMonthSalesAndPurchases } from "@/lib/services/vouchers.ts";
 import { getOutstandingAgingPaged, getRecentUploadsForDashboard } from "@/lib/services/reports.ts";
 import { getTodayIST } from "@/lib/accounting/dates.ts";
+import { headers } from "next/headers";
+import { ensureDailyReminderRun } from "@/lib/services/collect.ts";
 import { formatDateDDMMYYYY, formatINR, splitDrCr } from "@/lib/accounting/money.ts";
 import { DemoControls } from "@/components/dashboard/demo-controls";
 import { en } from "@/lib/i18n/en";
 
 export const dynamic = "force-dynamic";
 
-export default function HomePage() {
+export default async function HomePage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
+  // Stage 7: the day's payment reminders are prepared the first time the app is opened that day,
+  // and only when "Getting paid" and its reminder schedule are both switched on.
+  if (getFeatureSwitches(db, businessId).gettingPaid) {
+    const h = await headers();
+    ensureDailyReminderRun(db, businessId, getTodayIST(), { baseUrl: `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host") ?? "localhost"}` });
+  }
   const summary = getDashboardSummary(db, businessId);
   const currentYm = getTodayIST().slice(0, 7);
   const monthStats = getMonthSalesAndPurchases(db, businessId, currentYm);

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ClipboardList,
   FileSpreadsheet,
+  HandCoins,
   ScanLine,
   HelpCircle,
   Home,
@@ -58,6 +59,7 @@ const MOBILE_PRIMARY_ITEMS: NavItem[] = [
 /** Screens that appear in the menu only when their feature is switched on in Settings > Customise. */
 const ORDERS_ITEM: NavItem = { href: "/orders", key: "orders", icon: ClipboardList };
 const COUNTER_ITEM: NavItem = { href: "/counter", key: "counter", icon: ScanLine };
+const COLLECT_ITEM: NavItem = { href: "/collect", key: "collect", icon: HandCoins };
 
 const MOBILE_MORE_ITEMS: NavItem[] = [
   SIDEBAR_ITEMS[1]!, // Upload & Review
@@ -87,7 +89,7 @@ export interface AppShellProps {
   initialTheme?: "light" | "dark";
   initialUiMode?: "simple" | "pro";
   /** Optional screens the business has switched on. */
-  features?: { orders: boolean; counterBilling: boolean };
+  features?: { orders: boolean; counterBilling: boolean; gettingPaid?: boolean };
 }
 
 export function AppShell({
@@ -100,6 +102,7 @@ export function AppShell({
   const extraItems: NavItem[] = [
     ...(features?.orders ? [ORDERS_ITEM] : []),
     ...(features?.counterBilling ? [COUNTER_ITEM] : []),
+    ...(features?.gettingPaid ? [COLLECT_ITEM] : []),
   ];
   // Optional screens sit just above Reports and Settings.
   const sidebarItems: NavItem[] = [...SIDEBAR_ITEMS.slice(0, 7), ...extraItems, ...SIDEBAR_ITEMS.slice(7)];

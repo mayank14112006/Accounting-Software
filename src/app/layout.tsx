@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/layout/app-shell";
@@ -39,7 +39,7 @@ export default async function RootLayout({
   let prefs = { locale: "en" as "en" | "hi", theme: "light" as "light" | "dark", uiMode: "simple" as "simple" | "pro" };
   let isAuthenticated = false;
   let needsSetup = true;
-  let menuFeatures = { orders: false, counterBilling: false };
+  let menuFeatures = { orders: false, counterBilling: false, gettingPaid: false };
 
   try {
     const db = getDb();
@@ -48,13 +48,23 @@ export default async function RootLayout({
     fyLabel = workspace.fyLabel;
     prefs = getUiPreferences(db, workspace.businessId);
     const switches = getFeatureSwitches(db, workspace.businessId);
-    menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling };
+    menuFeatures = { orders: switches.orders, counterBilling: switches.counterBilling, gettingPaid: switches.gettingPaid };
     needsSetup = !isOwnerPasswordSet(db, workspace.businessId);
     const cookieStore = await cookies();
     const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
     isAuthenticated = verifySessionToken(db, workspace.businessId, token).ok;
   } catch {
     // Keep defaults if database is not yet initialized
+  }
+
+  // A customer's view-only page has no menu and no sign-in; the page itself checks its link.
+  const isPublicPage = (await headers()).get("x-public-page") === "1";
+  if (isPublicPage) {
+    return (
+      <html lang="en" data-theme="light" className={inter.variable}>
+        <body>{children}</body>
+      </html>
+    );
   }
 
   return (

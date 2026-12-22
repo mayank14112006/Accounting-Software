@@ -159,7 +159,7 @@ export function assertAllInvariants(db: TestDb, sqlite: TestSqlite): void {
   const stockSummary = listItems(db, BIZ)
     .filter((i) => i.itemType === "goods")
     .reduce((s, i) => s + i.stockValuePaise, 0);
-  expect(-ledgerNetCredit(sqlite, stockAcc.id), "stock ledger vs stock summary").toBe(stockSummary);
+  expect(0 - ledgerNetCredit(sqlite, stockAcc.id), "stock ledger vs stock summary").toBe(stockSummary);
 
   // 3. Per party: ledger = open bills -/+ advances and on-account amounts
   for (const p of db.select().from(parties).where(eq(parties.businessId, BIZ)).all()) {
