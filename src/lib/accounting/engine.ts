@@ -715,6 +715,7 @@ export function cancelVoucher(
     voucherId: string;
     reason?: string;
     actorName?: string;
+    confirmNegativeStock?: boolean;
   }
 ) {
   return db.transaction((tx) => {
@@ -784,6 +785,7 @@ export function cancelVoucher(
       for (const itemId of itemIds) {
         const recalc = recalculateAndPersistItemStock(tdb, input.businessId, itemId, {
           fromDate: minDateByItem.get(itemId),
+          confirmNegativeStock: input.confirmNegativeStock,
         });
         syncStockJournalLinesForItem(tdb, input.businessId, itemId, recalc.changedVoucherIds);
       }
@@ -835,7 +837,13 @@ export function recalculateAndPersistItemStock(
   db: AppDb,
   businessId: string,
   itemId: string,
-  options?: { fromDate?: string }
+  options?: {
+    fromDate?: string;
+    /** The user's "yes, go negative", for a business whose policy is Warn. */
+    confirmNegativeStock?: boolean;
+    /** The lowest stock this item reached before the change, when rows were removed before this call (an edit). */
+    priorFloorMilli?: number;
+  }
 ): {
   finalQtyMilli: number;
   finalValuePaise: number;
@@ -936,6 +944,28 @@ export function recalculateAndPersistItemStock(
     initialState
   );
 
+  // Round 6 A2: the one place that decides whether stock may go below zero. Every route that moves
+  // stock ends here, inside its own save, so the server decides and not the screen. The lowest
+  // point the item reaches from the entry's date onward is compared with the lowest point it
+  // reached before: a save that takes stock further below zero is refused (Block), or needs the
+  // user's "yes, go negative" (Warn). Books that were already negative can still be corrected.
+  const floorBefore = Math.min(options?.priorFloorMilli ?? 0, initialState?.runningQtyMilli ?? 0, ...rows.map((r) => r.runningQtyMilli));
+  const floorAfter = Math.min(initialState?.runningQtyMilli ?? 0, ...recalc.timeline.map((t) => t.runningQtyMilli));
+  if (floorAfter < 0 && floorAfter < floorBefore) {
+    const biz = db.select({ policy: businesses.negativeStockPolicy }).from(businesses).where(eq(businesses.id, businessId)).get();
+    const policy = biz?.policy ?? "warn";
+    if (policy !== "allow" && !(policy === "warn" && options?.confirmNegativeStock)) {
+      const item = db.select({ name: items.name, qty: items.currentQtyMilli }).from(items).where(eq(items.id, itemId)).get();
+      const fmt = (milli: number) => String(Math.round(milli) / 1000);
+      const available = Math.max(0, item?.qty ?? 0);
+      const text = `Not enough stock of ${item?.name ?? "this item"}: ${fmt(available)} in stock, and this would leave it ${fmt(-floorAfter)} short${options?.fromDate ? " on or after the date of this entry" : ""}.`;
+      if (policy === "block") throw new ValidationError(`${text} Selling or returning more than you have is blocked in Settings.`);
+      const err = new ConflictError(`${text} Confirm to save anyway.`);
+      (err as unknown as { code: string }).code = "NEGATIVE_STOCK_CONFIRM";
+      throw err;
+    }
+  }
+
   const changedVoucherIdSet = new Set<string>();
   for (const snap of recalc.timeline) {
     const prev = rowById.get(snap.id);
@@ -989,6 +1019,16 @@ export function recalculateAndPersistItemStock(
     hasNegativeStock: recalc.hasNegativeStock,
     changedVoucherIds: [...changedVoucherIdSet],
   };
+}
+
+/** The lowest stock an item has reached (0 when it never went below). Read before an edit removes its old rows. */
+export function stockFloorMilli(db: AppDb, businessId: string, itemId: string): number {
+  const row = db
+    .select({ floor: sql<number>`COALESCE(MIN(${stockMovements.runningQtyMilli}), 0)` })
+    .from(stockMovements)
+    .where(and(eq(stockMovements.businessId, businessId), eq(stockMovements.itemId, itemId)))
+    .get();
+  return Math.min(0, Number(row?.floor ?? 0));
 }
 
 /**

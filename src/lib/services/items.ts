@@ -773,6 +773,7 @@ export function recordStockAdjustment(
       .run();
 
     const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
+      confirmNegativeStock: options?.confirmNegativeStock,
       fromDate: input.adjustmentDate,
     });
     syncStockJournalLinesForItem(tdb, businessId, itemId, recalc.changedVoucherIds);

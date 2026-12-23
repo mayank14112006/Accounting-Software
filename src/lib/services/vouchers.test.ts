@@ -30,6 +30,8 @@ function setupTempDb() {
     businessId: DEFAULT_BUSINESS_ID,
     referenceDate: new Date("2026-12-19T00:00:00Z"),
   });
+  // These tests sell more than is in stock on purpose to check other things; before round 6 that was saved without a question.
+  (db as unknown as { $client: { prepare: (q: string) => { run: () => unknown } } }).$client.prepare("UPDATE businesses SET negative_stock_policy = 'allow'").run();
   return {
     db,
     cleanup: () => {

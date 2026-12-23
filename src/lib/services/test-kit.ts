@@ -257,6 +257,8 @@ export function runMixedOperations(opts: {
     rnd,
     pick,
   };
+  // The everyday mix sells freely, as before round 6; a stage that tests the stock policy sets it in its own setup.
+  sqlite.prepare("UPDATE businesses SET negative_stock_policy = 'allow' WHERE id = ?").run(BIZ);
   opts.setup?.(ctx);
 
   const count = opts.count ?? 500;

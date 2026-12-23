@@ -133,6 +133,7 @@ export function VoucherDetailClient({
   const [reason, setReason] = React.useState("");
   const [detachAllocations, setDetachAllocations] = React.useState(false);
   const [offerDetach, setOfferDetach] = React.useState(false);
+  const [stockConfirm, setStockConfirm] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -144,12 +145,14 @@ export function VoucherDetailClient({
       const res = await fetch(`/api/vouchers/${voucher.id}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason, detachAllocations }),
+        body: JSON.stringify({ reason, detachAllocations, ...(stockConfirm ? { confirmNegativeStock: true } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) {
-        const msg: string = data.error ?? "Failed to cancel voucher";
+        const msg: string = data.error ?? "This could not be cancelled.";
         setError(msg);
+        // Cancelling would take stock below zero: pressing the button again is the user's yes.
+        if (data.code === "NEGATIVE_STOCK_CONFIRM") setStockConfirm(true);
         if (msg.toLowerCase().includes("allocated to it")) {
           setOfferDetach(true);
         }

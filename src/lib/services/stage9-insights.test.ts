@@ -58,6 +58,7 @@ describe("Stage 9 switches", () => {
 describe("Stage 9 home screen", () => {
   it("12-month trend, top customers and items, cash position and to-do cards agree with the books", () => {
     const { db, sqlite, cleanup } = setupTempDb();
+    sqlite.prepare("UPDATE businesses SET negative_stock_policy = 'allow'").run();
     try {
       const big = makeParty(db, "Big Buyer", "customer");
       const small = makeParty(db, "Small Buyer", "customer");
@@ -633,6 +634,7 @@ describe("Stage 9 review pass 1: faults found by an independent review", () => {
 
   it("comparing with last year keeps 29 February, and the Bills total agrees with itself", () => {
     const { db, cleanup } = setupTempDb();
+    (db as unknown as { $client: { prepare: (q: string) => { run: () => unknown } } }).$client.prepare("UPDATE businesses SET negative_stock_policy = 'allow'").run();
     try {
       saveFeatureSwitches(db, BIZ, { insights: true });
       const f = features(db);

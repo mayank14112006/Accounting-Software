@@ -31,6 +31,7 @@ const editVoucherSchema = z.object({
   applyRoundOff: z.boolean().optional(),
   reason: z.string().max(300).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
+  confirmNegativeStock: z.boolean().optional(),
   /** Stage 9: left out, the cost centre stays as it is; null clears it. */
   costCentreId: z.string().max(60).optional().nullable(),
   allowExpiredBatch: z.boolean().optional(),
@@ -161,6 +162,7 @@ export async function PUT(req: NextRequest,
         customisation,
         enforceDateGuard: true,
         confirmUnusualDate: body.confirmUnusualDate,
+        confirmNegativeStock: body.confirmNegativeStock,
       });
       return id;
     });

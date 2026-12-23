@@ -27,6 +27,7 @@ const bodySchema = z.discriminatedUnion("action", [
     cardPaise: z.number().int().min(0),
     upiPaise: z.number().int().min(0),
     idempotencyKey: z.string().max(80).optional().nullable(),
+    confirmNegativeStock: z.boolean().optional(),
     lines: z
       .array(
         z.object({

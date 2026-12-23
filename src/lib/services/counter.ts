@@ -104,6 +104,8 @@ export interface CounterSaleInput {
   /** Leave empty for a walk-in customer. */
   partyId?: string | null;
   lines: readonly VoucherLineInput[];
+  /** "Yes, sell it anyway" when the stock would go below zero and the business only warns. */
+  confirmNegativeStock?: boolean;
   cashPaise: number;
   cardPaise: number;
   upiPaise: number;
@@ -143,6 +145,7 @@ export function postCounterSale(db: AppDb, businessId: string, input: CounterSal
       partyId,
       narration: `Counter bill · ${counterName}`,
       idempotencyKey: input.idempotencyKey ? `counter_${input.idempotencyKey}` : null,
+      confirmNegativeStock: input.confirmNegativeStock,
       lines: input.lines,
     });
     const paid = input.cashPaise + input.cardPaise + input.upiPaise;

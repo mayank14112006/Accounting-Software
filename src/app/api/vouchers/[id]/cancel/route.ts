@@ -9,6 +9,7 @@ import { apiErrorResponse, assertCan, assertMayChangeVoucher, requireApiAuth } f
 const cancelSchema = z.object({
   reason: z.string().trim().min(2, "Please enter a cancellation reason").max(300),
   detachAllocations: z.boolean().optional(),
+  confirmNegativeStock: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest,
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest,
       voucherId: id,
       reason: body.reason,
       detachAllocations: body.detachAllocations,
+      confirmNegativeStock: body.confirmNegativeStock,
     });
     return NextResponse.json({ voucher });
   } catch (error) {

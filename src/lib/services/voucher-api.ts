@@ -94,6 +94,8 @@ export const createVoucherSchema = z.object({
   /** Stage 9: a cost centre to mark the voucher with. Information only. */
   costCentreId: z.string().max(60).optional().nullable(),
   confirmUnusualDate: z.boolean().optional(),
+  /** "Yes, go negative", for a business whose negative-stock policy is Warn. */
+  confirmNegativeStock: z.boolean().optional(),
   allowExpiredBatch: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
   /** Stage 4: the quotation, order, challan or goods receipt this bill is made from. */
@@ -241,6 +243,7 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
       idempotencyKey: body.idempotencyKey,
       enforceDateGuard: true,
       confirmUnusualDate: body.confirmUnusualDate,
+      confirmNegativeStock: body.confirmNegativeStock,
       lines: body.lines ?? [],
     });
     if (body.sourceDocId) linkVoucherToTradeDoc(db, businessId, result.voucher.id, body.sourceDocId);

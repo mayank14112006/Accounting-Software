@@ -23,6 +23,7 @@ import {
   newId,
   postJournalVoucher,
   recalculateAndPersistItemStock,
+  stockFloorMilli,
   resolveFinancialYearForDate,
   syncStockJournalLinesForItem,
   writeAuditLog,
@@ -115,6 +116,8 @@ export interface CreateItemVoucherInput {
   isDemo?: boolean;
   enforceDateGuard?: boolean;
   confirmUnusualDate?: boolean;
+  /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
+  confirmNegativeStock?: boolean;
   /** Numbering series to use; the default series of the voucher type when left out. */
   seriesId?: string | null;
   /** Custom fields, charges, calculated quantity and the column layout this bill is entered with. */
@@ -143,6 +146,8 @@ export interface CreatePaymentReceiptInput {
   isDemo?: boolean;
   enforceDateGuard?: boolean;
   confirmUnusualDate?: boolean;
+  /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
+  confirmNegativeStock?: boolean;
 }
 
 export interface VoucherWarning {
@@ -608,6 +613,7 @@ export function createItemVoucher(
     for (const itemId of affectedItemIds) {
       const recalc = recalculateAndPersistItemStock(tdb, input.businessId, itemId, {
         fromDate: input.voucherDate,
+        confirmNegativeStock: input.confirmNegativeStock,
       });
       changedByItem.set(
         itemId,
@@ -1372,6 +1378,8 @@ export function cancelVoucherWithSettlements(
     reason?: string;
     actorName?: string;
     detachAllocations?: boolean;
+    /** "Yes, go negative" when cancelling a purchase whose goods are already sold (policy Warn). */
+    confirmNegativeStock?: boolean;
     /** Set by the bank-import undo, which resets its own lines. */
     fromBankUndo?: boolean;
   }
@@ -2032,6 +2040,8 @@ export function editPostedVoucher(
     actorName?: string;
     enforceDateGuard?: boolean;
     confirmUnusualDate?: boolean;
+  /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
+  confirmNegativeStock?: boolean;
     lines?: readonly VoucherLineInput[];
     cashBankAccountId?: string;
     counterAccountId?: string | null;
@@ -2129,6 +2139,8 @@ export function editPostedVoucher(
     };
 
     const affectedItemIds = new Set<string>(oldMovs.map((m) => m.itemId));
+    // A2: how low each item's stock had gone before this edit removes its old rows.
+    const floorsBeforeEdit = new Map<string, number>([...affectedItemIds].map((id) => [id, stockFloorMilli(tdb, businessId, id)]));
     const now = new Date().toISOString();
 
     // Restore any against_ref bills settled by the old version of this voucher
@@ -2352,6 +2364,8 @@ export function editPostedVoucher(
       for (const itemId of affectedItemIds) {
         const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
           fromDate: editMinDate,
+          confirmNegativeStock: input.confirmNegativeStock,
+          priorFloorMilli: floorsBeforeEdit.get(itemId),
         });
         editChangedByItem.set(
           itemId,

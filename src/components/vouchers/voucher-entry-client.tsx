@@ -1160,10 +1160,16 @@ export function VoucherEntryClient({
       const res = await fetch(isEditing ? `/api/vouchers/${editVoucher!.id}` : "/api/vouchers", {
         method: isEditing ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        // "Post Anyway" is the user's yes to stock going below zero (where the business only warns).
+        body: JSON.stringify(forcePost ? { ...payload, confirmNegativeStock: true } : payload),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.code === "NEGATIVE_STOCK_CONFIRM") {
+          setWarnings([{ code: "NEGATIVE_STOCK", message: data.error ?? "This will take stock below zero." }]);
+          setConfirmWarningsOpen(true);
+          return;
+        }
         if (res.status === 409 && data.code === "DATE_CONFIRM_REQUIRED") {
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
           return;

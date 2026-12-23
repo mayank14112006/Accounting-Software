@@ -398,7 +398,7 @@ export const en = {
       roundOff: "Round-off",
       grandTotal: "Grand Total",
       savePost: "Save & Post (Ctrl+S)",
-      warningsTitle: "Warnings (non-blocking)",
+      warningsTitle: "Please check before posting",
       cashBankAccount: "Cash / Bank ledger",
       settlementMode: "Paid / Received for",
       modeParty: "Party (bill-wise)",

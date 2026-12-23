@@ -1,5 +1,6 @@
 "use client";
 
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import * as React from "react";
 import Link from "next/link";
 import { Pause, Printer, Settings2, Trash2 } from "lucide-react";
@@ -161,7 +162,9 @@ export function CounterClient({
     scanRef.current?.focus();
   };
 
-  const save = async (thenPrint: boolean) => {
+  // Stock would go below zero and the business only warns: the cashier is asked once, in the app's own dialog.
+  const [stockAsk, setStockAsk] = React.useState<{ message: string; thenPrint: boolean } | null>(null);
+  const save = async (thenPrint: boolean, sellAnyway = false) => {
     setError(null);
     if (lines.length === 0) {
       setError("Add at least one item.");
@@ -183,6 +186,7 @@ export function CounterClient({
           cardPaise: paise(card),
           upiPaise: paise(upi),
           idempotencyKey: saleKey,
+          ...(sellAnyway ? { confirmNegativeStock: true } : {}),
           lines: lines.map((l) => ({
             itemId: l.itemId,
             qtyMilli: parseQtyToMilli(l.qty || "0"),
@@ -194,9 +198,14 @@ export function CounterClient({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.code === "NEGATIVE_STOCK_CONFIRM") {
+          setStockAsk({ message: data.error ?? "There is not enough stock for this bill.", thenPrint });
+          return;
+        }
         setError(data.error ?? "The bill could not be saved. Please try again.");
         return;
       }
+      setStockAsk(null);
       setLastSale({ voucherId: data.sale.voucherId, voucherNumber: data.sale.voucherNumber ?? "", change });
       clearBill();
       await refresh();
@@ -560,6 +569,19 @@ export function CounterClient({
           </TableBody>
         </Table>
       </Card>
+      <ConfirmDialog
+        open={Boolean(stockAsk)}
+        title="Not enough stock"
+        description={stockAsk?.message ?? ""}
+        confirmLabel="Sell anyway"
+        busy={busy !== null}
+        onCancel={() => setStockAsk(null)}
+        onConfirm={() => {
+          const ask = stockAsk;
+          setStockAsk(null);
+          if (ask) void save(ask.thenPrint, true);
+        }}
+      />
     </div>
   );
 }
