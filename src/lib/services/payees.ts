@@ -8,6 +8,7 @@ import { cleanBusinessName, hasWholeWords, nameWords, sameBusinessName } from ".
 import { getAboutBusiness, saveAboutBusiness, type AboutBusiness } from "./about-business.ts";
 import { ensureCategoryLedger } from "./bill-understanding.ts";
 import { createParty } from "./parties.ts";
+import { getCategories } from "./category-words.ts";
 
 /**
  * Bank statements, one question per payee.
@@ -200,6 +201,8 @@ interface Context {
   known: KnownPayeeRow[];
   about: AboutBusiness;
   accountNames: Map<string, string>;
+  /** The categories with this business's own words (Settings). */
+  categories: Category[];
 }
 
 function loadContext(db: AppDb, businessId: string): Context {
@@ -208,6 +211,7 @@ function loadContext(db: AppDb, businessId: string): Context {
     parties: sqlite.prepare("SELECT id, name, type, account_id AS accountId FROM parties WHERE business_id = ? AND is_active = 1").all(businessId) as Context["parties"],
     known: sqlite.prepare(`SELECT ${KNOWN_COLS} FROM known_payees WHERE business_id = ?`).all(businessId) as KnownPayeeRow[],
     about: getAboutBusiness(db, businessId),
+    categories: getCategories(db, businessId),
     accountNames: new Map((sqlite.prepare("SELECT id, name FROM accounts WHERE business_id = ?").all(businessId) as Array<{ id: string; name: string }>).map((a) => [a.id, a.name])),
   };
 }
@@ -304,7 +308,7 @@ function suggestFor(group: { key: string; payee: Payee; rows: RowRec[] }, ctx: C
   if (ownAccount) return make("suggested", { kind: "category", categoryKey: "own_transfer" }, `You told us "${ownAccount}" is one of your own accounts.`);
 
   // 4. Lines the bank itself explains, and everyday payees, by whole-word keywords.
-  const byWords: Category | null = categoryFromKeywords(`${name ?? ""} ${text}`, direction);
+  const byWords: Category | null = categoryFromKeywords(`${name ?? ""} ${text}`, direction, ctx.categories);
   if (byWords && byWords.key !== "equipment") {
     const personal = ctx.about.dailySpendIs === "personal" && ["food", "fuel", "travel"].includes(byWords.key);
     return make(
@@ -648,4 +652,24 @@ export function mergeKnownPayees(db: AppDb, businessId: string, keepId: string, 
 /** The categories offered on a payee card, in the order of the question. */
 export function payeeCategoryChoices(): Array<{ key: string; label: string; direction: string; expense: boolean }> {
   return DEFAULT_CATEGORIES.filter((c) => c.key !== "equipment" && c.key !== "not_sure").map((c) => ({ key: c.key, label: c.label, direction: c.direction, expense: Boolean(c.expense) }));
+}
+
+/* ------------------------------------------------------------------ standing approval of known payees */
+
+const AUTO_POST_KEY = "post_known_payees";
+
+/** Whether the user has switched on "Post known payees by themselves and show me a summary". Off unless switched on. */
+export function getAutoPostKnownPayees(db: AppDb, businessId: string): boolean {
+  const row = sqliteOf(db).prepare("SELECT value_json AS v FROM settings WHERE business_id = ? AND key = ?").get(businessId, AUTO_POST_KEY) as { v: string } | undefined;
+  return row?.v === "true";
+}
+
+export function setAutoPostKnownPayees(db: AppDb, businessId: string, on: boolean): boolean {
+  const sqlite = sqliteOf(db);
+  const now = new Date().toISOString();
+  const existing = sqlite.prepare("SELECT id FROM settings WHERE business_id = ? AND key = ?").get(businessId, AUTO_POST_KEY) as { id: string } | undefined;
+  if (existing) sqlite.prepare("UPDATE settings SET value_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(on), now, existing.id);
+  else sqlite.prepare("INSERT INTO settings (id, business_id, key, value_json, updated_at) VALUES (?, ?, ?, ?, ?)").run(newId("set"), businessId, AUTO_POST_KEY, JSON.stringify(on), now);
+  writeAuditLog(db, { businessId, entityType: "setting", entityId: AUTO_POST_KEY, action: "alter", newValue: { on } });
+  return on;
 }

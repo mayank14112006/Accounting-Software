@@ -1434,6 +1434,44 @@ export function postConfirmedBankRows(
   return { postedCount, skippedCount: skipped.length, skipped, alreadyEnteredCount };
 }
 
+/**
+ * Round 5: the user's standing approval of known payees. When they have switched it on, a newly
+ * uploaded statement has its known payees (and nothing else: no suggestion, no name match) approved
+ * and posted straight away. The result is kept with the statement so the screen can show a summary,
+ * and "Undo import" takes it all back in one press.
+ *
+ * This fits invariant 5 because every line posted this way belongs to a payee the user has
+ * answered before, and the user asked, in Settings, for that answer to be applied without asking again.
+ */
+export function autoPostKnownPayees(
+  db: AppDb,
+  businessId: string,
+  batchId: string,
+  deps: {
+    isOn: (db: AppDb, businessId: string) => boolean;
+    approveSame: (db: AppDb, businessId: string, batchId: string) => { approvedPayees: number; approvedLines: number };
+  },
+  options?: { actorName?: string }
+): { posted: number; payees: number } | null {
+  if (!deps.isOn(db, businessId)) return null;
+  const batch = db.select().from(uploadBatches).where(and(eq(uploadBatches.id, batchId), eq(uploadBatches.businessId, businessId))).get();
+  // A statement that does not add up is never posted by itself.
+  if (!batch || batch.status !== "ready_to_review" || batch.balanceCheckPassed === 0) return null;
+  const approved = deps.approveSame(db, businessId, batchId);
+  if (approved.approvedLines === 0) return { posted: 0, payees: 0 };
+  const res = postConfirmedBankRows(db, businessId, batchId, options);
+  const summary = { posted: res.postedCount, payees: approved.approvedPayees };
+  const sqlite = sqliteOf(db);
+  let info: Record<string, unknown> = {};
+  try {
+    info = JSON.parse((sqlite.prepare("SELECT statement_info_json AS j FROM upload_batches WHERE id = ?").get(batchId) as { j: string | null }).j ?? "{}") as Record<string, unknown>;
+  } catch {
+    info = {};
+  }
+  sqlite.prepare("UPDATE upload_batches SET statement_info_json = ? WHERE id = ?").run(JSON.stringify({ ...info, autoPosted: summary }), batchId);
+  return summary;
+}
+
 /** True when nothing live in the books refers to this party: no posted voucher and no open bill. */
 export function partyIsUnused(db: AppDb, businessId: string, partyId: string): boolean {
   const sqlite = sqliteOf(db);

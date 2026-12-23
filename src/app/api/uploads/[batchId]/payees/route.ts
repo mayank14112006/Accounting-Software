@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/db/index.ts";
+import { getDb, sqliteOf } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 import { removeUnusedParties } from "@/lib/services/bank-import.ts";
-import { answerPayeeGroup, approveSamePayees, getBatchPayeeGroups, payeeCategoryChoices } from "@/lib/services/payees.ts";
+import { answerPayeeGroup, approveSamePayees, getAutoPostKnownPayees, getBatchPayeeGroups, payeeCategoryChoices } from "@/lib/services/payees.ts";
 
 const answerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("party"), partyId: z.string().min(1), refund: z.boolean().optional() }),
@@ -29,7 +29,14 @@ export async function GET(req: NextRequest, context: { params: Promise<{ batchId
     const { batchId } = await context.params;
     const db = getDb();
     const { businessId } = ensureDefaultWorkspace(db);
-    return NextResponse.json({ ...getBatchPayeeGroups(db, businessId, batchId), choices: payeeCategoryChoices() });
+    let autoPosted: { posted: number; payees: number } | null = null;
+    try {
+      const raw = (sqliteOf(db).prepare("SELECT statement_info_json AS j FROM upload_batches WHERE id = ? AND business_id = ?").get(batchId, businessId) as { j: string | null } | undefined)?.j;
+      autoPosted = raw ? ((JSON.parse(raw) as { autoPosted?: { posted: number; payees: number } }).autoPosted ?? null) : null;
+    } catch {
+      autoPosted = null;
+    }
+    return NextResponse.json({ ...getBatchPayeeGroups(db, businessId, batchId), choices: payeeCategoryChoices(), autoPost: getAutoPostKnownPayees(db, businessId), autoPosted });
   } catch (error) {
     return apiErrorResponse(error);
   }

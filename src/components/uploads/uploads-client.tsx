@@ -50,6 +50,8 @@ interface AiUsageInfo {
 }
 
 interface UploadsClientProps {
+  /** False until the owner has answered "About my business"; a short invitation is shown then. */
+  aboutAnswered?: boolean;
   initialBanks: BankOption[];
   initialBatches: BatchRow[];
   initialAiUsage: AiUsageInfo;
@@ -66,6 +68,7 @@ interface UploadsClientProps {
 }
 
 export function UploadsClient({
+  aboutAnswered = true,
   initialBanks,
   initialBatches,
   initialAiUsage,
@@ -250,6 +253,20 @@ export function UploadsClient({
           </Button>
         </Link>
       </div>
+
+      {!aboutAnswered && (
+        <Card className="p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              <strong>Before your first upload:</strong> answer a few plain questions about your business (what you sell, who the owners and staff are). Your statements and bills are then
+              understood with far fewer questions.
+            </span>
+            <Link href="/settings/about-business?from=uploads">
+              <Button size="sm">Tell us about your business</Button>
+            </Link>
+          </div>
+        </Card>
+      )}
 
       {/* AI Cost Guard Strip */}
       <Card className="p-3">

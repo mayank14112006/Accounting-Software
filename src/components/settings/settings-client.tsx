@@ -439,6 +439,18 @@ export function SettingsClient({
             </a>
           )}
           <a
+            href="/settings/about-business"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            About My Business
+          </a>
+          <a
+            href="/settings/payees"
+            className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
+          >
+            Known Payees
+          </a>
+          <a
             href="/settings/trade-packs"
             className="inline-flex items-center rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"
           >

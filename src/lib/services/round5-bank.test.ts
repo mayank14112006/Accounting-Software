@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import { getAccountByCode } from "../accounting/engine.ts";
 import { matchBankRow } from "../bank/matcher.ts";
 import { saveAboutBusiness } from "./about-business.ts";
+import { suggestPayeeGroupsWithAi } from "./payee-ai.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { createBankAccount, uploadAndProcessBankStatement } from "./bank-import.ts";
+import { autoPostKnownPayees, createBankAccount, uploadAndProcessBankStatement } from "./bank-import.ts";
 import { approveHighConfidenceRows, createBankRule, postConfirmedBankRows, removeUnusedParties, undoBankBatchImport } from "./bank-import.ts";
-import { answerPayeeGroup, approveSamePayees, getBatchPayeeGroups, listKnownPayees, type PayeeGroup } from "./payees.ts";
+import { answerPayeeGroup, approveSamePayees, getAutoPostKnownPayees, getBatchPayeeGroups, listKnownPayees, setAutoPostKnownPayees, type PayeeGroup } from "./payees.ts";
 import { createItemVoucher, listOpenBillsForParty } from "./vouchers.ts";
 import { updateBusinessProfile } from "./settings.ts";
 import { BIZ, assertAllInvariants, ledgerNetCredit, makeBankBatch, makeGoods, makeParty, setupTempDb } from "./test-kit.ts";
@@ -143,20 +144,122 @@ describe("Round 5: bank statement, one question per payee", () => {
     try {
       const batch = makeBankBatch(kit.db);
       const freight = getAccountByCode(kit.db, BIZ, "FREIGHT_INWARD").id;
-      const ids = ["NEFT SBINN52026040207265132 SHARMA TRANSPORT CO", "NEFT SBINN52026041107265999 SHARMA TRANSPORT CO", "NEFT-HDFC0001234-SHARMA TRANSPORT CO-N092260000777"].map((n, i) => line(kit, batch, `2026-12-0${i + 1}`, n, 4000 + i, "out"));
+      const ids = ["NEFT SBINN52026040207265132 SHARMA ROADLINES CO", "NEFT SBINN52026041107265999 SHARMA ROADLINES CO", "NEFT-HDFC0001234-SHARMA ROADLINES CO-N092260000777"].map((n, i) => line(kit, batch, `2026-12-0${i + 1}`, n, 4000 + i, "out"));
       line(kit, batch, "2026-12-09", "NEFT SBINN52026040207265133 GUPTA TRANSPORT", 3000, "out");
       // The offered rule text is the payee's name, with no reference number in it.
-      const card = groupOf(kit, batch, "sharma transport");
-      expect(card.payeeName).toBe("SHARMA TRANSPORT CO");
+      const card = groupOf(kit, batch, "sharma roadlines");
+      expect(card.payeeName).toBe("SHARMA ROADLINES CO");
       expect(card.payeeName).not.toMatch(/\d{5,}/);
       const rule = createBankRule(kit.db, BIZ, { pattern: card.payeeName, targetAccountId: freight, voucherType: "payment" });
       expect(rule.appliedCount).toBe(3);
       for (const id of ids) expect(accountCode(kit, id)).toBe("FREIGHT_INWARD");
       // From then on it is "your rule", approved with the things that are the same as last time.
-      expect(groupOf(kit, batch, "sharma transport")).toMatchObject({ status: "same", reason: "Your rule: Freight Inward" });
+      expect(groupOf(kit, batch, "sharma roadlines")).toMatchObject({ status: "same", reason: "Your rule: Freight Inward" });
       expect(approveSamePayees(kit.db, BIZ, batch.batchId)).toEqual({ approvedPayees: 1, approvedLines: 3 });
       expect(groupOf(kit, batch, "gupta transport").status).not.toBe("same");
     } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Round 5: standing approval of known payees", () => {
+  it("is off unless switched on; when on, only payees answered before are posted, and one undo takes them back", async () => {
+    const kit = setupTempDb();
+    process.env.UPLOADS_DIR = kit.tmpDir;
+    try {
+      const deps = { isOn: getAutoPostKnownPayees, approveSame: approveSamePayees };
+      const bank = createBankAccount(kit.db, BIZ, { bankName: "HDFC Bank", accountNumber: "50100012345678" });
+      const csv = (rows: string[]) => Buffer.from(["Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance", ...rows].join("\n"));
+      const first = await uploadAndProcessBankStatement(kit.db, { businessId: BIZ, bankAccountId: bank.id, fileName: "a.csv", mimeType: "text/csv", buffer: csv(["03/12/2026,UPI/DR/402112345678/ZOMATO/HDFC,402112345678,03/12/2026,450.00,,", "04/12/2026,NEFT CR-HDFC0000999-ORBIT TRADING CO,N1,04/12/2026,,7000.00,"]) });
+      // Off by default: nothing is posted by itself.
+      expect(getAutoPostKnownPayees(kit.db, BIZ)).toBe(false);
+      expect(autoPostKnownPayees(kit.db, BIZ, first.batch.id, deps)).toBeNull();
+      for (const g of getBatchPayeeGroups(kit.db, BIZ, first.batch.id).groups) answerPayeeGroup(kit.db, BIZ, first.batch.id, g.key, g.suggestion ?? { kind: "new_party", role: "customer", name: "Orbit Trading Co" });
+      postConfirmedBankRows(kit.db, BIZ, first.batch.id);
+
+      setAutoPostKnownPayees(kit.db, BIZ, true);
+      const second = await uploadAndProcessBankStatement(kit.db, {
+        businessId: BIZ, bankAccountId: bank.id, fileName: "b.csv", mimeType: "text/csv",
+        buffer: csv(["05/01/2027,UPI/DR/502112345678/ZOMATO/HDFC,502112345678,05/01/2027,300.00,,", "06/01/2027,NEFT CR-HDFC0000999-ORBIT TRADING CO,N2,06/01/2027,,5000.00,", "07/01/2027,UPI/DR/502112345679/SWIGGY/ICIC,502112345679,07/01/2027,200.00,,", "08/01/2027,NEFT CR-HDFC0000999-NEW PAYER LTD,N3,08/01/2027,,900.00,"]),
+      });
+      // The two known payees are posted; the suggestion (Swiggy) and the unknown payer wait for the user.
+      expect(autoPostKnownPayees(kit.db, BIZ, second.batch.id, deps)).toEqual({ posted: 2, payees: 2 });
+      const left = getBatchPayeeGroups(kit.db, BIZ, second.batch.id).summary;
+      expect(left).toMatchObject({ done: 2, suggested: 1, ask: 1, same: 0 });
+      assertAllInvariants(kit.db, kit.sqlite);
+      expect(undoBankBatchImport(kit.db, BIZ, second.batch.id).cancelledCount).toBe(2);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Round 5: the AI helper proposes, in groups, and never decides", () => {
+  it("every unanswered payee is asked about in batches; answers are suggestions; a named payer is never turned into sales", async () => {
+    const kit = setupTempDb();
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = "test-key";
+    try {
+      saveAboutBusiness(kit.db, BIZ, { sells: "goods", notes: "Payments to Sharma Roadlines are freight." });
+      const verma = makeParty(kit.db, "Verma Kirana Store", "customer");
+      const batch = makeBankBatch(kit.db);
+      // 70 unknown payers (more than two batches of 30), plus four that test the rules.
+      for (let i = 1; i <= 70; i++) line(kit, batch, "2026-12-01", `UPI/CR/4021000${String(i).padStart(5, "0")}/PAYER NUMBER${String.fromCharCode(64 + ((i - 1) % 26) + 1)}${String.fromCharCode(65 + Math.floor((i - 1) / 26))} KUMAR/SBIN`, 100 + i, "in");
+      line(kit, batch, "2026-12-02", "NEFT CR-HDFC0000999-FUTURA POLYMERS LTD", 85000, "in");
+      line(kit, batch, "2026-12-03", "NEFT DR-HDFC0000999-SHARMA ROADLINES", 4000, "out");
+      line(kit, batch, "2026-12-04", "IMPS/402100009999/V K STORE", 900, "in");
+      line(kit, batch, "2026-12-05", "NEFT CR-SBIN0001234-ORBIT TRADING CO", 7000, "in");
+      const before = getBatchPayeeGroups(kit.db, BIZ, batch.batchId).summary;
+      expect(before).toMatchObject({ payees: 74, ask: 74, suggested: 0 });
+
+      const prompts: string[] = [];
+      const fake: typeof fetch = async (_url, init) => {
+        const prompt = JSON.stringify(JSON.parse(String(init?.body)).contents);
+        prompts.push(prompt);
+        const keys = [...prompt.matchAll(/key (p\d+): \\?"([^"\\]+)/g)].map((m) => ({ key: m[1]!, payee: m[2]! }));
+        const groups = keys.map(({ key, payee }) =>
+          payee.includes("FUTURA")
+            ? { key, answer: "category", categoryKey: "walk_in_sales" } // not allowed: a named payer is a customer question
+            : payee.includes("SHARMA ROADLINES")
+              ? { key, answer: "category", categoryKey: "freight" }
+              : payee.includes("V K STORE")
+                ? { key, answer: "existing_party", partyName: "Verma Kirana Store" }
+                : payee.includes("ORBIT")
+                  ? { key, answer: "new_customer", cleanName: "Orbit Trading Co" }
+                  : { key, answer: "not_sure" }
+        );
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ groups }) }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10 } }), { status: 200 });
+      };
+      const res = await suggestPayeeGroupsWithAi(kit.db, BIZ, batch.batchId, fake);
+      // All 74 payees were sent, 30 at a time: none is dropped because the statement is long.
+      expect(res).toEqual({ asked: 74, suggested: 3, calls: 3 });
+      // What the owner said about the business, the parties and the categories go with every request.
+      for (const p of prompts) {
+        expect(p).toContain("Sharma Roadlines are freight");
+        expect(p).toContain("Verma Kirana Store (customer)");
+        expect(p).toContain("walk_in_sales");
+      }
+      const after = getBatchPayeeGroups(kit.db, BIZ, batch.batchId);
+      expect(after.summary).toMatchObject({ suggested: 3, ask: 71, same: 0 });
+      expect(groupOf(kit, batch, "futura")).toMatchObject({ status: "ask", suggestion: null });
+      expect(groupOf(kit, batch, "sharma roadlines")).toMatchObject({ status: "suggested", suggestionText: "Freight and courier", reason: "Suggested by the AI helper" });
+      expect(groupOf(kit, batch, "v k store")).toMatchObject({ status: "suggested", suggestion: { kind: "party", partyId: verma.id } });
+      expect(groupOf(kit, batch, "orbit")).toMatchObject({ status: "suggested", suggestionText: "New customer: Orbit Trading Co" });
+      // A suggestion approves nothing and is never part of a bulk approve.
+      expect(approveSamePayees(kit.db, BIZ, batch.batchId)).toEqual({ approvedPayees: 0, approvedLines: 0 });
+      expect(approveHighConfidenceRows(kit.db, BIZ, batch.batchId).approvedCount).toBe(0);
+      expect((kit.sqlite.prepare("SELECT COUNT(*) AS n FROM bank_rows WHERE batch_id = ? AND review_status <> 'pending'").get(batch.batchId) as { n: number }).n).toBe(0);
+      expect((kit.sqlite.prepare("SELECT COUNT(*) AS n FROM parties WHERE name = 'Orbit Trading Co'").get() as { n: number }).n).toBe(0);
+      // Once the user accepts it, it is a known payee: the next statement says "Same as last time".
+      const orbit = groupOf(kit, batch, "orbit");
+      answerPayeeGroup(kit.db, BIZ, batch.batchId, orbit.key, orbit.suggestion!);
+      const next = makeBankBatch(kit.db, "Next");
+      line(kit, next, "2027-01-05", "NEFT CR-SBIN0001234-ORBIT TRADING CO", 9000, "in");
+      expect(groupOf(kit, next, "orbit")).toMatchObject({ status: "same", reason: "Same as last time" });
+    } finally {
+      process.env.GEMINI_API_KEY = prevKey;
       kit.cleanup();
     }
   });

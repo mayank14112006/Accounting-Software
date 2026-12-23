@@ -107,6 +107,27 @@ export function PayeeCards({
   const [openKey, setOpenKey] = React.useState<string | null>(null);
   const [show, setShow] = React.useState<"todo" | "ask" | "suggested" | "same" | "done">("todo");
   const [banks, setBanks] = React.useState<Array<{ id: string; bankName: string }>>([]);
+  const [autoPost, setAutoPost] = React.useState(false);
+  const [autoPosted, setAutoPosted] = React.useState<{ posted: number; payees: number } | null>(null);
+  const [savingAuto, setSavingAuto] = React.useState(false);
+
+  const toggleAutoPost = async (on: boolean) => {
+    setSavingAuto(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/payees", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "autoPost", on }) });
+      const data = await res.json();
+      if (!res.ok) setError(data.error ?? "That could not be saved.");
+      else {
+        setAutoPost(Boolean(data.autoPost));
+        setMessage(on ? "Switched on. From your next statement, payees you have already answered are posted by themselves and shown here as a summary." : "Switched off. Nothing is posted until you press Post.");
+      }
+    } catch {
+      setError("That could not be saved. Check that the app is running and try again.");
+    } finally {
+      setSavingAuto(false);
+    }
+  };
 
   const load = React.useCallback(async () => {
     try {
@@ -119,6 +140,8 @@ export function PayeeCards({
       setGroups(data.groups as Group[]);
       setSummary(data.summary as Summary);
       setChoices(data.choices as Choice[]);
+      setAutoPost(Boolean(data.autoPost));
+      setAutoPosted((data.autoPosted as { posted: number; payees: number } | null) ?? null);
     } catch {
       setError("The payees of this statement could not be loaded. Check that the app is running and try again.");
     }
@@ -234,6 +257,21 @@ export function PayeeCards({
             ))}
           </div>
         </div>
+        {autoPosted && autoPosted.posted > 0 && (
+          <div className="rounded-[6px] bg-[var(--color-primary-soft)] px-3 py-2 text-xs">
+            {autoPosted.posted} line{autoPosted.posted === 1 ? "" : "s"} from {autoPosted.payees} payee{autoPosted.payees === 1 ? "" : "s"} you had already answered {autoPosted.posted === 1 ? "was" : "were"} posted by
+            {autoPosted.posted === 1 ? " itself" : " themselves"} when this statement was uploaded. &quot;Undo import&quot; at the top takes them back in one press.
+          </div>
+        )}
+        {canAnswer && (
+          <label className="flex items-start gap-2 text-xs text-[var(--color-muted-foreground)]">
+            <input type="checkbox" className="mt-0.5" checked={autoPost} disabled={savingAuto} onChange={(e) => void toggleAutoPost(e.target.checked)} />
+            <span>
+              Post known payees by themselves and show me a summary. Only payees you have answered before are posted this way; suggestions always wait for you. One press on &quot;Undo import&quot; takes a
+              statement back.
+            </span>
+          </label>
+        )}
       </Card>
 
       {message && (

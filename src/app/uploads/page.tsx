@@ -1,3 +1,4 @@
+import { getAboutBusiness } from "@/lib/services/about-business.ts";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { listBankAccounts, listUploadBatchesPaged } from "@/lib/services/bank-import.ts";
@@ -25,6 +26,7 @@ export default async function UploadsPage({ searchParams }: { searchParams: Prom
 
   return (
     <UploadsClient
+      aboutAnswered={Boolean(getAboutBusiness(db, businessId).answeredAt)}
       initialBanks={banks}
       initialBatches={paged.rows}
       billQueue={{ counts: billQueue.counts, states: Object.fromEntries(paged.rows.filter((r) => billQueue.states[r.id]).map((r) => [r.id, billQueue.states[r.id]!])) }}
