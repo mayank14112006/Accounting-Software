@@ -1,4 +1,5 @@
 import { isTdsVoucher } from "@/lib/services/tds.ts";
+import { getOriginalBillOf } from "@/lib/services/original-bill.ts";
 import { withoutLineCosts } from "@/lib/services/voucher-api.ts";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
@@ -50,6 +51,7 @@ export default async function VoucherDetailPage({
       showJournal={maySeeCosts(actor)}
       canChange={changeRefusal === null}
       canEdit={!isTdsVoucher(db, detail.voucher.id)}
+      originalBill={getOriginalBillOf(db, businessId, detail.voucher.id)}
       costCentreName={getFeatureSwitches(db, businessId).costCentres ? (getVoucherCostCentre(db, detail.voucher.id)?.name ?? null) : null}
       allocations={detail.allocations}
       waUrl={waUrl}

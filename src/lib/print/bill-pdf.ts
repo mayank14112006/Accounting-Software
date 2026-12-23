@@ -1,3 +1,4 @@
+import { printRolesOf } from "./roles.ts";
 import { amountInWordsINR, formatBps, formatDateDDMMYYYY, formatINR, formatQty, formatRate } from "../accounting/money.ts";
 import { DEFAULT_VOUCHER_TITLES } from "../customisation/defaults.ts";
 import { parseVoucherMeta } from "../customisation/meta.ts";
@@ -15,6 +16,9 @@ export interface BillPdfInput {
     voucherNumber: string;
     voucherDate: string;
     dueDate: string | null;
+    /** The supplier's own bill number and date, printed on a purchase record. */
+    partyBillNo?: string | null;
+    partyBillDate?: string | null;
     status: string;
     taxableTotalPaise: number;
     cgstTotalPaise: number;
@@ -87,31 +91,38 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
   const { voucher: v, business, party, lines } = input;
   const meta = parseVoucherMeta(v.metadataJson);
   const doc = new PdfDoc();
-  const title =
-    meta.title && meta.title !== DEFAULT_VOUCHER_TITLES[v.voucherType]
-      ? meta.title
-      : v.voucherType === "sales"
-        ? "Tax Invoice"
-        : (DEFAULT_VOUCHER_TITLES[v.voucherType] ?? "Bill");
+  // Who issued the bill: us (sales side) or the supplier (a purchase is our record of their bill).
+  const roles = printRolesOf(v, business, party, v.voucherType === "sales" ? "Tax Invoice" : (DEFAULT_VOUCHER_TITLES[v.voucherType] ?? "Bill"), meta.title);
+  const title = roles.title;
 
-  let y = businessHeader(doc, business);
+  let y = 52;
+  if (roles.topHeading) {
+    doc.text(LEFT, y - 12, roles.topHeading.toUpperCase(), { size: 8, bold: true, gray: 0.4 });
+  }
+  doc.text(LEFT, y, fitText(roles.top.name, 300, 16, true), { size: 16, bold: true });
+  y += 14;
+  for (const line of roles.top.lines) {
+    doc.text(LEFT, y, fitText(line.text, 300, 9), { size: 9, gray: 0.25 });
+    y += 11;
+  }
   doc.text(RIGHT, 52, title.toUpperCase(), { size: 13, bold: true, align: "right" });
-  doc.text(RIGHT, 68, v.voucherNumber, { size: 11, bold: true, align: "right" });
-  doc.text(RIGHT, 81, `Date: ${formatDateDDMMYYYY(v.voucherDate)}`, { size: 9, align: "right" });
-  if (v.dueDate) doc.text(RIGHT, 92, `Due: ${formatDateDDMMYYYY(v.dueDate)}`, { size: 9, align: "right" });
-  if (v.status === "cancelled") doc.text(RIGHT, 106, "CANCELLED", { size: 12, bold: true, align: "right", gray: 0.4 });
-  y = Math.max(y, 108) + 6;
+  let ny = 68;
+  roles.numbers.forEach((n, i) => {
+    doc.text(RIGHT, ny, n.label ? `${n.label}: ${n.value}` : n.value, { size: i === 0 ? 11 : 9, bold: i === 0, align: "right" });
+    ny += i === 0 ? 13 : 11;
+  });
+  if (v.status === "cancelled") doc.text(RIGHT, ny + 3, "CANCELLED", { size: 12, bold: true, align: "right", gray: 0.4 });
+  y = Math.max(y, ny + 6) + 6;
   doc.line(LEFT, y, RIGHT, y, { gray: 0.2, width: 1 });
   y += 16;
 
-  if (party) {
-    doc.text(LEFT, y, "BILL TO", { size: 8, bold: true, gray: 0.4 });
+  if (roles.second) {
+    doc.text(LEFT, y, roles.secondHeading.toUpperCase(), { size: 8, bold: true, gray: 0.4 });
     y += 12;
-    doc.text(LEFT, y, fitText(party.name, 400, 10, true), { size: 10, bold: true });
+    doc.text(LEFT, y, fitText(roles.second.name, 400, 10, true), { size: 10, bold: true });
     y += 12;
-    for (const line of [party.billingAddress, party.city, party.gstin ? `GSTIN: ${party.gstin}` : "", party.phone ? `Ph: ${party.phone}` : ""]) {
-      if (!line) continue;
-      doc.text(LEFT, y, fitText(line, 400, 9), { size: 9, gray: 0.25 });
+    for (const line of roles.second.lines) {
+      doc.text(LEFT, y, fitText(line.text, 400, 9), { size: 9, gray: 0.25 });
       y += 11;
     }
     y += 6;
@@ -206,13 +217,13 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
   ly += 6;
   const toPay = input.pendingPaise ?? v.grandTotalPaise;
   if (v.voucherType === "sales" && v.status !== "cancelled" && upiBlock(doc, LEFT, ly, business, toPay, v.voucherNumber)) ly += 84;
-  if (business.bankAccountNo) {
+  if (roles.issuedByUs && business.bankAccountNo) {
     doc.text(LEFT, ly + 8, `Bank: ${business.bankName ?? ""}  A/c: ${business.bankAccountNo}  IFSC: ${business.bankIfsc ?? ""}`, { size: 8, gray: 0.25 });
     ly += 14;
   }
 
   const footY = Math.max(y, ly) + 24;
-  doc.text(RIGHT, Math.min(footY, BOTTOM + 10), `For ${business.name}`, { size: 9, bold: true, align: "right" });
+  if (roles.issuedByUs) doc.text(RIGHT, Math.min(footY, BOTTOM + 10), `For ${business.name}`, { size: 9, bold: true, align: "right" });
   return doc.toBuffer();
 }
 

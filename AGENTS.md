@@ -78,3 +78,18 @@ Any screen usable in under 1 second. A keystroke in any search box responds in u
 ## Wording and errors
 - No technical text reaches the user: no "JS safe integer", "code-recomputed", table names
   or stack traces. Limits are stated in plain words with the allowed range.
+
+## The app does the bookkeeping (round 5)
+1. The app does the bookkeeping; the user answers plain questions. No screen in the upload
+   flows may require the user to pick a ledger, a voucher type or "Dr/Cr" to finish. Those stay
+   available behind "Show accounting details" for people who want them.
+2. Ask once per payee, not once per line. Lines from the same person or business are shown as
+   one group with one question. The answer is remembered for every later statement.
+3. Parties, items and ledgers are suggested by the app and created when the user approves.
+   Nothing is created silently, and nothing the user did not approve stays behind if they cancel.
+4. A match on a name alone is a suggestion, never a decision. Only a GSTIN, a remembered payee,
+   or a user's own rule may fill a party in as "sure".
+5. A statement that does not add up cannot be posted until the user has seen exactly which
+   lines are missing or wrong and chosen to continue.
+6. Invariant 5 stays: nothing is posted without the user's approval. Approving a group is the
+   approval for every line in it.

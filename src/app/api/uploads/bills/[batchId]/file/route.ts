@@ -21,12 +21,12 @@ export async function GET(req: NextRequest,
     .from(uploadBatches)
     .where(and(eq(uploadBatches.id, batchId), eq(uploadBatches.businessId, businessId)))
     .get();
-  if (!batch) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!batch) return NextResponse.json({ error: "This upload could not be found." }, { status: 404 });
 
   const att = db.select().from(attachments).where(eq(attachments.id, batch.attachmentId)).get();
   const filePath = att ? resolveAttachmentPath(att.storagePath) : "";
   if (!att || !fs.existsSync(filePath)) {
-    return NextResponse.json({ error: "File missing" }, { status: 404 });
+    return NextResponse.json({ error: "The uploaded file is no longer on this computer." }, { status: 404 });
   }
 
   const buffer = fs.readFileSync(filePath);
@@ -35,6 +35,10 @@ export async function GET(req: NextRequest,
     headers: {
       "Content-Type": att.mimeType || "application/octet-stream",
       "Cache-Control": "private, max-age=300",
+      // "Download" on the voucher screen saves the file under the name it was uploaded with.
+      ...(req.nextUrl.searchParams.get("download") === "1"
+        ? { "Content-Disposition": `attachment; filename="${att.originalName.replace(/[^A-Za-z0-9._ -]/g, "_")}"` }
+        : {}),
     },
   });
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { printRolesOf } from "@/lib/print/roles";
 import { upiAmountForPrint } from "@/lib/print/template";
 import * as React from "react";
 import Link from "next/link";
@@ -36,6 +37,8 @@ type TemplateId = "a4_classic" | "a4_modern" | "thermal_80mm";
 interface InvoicePrintProps {
   voucher: {
     id: string;
+    partyBillNo?: string | null;
+    partyBillDate?: string | null;
     voucherType: string;
     voucherNumber: string;
     voucherDate: string;
@@ -238,12 +241,19 @@ export function InvoicePrintClient({
 
   const meta = React.useMemo(() => parseVoucherMeta(voucher.metadataJson), [voucher.metadataJson]);
   // A title the business chose for itself is printed; otherwise the usual heading.
-  const title =
-    meta.title && meta.title !== DEFAULT_VOUCHER_TITLES[voucher.voucherType]
-      ? meta.title
-      : voucher.voucherType === "bill_of_supply"
-        ? en.vouchers.types.bill_of_supply
-        : en.vouchers.detail.taxInvoice;
+  // Who issued the bill: us (sales side) or the supplier (a purchase is our record of their bill).
+  const roles = printRolesOf(
+    voucher,
+    business,
+    party,
+    voucher.voucherType === "bill_of_supply"
+      ? en.vouchers.types.bill_of_supply
+      : voucher.voucherType === "credit_note"
+        ? en.vouchers.types.credit_note
+        : en.vouchers.detail.taxInvoice,
+    meta.title
+  );
+  const title = roles.title;
 
   const isThermal = template === "thermal_80mm";
   const isModern = template === "a4_modern";
@@ -467,20 +477,14 @@ export function InvoicePrintClient({
                 : "flex justify-between items-start pb-3 mb-3 border border-black p-3"
           }
         >
-          <div>
+          <div data-print-block="issuer">
+            {roles.topHeading && <div className="font-semibold uppercase text-[10px] text-slate-600">{roles.topHeading}</div>}
             <div className={isThermal ? "text-sm font-bold" : "text-lg font-bold text-[#0f172a]"}>
-              {business.name}
+              {roles.top.name}
             </div>
-            {business.address && <div className="text-[11px] text-slate-700">{business.address}</div>}
-            {(business.city || business.pincode) && (
-              <div className="text-[11px] text-slate-700">
-                {[business.city, business.pincode].filter(Boolean).join(" - ")}
-              </div>
-            )}
-            {business.gstin && (
-              <div className="font-mono text-[11px] mt-0.5">GSTIN: {business.gstin}</div>
-            )}
-            {business.phone && <div className="text-[11px]">Ph: {business.phone}</div>}
+            {roles.top.lines.map((l, i) => (
+              <div key={i} className={l.mono ? "font-mono text-[11px] mt-0.5" : "text-[11px] text-slate-700"}>{l.text}</div>
+            ))}
           </div>
 
           <div className={isThermal ? "mt-1" : "text-right"}>
@@ -493,9 +497,18 @@ export function InvoicePrintClient({
             >
               {title}
             </div>
-            <div className="font-mono font-semibold mt-1">{voucher.voucherNumber}</div>
-            <div>Date: {formatDateDDMMYYYY(voucher.voucherDate)}</div>
-            {voucher.dueDate && <div>Due: {formatDateDDMMYYYY(voucher.dueDate)}</div>}
+            {roles.numbers.map((n, i) =>
+              i === 0 ? (
+                <div key={i} className="font-semibold mt-1">
+                  {n.label ? `${n.label}: ` : ""}
+                  <span className="font-mono">{n.value}</span>
+                </div>
+              ) : (
+                <div key={i}>
+                  {n.label}: {n.value}
+                </div>
+              )
+            )}
             {(voucher.placeOfSupplyStateCode ?? party?.stateCode) && (
               <div className="text-[11px]">
                 Place of Supply:{" "}
@@ -510,13 +523,13 @@ export function InvoicePrintClient({
         </div>
 
         {/* Bill To */}
-        {party && (
-          <div className={isThermal ? "border-b border-dashed border-black pb-2 mb-2" : "mb-4"}>
-            <div className="font-semibold uppercase text-[10px] text-slate-600">Bill To</div>
-            <div className="font-semibold">{party.name}</div>
-            {party.billingAddress && <div className="text-[11px]">{party.billingAddress}</div>}
-            {party.gstin && <div className="font-mono text-[11px]">GSTIN: {party.gstin}</div>}
-            {party.phone && <div className="text-[11px]">Ph: {party.phone}</div>}
+        {roles.second && (
+          <div data-print-block="receiver" className={isThermal ? "border-b border-dashed border-black pb-2 mb-2" : "mb-4"}>
+            <div className="font-semibold uppercase text-[10px] text-slate-600">{roles.secondHeading}</div>
+            <div className="font-semibold">{roles.second.name}</div>
+            {roles.second.lines.map((l, i) => (
+              <div key={i} className={l.mono ? "font-mono text-[11px]" : "text-[11px]"}>{l.text}</div>
+            ))}
           </div>
         )}
 
@@ -658,7 +671,7 @@ export function InvoicePrintClient({
                 <div className="text-xs font-medium">{amountInWordsINR(voucher.grandTotalPaise)}</div>
               </div>
 
-              {showBankQr && (business.bankAccountNo || qr) && (
+              {roles.issuedByUs && showBankQr && (business.bankAccountNo || qr) && (
                 <div className="flex items-start gap-4 pt-2 border-t border-slate-200">
                   {business.bankAccountNo && (
                     <div className="text-[11px] space-y-0.5">
@@ -761,7 +774,7 @@ export function InvoicePrintClient({
 
         <div className={isThermal ? "mt-3 text-center text-[10px]" : "mt-8 flex justify-between items-end pt-4 border-t border-slate-200"}>
           <div className="text-[11px] text-slate-600">{footerText}</div>
-          {!isThermal && (
+          {!isThermal && roles.issuedByUs && (
             <div className="text-right">
               <div className="text-[11px] font-semibold">For {business.name}</div>
               <div className="h-10" />

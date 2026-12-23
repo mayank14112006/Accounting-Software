@@ -1,5 +1,6 @@
 "use client";
 
+import { printRolesOf } from "@/lib/print/roles";
 import * as React from "react";
 import { en } from "@/lib/i18n/en";
 import { amountInWordsINR, formatBps, formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
@@ -30,6 +31,9 @@ const STATE_NAME_MAP = new Map(INDIAN_STATES.map((s) => [s.code, s.name]));
 
 export interface SheetVoucher {
   id: string;
+  /** The supplier's own bill number and date, printed on a purchase record. */
+  partyBillNo?: string | null;
+  partyBillDate?: string | null;
   voucherType: string;
   voucherNumber: string;
   voucherDate: string;
@@ -148,16 +152,19 @@ export function InvoiceSheet({
   const accent = config.accentColor;
   const b = config.blocks;
 
-  const title =
-    meta.title && meta.title !== DEFAULT_VOUCHER_TITLES[voucher.voucherType]
-      ? meta.title
-      : voucher.voucherType === "bill_of_supply"
-        ? en.vouchers.types.bill_of_supply
-        : voucher.voucherType === "credit_note"
-          ? en.vouchers.types.credit_note
-          : voucher.voucherType === "debit_note"
-            ? en.vouchers.types.debit_note
-            : en.vouchers.detail.taxInvoice;
+  // Who issued the bill: us (sales side) or the supplier (a purchase is our record of their bill).
+  const roles = printRolesOf(
+    voucher,
+    business,
+    party,
+    voucher.voucherType === "bill_of_supply"
+      ? en.vouchers.types.bill_of_supply
+      : voucher.voucherType === "credit_note"
+        ? en.vouchers.types.credit_note
+        : en.vouchers.detail.taxInvoice,
+    meta.title
+  );
+  const title = roles.title;
 
   const columns = resolvePrintColumns(config, meta, EARLIER_PRINT_COLUMNS, data.features, billCarriesOf(voucher, lines));
   const isNumeric = (key: string) =>
@@ -287,19 +294,30 @@ export function InvoiceSheet({
             // eslint-disable-next-line @next/next/no-img-element
             <img src={config.logo} alt="" style={{ height: thermal ? "12mm" : "18mm", maxWidth: "40mm", objectFit: "contain" }} />
           )}
-          <div>
-            <div style={{ fontSize: thermal ? "1.25em" : "1.6em", fontWeight: 700 }}>{business.name}</div>
-            {business.address && <div>{business.address}</div>}
-            {(business.city || business.pincode) && <div>{[business.city, business.pincode].filter(Boolean).join(" - ")}</div>}
-            {business.gstin && <div style={{ fontFamily: "monospace" }}>GSTIN: {business.gstin}</div>}
-            {business.phone && <div>Ph: {business.phone}</div>}
+          <div data-print-block="issuer">
+            {roles.topHeading && (
+              <div style={{ fontSize: "0.85em", fontWeight: 600, textTransform: "uppercase", color: "#475569" }}>{roles.topHeading}</div>
+            )}
+            <div style={{ fontSize: thermal ? "1.25em" : "1.6em", fontWeight: 700 }}>{roles.top.name}</div>
+            {roles.top.lines.map((l, i) => (
+              <div key={i} style={l.mono ? { fontFamily: "monospace" } : undefined}>{l.text}</div>
+            ))}
           </div>
         </div>
         <div style={{ textAlign: thermal ? "center" : "right", marginTop: thermal ? 4 : 0 }}>
           <div style={{ fontSize: "1.25em", fontWeight: 700, textTransform: "uppercase", color: accent }}>{title}</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600 }}>{voucher.voucherNumber}</div>
-          <div>Date: {formatDateDDMMYYYY(voucher.voucherDate)}</div>
-          {voucher.dueDate && <div>Due: {formatDateDDMMYYYY(voucher.dueDate)}</div>}
+          {roles.numbers.map((n, i) =>
+            i === 0 ? (
+              <div key={i} style={{ fontFamily: "monospace", fontWeight: 600 }}>
+                {n.label ? <span style={{ fontFamily: "inherit" }}>{n.label}: </span> : null}
+                {n.value}
+              </div>
+            ) : (
+              <div key={i}>
+                {n.label}: {n.value}
+              </div>
+            )
+          )}
           {pos && (
             <div>
               Place of Supply: {STATE_NAME_MAP.get(pos) ? `${pos} - ${STATE_NAME_MAP.get(pos)}` : pos}
@@ -308,13 +326,13 @@ export function InvoiceSheet({
         </div>
       </div>
 
-      {party && (
-        <div style={{ marginBottom: 6 }}>
-          <div style={{ fontSize: "0.85em", fontWeight: 600, textTransform: "uppercase", color: "#475569" }}>Bill To</div>
-          <div style={{ fontWeight: 600 }}>{party.name}</div>
-          {party.billingAddress && <div>{party.billingAddress}</div>}
-          {party.gstin && <div style={{ fontFamily: "monospace" }}>GSTIN: {party.gstin}</div>}
-          {party.phone && <div>Ph: {party.phone}</div>}
+      {roles.second && (
+        <div style={{ marginBottom: 6 }} data-print-block="receiver">
+          <div style={{ fontSize: "0.85em", fontWeight: 600, textTransform: "uppercase", color: "#475569" }}>{roles.secondHeading}</div>
+          <div style={{ fontWeight: 600 }}>{roles.second.name}</div>
+          {roles.second.lines.map((l, i) => (
+            <div key={i} style={l.mono ? { fontFamily: "monospace" } : undefined}>{l.text}</div>
+          ))}
         </div>
       )}
 
@@ -418,7 +436,7 @@ export function InvoiceSheet({
                 <div style={{ fontWeight: 500 }}>{amountInWordsINR(voucher.grandTotalPaise)}</div>
               </div>
             )}
-            {((b.bankDetails && business.bankAccountNo) || qr) && (
+            {roles.issuedByUs && ((b.bankDetails && business.bankAccountNo) || qr) && (
               <div style={{ display: "flex", gap: 14, alignItems: "flex-start", paddingTop: 4, borderTop: "1px solid #e2e8f0" }}>
                 {b.bankDetails && business.bankAccountNo && (
                   <div>
@@ -540,7 +558,7 @@ export function InvoiceSheet({
         }}
       >
         <div style={{ color: "#475569" }}>{config.footerText}</div>
-        {!thermal && (
+        {!thermal && roles.issuedByUs && (
           <div style={{ textAlign: "right" }}>
             <div style={{ fontWeight: 600 }}>For {business.name}</div>
             {config.signatureImage ? (

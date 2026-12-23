@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Ban, MessageCircle, Pencil, Printer, X } from "lucide-react";
+import { ArrowLeft, Ban, Download, ExternalLink, MessageCircle, Pencil, Printer, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -96,6 +96,8 @@ interface VoucherDetailProps {
   canEdit?: boolean;
   /** Stage 9: the cost centre marked on the voucher; null when none or when the feature is off. */
   costCentreName?: string | null;
+  /** The uploaded file this voucher was made from, when there is one. */
+  originalBill?: { batchId: string; fileName: string; mimeType: string } | null;
 }
 
 /** How the line table looked before a bill remembered its own columns. */
@@ -124,6 +126,7 @@ export function VoucherDetailClient({
   canChange = true,
   canEdit = true,
   costCentreName = null,
+  originalBill = null,
 }: VoucherDetailProps) {
   const router = useRouter();
   const [cancelOpen, setCancelOpen] = React.useState(false);
@@ -269,6 +272,51 @@ export function VoucherDetailClient({
           )}
         </div>
       </div>
+
+      {originalBill && (
+        <Card className="no-print overflow-hidden">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-[var(--color-foreground)] font-semibold">
+              {voucher.voucherType === "purchase" || voucher.voucherType === "debit_note" ? "The supplier's own bill" : "The uploaded bill"}
+            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <a href={`/api/uploads/bills/${originalBill.batchId}/file`} target="_blank" rel="noopener noreferrer">
+                <Button variant="outline" size="sm">
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Open original bill</span>
+                </Button>
+              </a>
+              <a href={`/api/uploads/bills/${originalBill.batchId}/file?download=1`}>
+                <Button variant="outline" size="sm">
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download</span>
+                </Button>
+              </a>
+            </div>
+          </CardHeader>
+          <CardContent className="p-3 pt-0">
+            {originalBill.mimeType.startsWith("image/") ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={`/api/uploads/bills/${originalBill.batchId}/file`}
+                alt={`Uploaded bill ${originalBill.fileName}`}
+                className="max-h-[420px] w-auto max-w-full rounded-[6px] border border-[var(--color-border)]"
+              />
+            ) : originalBill.mimeType === "application/pdf" ? (
+              <iframe
+                src={`/api/uploads/bills/${originalBill.batchId}/file`}
+                title={`Uploaded bill ${originalBill.fileName}`}
+                className="h-[420px] w-full rounded-[6px] border border-[var(--color-border)]"
+              />
+            ) : (
+              <p className="text-xs text-[var(--color-muted-foreground)]">{originalBill.fileName}</p>
+            )}
+            <p className="mt-2 text-xs text-[var(--color-muted-foreground)]">
+              This entry was made from this file ({originalBill.fileName}). The figures below are what was entered in your books.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {voucher.status === "cancelled" && voucher.cancelReason && (
         <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
