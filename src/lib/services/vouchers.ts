@@ -2176,7 +2176,8 @@ export function editPostedVoucher(
           : customisationFromStoredMeta(existing.metadataJson);
       if ((input.lines ?? []).length === 0) throw new ValidationError("Add at least one line item.");
       const linesInput = applyQtyFormula(input.lines ?? [], customisation.qtyFormula);
-      for (const l of linesInput) if (l.accountId) assertBillLineLedger(tdb, businessId, existing.voucherType, l.accountId);
+      // A ledger the bill already carries stays editable (an old bill opens and saves as it was entered); only a newly chosen ledger is checked.
+      for (const l of linesInput) if (l.accountId && !oldLines.some((o) => o.accountId === l.accountId)) assertBillLineLedger(tdb, businessId, existing.voucherType, l.accountId);
       assertNoExpiredBatchSold(
         tdb,
         businessId,

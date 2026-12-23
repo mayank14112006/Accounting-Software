@@ -9,6 +9,7 @@ import {
   listRecentAuditLogs,
   listUsers,
 } from "@/lib/services/settings.ts";
+import { companiesMissingFiles, listCompanyFiles } from "@/lib/companies.ts";
 import { SettingsClient } from "@/components/settings/settings-client";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,7 @@ export default function SettingsPage() {
       isOwner={actor.role === "owner"}
       canSeeLog={canSeeLog}
       costCentresOn={getFeatureSwitches(db, businessId).costCentres}
+      companiesNotInBackup={actor.role === "owner" ? companiesMissingFiles(listCompanyFiles()).missingNames : []}
     />
   );
 }

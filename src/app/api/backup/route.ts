@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { getControlDb, resolveDbPath, sqliteOf } from "@/db/index.ts";
-import { closeCompanyDbs, companiesDir, flushCompanyDbs, listCompanyFiles } from "@/lib/companies.ts";
+import { closeCompanyDbs, companiesDir, flushCompanyDbs, companiesMissingFiles, listCompanyFiles } from "@/lib/companies.ts";
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
 import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
@@ -26,15 +26,20 @@ export async function GET(req: NextRequest) {
       entries.push({ name: "app.db", data: fs.readFileSync(dbPath) });
     }
     // Every other company's data file goes into the same backup.
-    for (const company of listCompanyFiles()) {
-      // A backup that left a company out could not be restored, so it is not made at all.
-      if (!fs.existsSync(company.fullPath)) {
-        return NextResponse.json(
-          { error: "The data file of one of your companies is missing from this computer, so a complete backup cannot be made. Restore that company from an earlier backup first." },
-          { status: 409 }
-        );
-      }
+    // A company whose data file is missing cannot stop the others from being backed up; the backup
+    // says which company it does not hold, and the Settings screen warns before the download.
+    const { present, missingNames } = companiesMissingFiles(listCompanyFiles());
+    for (const company of present) {
       entries.push({ name: `companies/${company.fileName}`, data: fs.readFileSync(company.fullPath) });
+    }
+    if (missingNames.length > 0) {
+      entries.push({
+        name: "NOT-IN-THIS-BACKUP.txt",
+        data: Buffer.from(
+          `This backup does not hold the books of: ${missingNames.join(", ")}.\r\nThe data file of that company was missing from the computer when the backup was made.\r\nKeep your earlier backups, which may still hold it.\r\n`,
+          "utf8"
+        ),
+      });
     }
 
     const uploadsDir = resolveUploadsDir();

@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Review pass 4** — Complete (one fresh reviewer re-read the pass-3 changes and reported 7 faults, none in the accounting totals; all 7 fixed, 6 new tests and 1 strengthened; 34/34 test files / 220/220 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). This pass again found faults, so the work has not yet had a clean review.
 - **Review pass 3** — Complete (27 faults reported by two fresh reviewers; all fixed except the few recorded under "Known limits after review pass 3"; 12 new tests; 33/33 test files / 214/214 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). Because this pass still found faults, one more independent check is due before the work is called finished.
 - **Review pass 2** — Complete (23 faults reported, 21 fixed with tests, 2 recorded as known limits; 32/32 test files / 202/202 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
 - **Review pass 1** — Complete (27 faults found and fixed, each with a test; 31/31 test files / 187/187 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build).
@@ -317,6 +318,17 @@ Project build status across phases.
   - Checked on the running production build with 10,000 vouchers: a reports-only user got the sales register (200) but was refused Profit & Loss by its plain and its disguised address and the disguised Excel download (403); a billing user was refused the print page of a purchase bill, an opening balance (plain message), and the counter settings; a "preview only" receipt returned no warnings and the number of receipts stayed at 944; a party's phone number could still be saved by the billing user. With Stock and GST switched off in the test company, the Items screen showed only Name, Sale Rate and Actions, the item's stock ledger gave "not found", and both downloads were refused; both were switched back on. Uploads, reminders and interest pages answered in 37 to 118 ms.
   - **Not tested in a browser:** the own fields on the uploaded-bill review screen (no uploaded bill was waiting in the test data; covered by a new Vitest test of the posting); the name lock on the sign-in page; a restore with a damaged company file (both covered by Vitest).
 
+- **Review pass 4** (one fresh independent reviewer, on the pass-3 changes only; each fault got a failing test first in `review4.test.ts` unless noted):
+  - The next bill number was still wrong when numbers had outgrown their usual length: with INV/12345, INV/000001 and INV/0007 on file the next number came out as INV/0008. It is now INV/12346. The highest number of the series is read as a number in one lookup.
+  - A "usual ledger" saved before the bill-line rule existed blocked every new bill with a ledger line and every save of that voucher type's settings. It is now read as "none". An old bill that already carries such a ledger can be edited; only a newly chosen ledger is checked.
+  - A chosen print layout printed the GST columns on a new bill made while GST was off, because the items still had an HSN code. A bill now counts as a GST bill only when it carries GST.
+  - Buttons and the checks behind them disagreed in three places (recurring invoices with approval on bills of supply; TDS with approval on only receipts or only payments; bank statements). One function, `postingRefusal`, now answers for the screens with the same rule the addresses use, and the note shown gives the real reason (no access, view only, or approval needed). TDS offers only the kind the person may record.
+  - A backup was refused outright when one company's data file was missing, with no way out. The backup is made with the other books, holds a note naming the company it does not hold, and Settings warns before the download.
+  - Sign-in: a locked real name got a different answer from a made-up name, which told the two apart. A locked name now gets the ordinary "incorrect" answer. (No unit test; checked on the running app.)
+  - Tests strengthened: the uploaded-bill test now checks the batch goes back to review with nothing counted as posted; a saved column layout is tested through GST off and on.
+  - Run: `npm test` 34 files / 220 tests passed; typecheck 0 errors; build clean. At 10,000 vouchers: list 10 ms, search 21 ms, save 20 ms.
+  - Seen on the production build: viewer gets "Your sign-in can view this but not post it" in place of "Charge interest" and no TDS form; owner still has the interest and recurring buttons and both TDS kinds; backup downloads; after 31 wrong passwords for a real sign-in name from different addresses, the answer was word for word the same as for a made-up name. Pages opened in 0.06 to 0.28 s.
+  - Not clicked in the browser this pass: the backup warning and note file (needs a company file to be missing), the approval-specific notes (approval was not switched on in the test data), printing a bill made with GST off, and the screens at 390 px (only wording inside existing boxes changed).
 - **Review pass 3** (two fresh independent reviewers: one re-checked the 21 pass-2 fixes, one read the customisation core and the screens added since Stage 1):
   - Fixed with a test first (`review3.test.ts`, 12 tests):
     - A bill line could be posted to any ledger (stock, cash, a tax ledger) by choosing it as the "usual ledger" or sending it with the line. Now a sales line takes only an income ledger and a purchase line only an expense or fixed asset ledger, wherever it is chosen.
@@ -400,11 +412,16 @@ Project build status across phases.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
 
+### Known limits after review pass 4
+- Someone whose sign-in name is locked after 30 wrong passwords sees "incorrect sign-in name or password" for 15 minutes, even with the right password, and is not told the name is locked. This is deliberate, so the answer never shows whether a name exists.
+- The "Post" button on a bank statement is hidden only when the person can post neither receipts nor payments. For a mix they may not post (for example a journal line without access to journals) the button shows and the refusal comes as a message.
+- Reading the highest bill number looks at every bill of that kind in the year. Measured at 10,000 vouchers it does not slow saving (20 ms), but it is not constant-time.
+
 ### Known limits after review pass 3
 - The GSTR-2B comparison screen pages its result in the browser, because the result is worked out from the uploaded file and is not stored.
 - A bill is still found in search by the value of one of its own fields after that field is switched off, until the bill is next saved. Parties and items are corrected at once.
 - The activity log records "recurring invoice removed" or "customer link withdrawn" even when nothing matched, and a new quotation or order is logged under the party rather than the document.
-- The "Record TDS" card is hidden, not removed, for someone without access to receipts and payments, so its list of open bills is still fetched in the background.
+- The "Record TDS" card is hidden, not removed, for someone who may record neither kind, so its list of open bills is still fetched in the background.
 
 ### Known limits after review pass 2
 - Interest on an overdue bill is worked out on what is still unpaid on the day it is charged, for all the days since the due date (or since interest was last charged). A part-payment made during those days therefore lowers the interest for the whole stretch. This was pointed out in review and left as it is, because it never charges more than is owed; charge interest before recording a large part-payment if the earlier balance should count.

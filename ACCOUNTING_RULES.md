@@ -185,5 +185,5 @@ Primary groups and standard ledgers seeded automatically:
 
 ## 20. Ledger of a bill line (review pass 3)
 - A line on a sales invoice, bill of supply or credit note may post only to an income ledger. A line on a purchase bill or debit note may post only to an expense or fixed asset ledger.
-- A party, cash, bank, stock or tax ledger is never accepted on a bill line, whether it comes from the line, from the usual ledger of the voucher type, or from an edit.
+- A party, cash, bank, stock or tax ledger is never accepted on a bill line, whether it comes from the line, from the usual ledger of the voucher type, or from an edit. A ledger an old bill already carries is left as it is when that bill is edited.
 - While GST is switched off, a charge on a new bill carries no GST. Bills entered earlier keep what they had.

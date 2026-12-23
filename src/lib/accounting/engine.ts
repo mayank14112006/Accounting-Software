@@ -490,50 +490,28 @@ export function allocateNextVoucherNumber(
     // P4: restart numbering per financial year, per voucher type and series (O(1) SQL lookup, works on both db & tx)
     const prefix = series.prefix;
     const suffix = series.suffix;
-    const row = db
-      .select({ vn: vouchers.voucherNumber })
+    // The highest number of this series in this year, read as a number. Only numbers that start
+    // with the series' prefix, end with its suffix and have digits in between are counted, so a
+    // number typed by hand with extra zeros (INV/000001), a longer number (INV/12345) and another
+    // series' numbers are all handled the same way.
+    const inner = sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, length(${vouchers.voucherNumber}) - ${prefix.length + suffix.length})`;
+    const top = db
+      .select({ n: sql<number | null>`MAX(CAST(${inner} AS INTEGER))` })
       .from(vouchers)
       .where(
         and(
           eq(vouchers.businessId, businessId),
           eq(vouchers.voucherType, voucherType),
           eq(vouchers.financialYearId, financialYearId),
-          like(vouchers.voucherNumber, `${prefix}%${suffix}`),
-          // Only numbers of this series: the part between prefix and suffix must be digits
-          sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, length(${vouchers.voucherNumber}) - ${prefix.length + suffix.length}) NOT GLOB '*[^0-9]*'`,
-          sql`length(${vouchers.voucherNumber}) > ${prefix.length + suffix.length}`
+          sql`length(${vouchers.voucherNumber}) > ${prefix.length + suffix.length}`,
+          sql`substr(${vouchers.voucherNumber}, 1, ${prefix.length}) = ${prefix}`,
+          sql`substr(${vouchers.voucherNumber}, length(${vouchers.voucherNumber}) - ${suffix.length} + 1) = ${suffix}`,
+          sql`${inner} NOT GLOB '*[^0-9]*'`,
+          sql`length(${inner}) <= 12`
         )
       )
-      .orderBy(sql`LENGTH(${vouchers.voucherNumber}) DESC`, desc(vouchers.voucherNumber))
-      .limit(1)
       .get();
-    // The longest number is not always the highest: one number typed by hand with an extra zero
-    // (INV/00001) must not hide the real highest (INV/0500). So the highest number of the usual
-    // length is looked up too, straight off the number index, and the larger of the two is used.
-    const usualLength = prefix.length + series.padding + suffix.length;
-    const usual = db
-      .select({ vn: vouchers.voucherNumber })
-      .from(vouchers)
-      .where(
-        and(
-          eq(vouchers.businessId, businessId),
-          eq(vouchers.voucherType, voucherType),
-          eq(vouchers.financialYearId, financialYearId),
-          like(vouchers.voucherNumber, `${prefix}%${suffix}`),
-          sql`length(${vouchers.voucherNumber}) = ${usualLength}`,
-          sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, ${series.padding}) NOT GLOB '*[^0-9]*'`
-        )
-      )
-      .orderBy(desc(vouchers.voucherNumber))
-      .limit(1)
-      .get();
-
-    const numberOf = (vn: string | undefined | null): number => {
-      if (!vn || !vn.startsWith(prefix) || !vn.endsWith(suffix)) return 0;
-      const inner = vn.slice(prefix.length, suffix.length > 0 ? vn.length - suffix.length : vn.length);
-      return /^\d+$/.test(inner) ? Number.parseInt(inner, 10) : 0;
-    };
-    const maxNum = Math.max(numberOf(row?.vn), numberOf(usual?.vn));
+    const maxNum = Number(top?.n ?? 0);
     // With yearly restart, the series' saved number is where each year starts from
     candidateNum = Math.max(maxNum + 1, series.nextNumber);
   }

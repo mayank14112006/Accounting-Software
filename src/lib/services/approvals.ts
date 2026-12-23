@@ -2,6 +2,7 @@ import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import { newId, writeAuditLog, type VoucherType } from "../accounting/engine.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
+import { can, permissionForVoucherType, type Actor, type Permission } from "../permissions.ts";
 import { createVoucherSchema, postVoucherBody, type CreateVoucherBody } from "./voucher-api.ts";
 
 /**
@@ -296,4 +297,28 @@ export function decideApproval(
 export function getApprovalMenuState(db: AppDb, businessId: string): { enabled: boolean; pending: number } {
   const pending = (sqliteOf(db).prepare("SELECT COUNT(*) AS c FROM approval_requests WHERE business_id = ? AND status = 'pending'").get(businessId) as { c: number }).c;
   return { enabled: getApprovalSettings(db, businessId).voucherTypes.length > 0 || pending > 0, pending };
+}
+
+const ACCESS_WORDS: Partial<Record<Permission, string>> = {
+  sales: "sales bills",
+  purchases: "purchase bills",
+  money: "receipts and payments",
+  journals: "journals",
+};
+
+/**
+ * Why this person cannot post these kinds of voucher in one step, in plain words, or null when
+ * they can. Screens use it to decide whether to show a posting button, so the button and the
+ * address behind it (assertCan + assertMayPostWithoutApproval) always agree.
+ */
+export function postingRefusal(db: AppDb, businessId: string, actor: Actor, voucherTypes: readonly string[]): string | null {
+  if (actor.role === "viewer") return "Your sign-in can view this but not post it.";
+  for (const type of voucherTypes) {
+    const needed = permissionForVoucherType(type);
+    if (!can(actor, needed)) return `This needs access to ${ACCESS_WORDS[needed] ?? "this kind of entry"}.`;
+  }
+  if (can(actor, "approve")) return null;
+  const needing = getApprovalSettings(db, businessId).voucherTypes;
+  const hit = APPROVAL_VOUCHER_TYPES.find((t) => voucherTypes.includes(t.type) && needing.includes(t.type));
+  return hit ? `${hit.label} need approval before they are posted, so this can be done only by someone who can approve.` : null;
 }

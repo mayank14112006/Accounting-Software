@@ -65,8 +65,8 @@ interface BatchInfo {
 }
 
 interface BankReviewClientProps {
-  /** False for someone who may review a statement but not post receipts and payments. */
-  canPost?: boolean;
+  /** Why this person cannot post from a statement; the reason is shown in place of the button. */
+  postNote?: string | null;
   initialBatch: BatchInfo;
   bankAccount: { bankName: string; accountNumberMasked: string | null } | null;
   initialRows: BankRowItem[];
@@ -96,7 +96,7 @@ export function BankReviewClient({
   mappingPreview,
   openBillsByParty = {},
   creditsByParty = {},
-  canPost = true,
+  postNote = null,
 }: BankReviewClientProps) {
   const router = useRouter();
   const [batch, setBatch] = React.useState(initialBatch);
@@ -641,7 +641,7 @@ export function BankReviewClient({
               {en.uploads.review.approveHigh} ({counts.highPending})
             </span>
           </Button>
-          {canPost ? (
+          {!postNote ? (
             <Button
               size="sm"
               onClick={() => void handlePost()}
@@ -650,7 +650,7 @@ export function BankReviewClient({
               {en.uploads.review.postConfirmed} ({counts.confirmed})
             </Button>
           ) : (
-            <span className="text-xs text-[var(--color-muted-foreground)]">Posting needs access to receipts and payments.</span>
+            <span className="text-xs text-[var(--color-muted-foreground)]">{postNote}</span>
           )}
         </div>
       </div>

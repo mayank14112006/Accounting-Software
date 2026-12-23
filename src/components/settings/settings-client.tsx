@@ -88,9 +88,12 @@ export function SettingsClient({
   isOwner = true,
   canSeeLog = true,
   costCentresOn = false,
+  companiesNotInBackup = [],
 }: {
   /** Stage 9: shows the link to cost centres and budgets while that feature is switched on. */
   costCentresOn?: boolean;
+  /** Companies whose data file is missing, so a backup made now would not hold them. */
+  companiesNotInBackup?: string[];
   /** Backup, restore, the owner password and users are for the owner only. */
   isOwner?: boolean;
   /** The edit log needs its own permission. */
@@ -672,6 +675,11 @@ export function SettingsClient({
               <p className="text-xs text-[var(--color-muted-foreground)]">
                 Downloads a backup ZIP containing your books and all uploaded bills and statements.
               </p>
+              {companiesNotInBackup.length > 0 && (
+                <p role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
+                  The data file of {companiesNotInBackup.join(", ")} is missing from this computer, so this backup will not hold {companiesNotInBackup.length === 1 ? "that company" : "those companies"}. Your other books are backed up as usual. Keep your earlier backups.
+                </p>
+              )}
               <a href="/api/backup">
                 <Button size="sm"><Download className="h-3.5 w-3.5" /><span>Download Backup ZIP</span></Button>
               </a>

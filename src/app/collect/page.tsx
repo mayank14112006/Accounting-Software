@@ -1,6 +1,5 @@
 import { pageActor } from "@/lib/request-context.ts";
-import { can } from "@/lib/permissions.ts";
-import { getApprovalSettings } from "@/lib/services/approvals.ts";
+import { postingRefusal } from "@/lib/services/approvals.ts";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
@@ -42,7 +41,9 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
   const tab = TABS.find((t) => t.key === sp.tab)?.key ?? "reminders";
   // Recurring invoices and interest post sales bills, so their buttons are shown only to those who may make them.
   const collector = pageActor();
-  const canPostSales = can(collector, "sales") && (can(collector, "approve") || !getApprovalSettings(db, businessId).voucherTypes.includes("sales"));
+  // The same checks the addresses make: recurring invoices may be sales invoices or bills of supply; interest is a sales invoice.
+  const recurringNote = postingRefusal(db, businessId, collector, ["sales", "bill_of_supply"]);
+  const interestNote = postingRefusal(db, businessId, collector, ["sales"]);
   const today = getTodayIST();
   const h = await headers();
   const baseUrl = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host") ?? "localhost"}`;
@@ -126,7 +127,7 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
           );
         })()}
 
-      {tab === "recurring" && <RecurringTab initial={listRecurringInvoices(db, businessId, today)} today={today} canPost={canPostSales} />}
+      {tab === "recurring" && <RecurringTab initial={listRecurringInvoices(db, businessId, today)} today={today} postNote={recurringNote} />}
       {tab === "interest" &&
         (() => {
           // Interest is worked out for every overdue bill (the total needs them all); the screen shows one page.
@@ -145,7 +146,7 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
                 pageSize,
                 totalPages,
               }}
-              canPost={canPostSales}
+              postNote={interestNote}
             />
           );
         })()}

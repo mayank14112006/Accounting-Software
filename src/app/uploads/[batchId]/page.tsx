@@ -1,6 +1,5 @@
 import { pageActor } from "@/lib/request-context.ts";
-import { can } from "@/lib/permissions.ts";
-import { getApprovalSettings } from "@/lib/services/approvals.ts";
+import { postingRefusal } from "@/lib/services/approvals.ts";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -56,10 +55,13 @@ export default async function UploadBatchReviewPage({
 
   return (
     <BankReviewClient
-      canPost={(() => {
+      postNote={(() => {
+        // What a statement posts depends on the lines confirmed, so the button is hidden only when
+        // this person could post neither a receipt nor a payment; the address checks the exact mix.
         const actor = pageActor();
-        const needing = getApprovalSettings(db, businessId).voucherTypes;
-        return actor.role !== "viewer" && can(actor, "money") && (can(actor, "approve") || !(needing.includes("payment") || needing.includes("receipt")));
+        const receipt = postingRefusal(db, businessId, actor, ["receipt"]);
+        const payment = postingRefusal(db, businessId, actor, ["payment"]);
+        return receipt && payment ? receipt : null;
       })()}
       initialBatch={detail.batch}
       bankAccount={detail.bankAccount}

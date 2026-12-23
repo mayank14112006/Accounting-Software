@@ -1,4 +1,4 @@
-import { assertBillLineLedger } from "./line-ledger.ts";
+import { assertBillLineLedger, billLineLedgerRefusal } from "./line-ledger.ts";
 import { and, asc, eq } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { settings } from "@/db/schema/core.ts";
@@ -798,7 +798,9 @@ export function getVoucherBehaviour(
     voucherType: row.voucherType as VoucherType,
     title: row.title,
     defaultNarration: row.defaultNarration ?? null,
-    defaultLedgerId: row.defaultLedgerId ?? null,
+    // A usual ledger saved before the bill-line rule existed, or one that no longer fits it, counts as "none".
+    defaultLedgerId:
+      row.defaultLedgerId && !billLineLedgerRefusal(db, businessId, voucherType, row.defaultLedgerId) ? row.defaultLedgerId : null,
     printAfterSave: row.printAfterSave === 1,
     requiredHeaderFields: safeParseJson<string[]>(row.requiredHeaderFieldsJson, []),
     qtyFormula: row.qtyFormula ?? null,

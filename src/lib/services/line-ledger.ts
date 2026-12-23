@@ -13,21 +13,26 @@ const SALES_SIDE = new Set(["sales", "bill_of_supply", "credit_note"]);
 const PURCHASE_SIDE = new Set(["purchase", "debit_note"]);
 
 export function assertBillLineLedger(db: AppDb, businessId: string, voucherType: string, accountId: string): void {
+  const refusal = billLineLedgerRefusal(db, businessId, voucherType, accountId);
+  if (refusal) throw new ValidationError(refusal);
+}
+
+/** Why this ledger cannot be used on a line of this kind of bill, or null when it can. */
+export function billLineLedgerRefusal(db: AppDb, businessId: string, voucherType: string, accountId: string): string | null {
   const side = SALES_SIDE.has(voucherType) ? "sales" : PURCHASE_SIDE.has(voucherType) ? "purchase" : null;
-  if (!side) return;
+  if (!side) return null;
   const row = sqliteOf(db)
     .prepare(
       `SELECT a.name AS name, a.is_party_ledger AS party, g.nature AS nature, g.code AS groupCode
        FROM accounts a JOIN account_groups g ON g.id = a.group_id WHERE a.id = ? AND a.business_id = ?`
     )
     .get(accountId, businessId) as { name: string; party: number; nature: string; groupCode: string } | undefined;
-  if (!row) throw new ValidationError("Choose a ledger from the list.");
+  if (!row) return "Choose a ledger from the list.";
   const natureOk = side === "sales" ? row.nature === "income" : row.nature === "expense" || row.groupCode === "FIXED_ASSETS";
   if (row.party === 1 || NEVER.includes(row.groupCode) || !natureOk) {
-    throw new ValidationError(
-      side === "sales"
-        ? `"${row.name}" cannot be used on a sales bill line. Choose an income ledger.`
-        : `"${row.name}" cannot be used on a purchase bill line. Choose an expense or fixed asset ledger.`
-    );
+    return side === "sales"
+      ? `"${row.name}" cannot be used on a sales bill line. Choose an income ledger.`
+      : `"${row.name}" cannot be used on a purchase bill line. Choose an expense or fixed asset ledger.`;
   }
+  return null;
 }

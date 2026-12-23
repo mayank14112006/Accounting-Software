@@ -117,9 +117,25 @@ export function setCompanyActive(id: string, isActive: boolean): void {
 }
 
 /** Every company data file besides the main one, for backup. */
-export function listCompanyFiles(): Array<{ id: string; fileName: string; fullPath: string }> {
-  const rows = sqliteOf(getControlDb()).prepare("SELECT id, file_name AS fileName FROM companies").all() as Array<{ id: string; fileName: string }>;
-  return rows.map((r) => ({ id: r.id, fileName: path.basename(r.fileName), fullPath: path.join(companiesDir(), path.basename(r.fileName)) }));
+export interface CompanyFile {
+  id: string;
+  name: string;
+  fileName: string;
+  fullPath: string;
+}
+
+export function listCompanyFiles(): CompanyFile[] {
+  const rows = sqliteOf(getControlDb()).prepare("SELECT id, name, file_name AS fileName FROM companies").all() as Array<{ id: string; name: string; fileName: string }>;
+  return rows.map((r) => ({ id: r.id, name: r.name, fileName: path.basename(r.fileName), fullPath: path.join(companiesDir(), path.basename(r.fileName)) }));
+}
+
+/** Splits the companies into those whose data file is on this computer and the names of those whose file is missing. */
+export function companiesMissingFiles(
+  files: CompanyFile[],
+  exists: (fullPath: string) => boolean = fs.existsSync
+): { present: CompanyFile[]; missingNames: string[] } {
+  const present = files.filter((f) => exists(f.fullPath));
+  return { present, missingNames: files.filter((f) => !exists(f.fullPath)).map((f) => f.name) };
 }
 
 /** Writes each open company's pending changes into its file, so the files can be copied. */

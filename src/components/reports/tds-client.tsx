@@ -43,10 +43,10 @@ export function TdsClient({
   initialSections,
   tds,
   tcs,
-  canRecord = true,
+  recordNotes = { deducted_by_us: null, deducted_by_customer: null },
 }: {
-  /** False for someone without access to receipts and payments: the report is shown, the entry form is not. */
-  canRecord?: boolean;
+  /** For each kind of entry, why this person cannot record it (null when they can). A kind they cannot record is not offered. */
+  recordNotes?: { deducted_by_us: string | null; deducted_by_customer: string | null };
   today: string;
   fromDate: string;
   toDate: string;
@@ -59,8 +59,9 @@ export function TdsClient({
   const tdsSections = sections.filter((s) => s.kind === "tds" && s.isActive);
   // Sent with each save so that a double click records one entry.
   const [saveKey, setSaveKey] = React.useState(() => crypto.randomUUID());
+  const canRecord = !recordNotes.deducted_by_us || !recordNotes.deducted_by_customer;
   const [form, setForm] = React.useState({
-    kind: "deducted_by_us" as "deducted_by_us" | "deducted_by_customer",
+    kind: (recordNotes.deducted_by_us && !recordNotes.deducted_by_customer ? "deducted_by_customer" : "deducted_by_us") as "deducted_by_us" | "deducted_by_customer",
     partyId: "",
     partyName: "",
     date: today,
@@ -196,6 +197,9 @@ export function TdsClient({
       {msg && <div role="status" className="rounded-[6px] border border-[#bbf7d0] bg-[var(--color-success-soft)] px-3 py-2 text-xs text-[var(--color-success)]">{msg}</div>}
       {err && <div role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">{err}</div>}
 
+      {!canRecord && (
+        <p className="no-print text-xs text-[var(--color-muted-foreground)]">TDS cannot be recorded from this sign-in. {recordNotes.deducted_by_us}</p>
+      )}
       <Card className={canRecord ? "no-print" : "hidden"}>
         <CardHeader>
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Record TDS</CardTitle>
@@ -204,8 +208,8 @@ export function TdsClient({
           <div className="space-y-1 lg:col-span-2">
             <Label htmlFor="td-kind">Who deducted the tax</Label>
             <Select id="td-kind" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as typeof form.kind, partyId: "", partyName: "", billId: "" })}>
-              <option value="deducted_by_us">We deducted it from a supplier&apos;s payment</option>
-              <option value="deducted_by_customer">A customer deducted it from what they paid us</option>
+              {!recordNotes.deducted_by_us && <option value="deducted_by_us">We deducted it from a supplier&apos;s payment</option>}
+              {!recordNotes.deducted_by_customer && <option value="deducted_by_customer">A customer deducted it from what they paid us</option>}
             </Select>
           </div>
           <div className="space-y-1 lg:col-span-2">

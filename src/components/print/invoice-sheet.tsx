@@ -19,6 +19,7 @@ import {
   isThermalPaper,
   paddingRowCount,
   paperSizeMm,
+  billCarriesOf,
   resolvePrintColumns,
   upiAmountForPrint,
   type PrintFeatureSwitches,
@@ -158,12 +159,7 @@ export function InvoiceSheet({
             ? en.vouchers.types.debit_note
             : en.vouchers.detail.taxInvoice;
 
-  const columns = resolvePrintColumns(config, meta, EARLIER_PRINT_COLUMNS, data.features, {
-    gst: voucher.cgstTotalPaise + voucher.sgstTotalPaise + voucher.igstTotalPaise + voucher.cessTotalPaise > 0 || lines.some((l) => Boolean(l.hsnSac) || l.gstRateBps > 0),
-    batches: lines.some((l) => /"(batchNo|expiryDate|mfgDate)"/.test(l.customValuesJson ?? "")),
-    godowns: lines.some((l) => /"godown"/.test(l.customValuesJson ?? "")),
-    discounts: lines.some((l) => l.discountPaise > 0),
-  });
+  const columns = resolvePrintColumns(config, meta, EARLIER_PRINT_COLUMNS, data.features, billCarriesOf(voucher, lines));
   const isNumeric = (key: string) =>
     NUMERIC_COLUMN_KEYS.has(key) ||
     key === "tax_amount" ||

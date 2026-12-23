@@ -277,6 +277,23 @@ export function upiAmountForPrint(voucherType: string, grandTotalPaise: number, 
   return amount > 0 ? amount : null;
 }
 
+/**
+ * What a bill itself carries, so a chosen layout keeps those columns after a feature is switched
+ * off. GST counts only when the bill has GST on it: an HSN code alone (items keep theirs while GST
+ * is off) does not make it a GST bill.
+ */
+export function billCarriesOf(
+  voucher: { cgstTotalPaise: number; sgstTotalPaise: number; igstTotalPaise: number; cessTotalPaise: number },
+  lines: Array<{ gstRateBps: number; discountPaise: number; customValuesJson?: string | null }>
+): { gst: boolean; batches: boolean; godowns: boolean; discounts: boolean } {
+  return {
+    gst: voucher.cgstTotalPaise + voucher.sgstTotalPaise + voucher.igstTotalPaise + voucher.cessTotalPaise > 0 || lines.some((l) => l.gstRateBps > 0),
+    batches: lines.some((l) => /"(batchNo|expiryDate|mfgDate)"/.test(l.customValuesJson ?? "")),
+    godowns: lines.some((l) => /"godown"/.test(l.customValuesJson ?? "")),
+    discounts: lines.some((l) => l.discountPaise > 0),
+  };
+}
+
 export function resolvePrintColumns(
   config: PrintTemplateConfig,
   meta: Pick<VoucherMeta, "columns" | "lineFields">,

@@ -211,8 +211,12 @@ describe("Review pass 3: gaps left by the pass-2 fixes", () => {
       const now = new Date().toISOString();
       for (const c of cols) if (!(c.name in values) && c.notnull === 1 && c.dflt_value === null) values[c.name] = /_at$/.test(c.name) ? now : /paise|count|index|bps|is_/.test(c.name) ? 0 : "x";
       sqlite.prepare(`INSERT INTO extracted_documents (${Object.keys(values).join(", ")}) VALUES (${Object.keys(values).map(() => "?").join(", ")})`).run(...Object.values(values));
+      // The batch stands as fully posted, as it does after the bill is posted from the review screen.
+      sqlite.prepare("UPDATE upload_batches SET status = 'posted', posted_rows = 1 WHERE id = ?").run(batch.batchId);
       cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: v.id, reason: "wrong supplier" });
       expect(sqlite.prepare("SELECT review_status AS s, posted_voucher_id AS v FROM extracted_documents WHERE id = ?").get(docId)).toEqual({ s: "pending", v: null });
+      // The batch is open for review again and its count is back to nothing posted, never below.
+      expect(sqlite.prepare("SELECT status AS s, posted_rows AS n FROM upload_batches WHERE id = ?").get(batch.batchId)).toEqual({ s: "ready_to_review", n: 0 });
     } finally {
       cleanup();
     }

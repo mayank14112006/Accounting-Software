@@ -50,18 +50,14 @@ export async function POST(req: NextRequest) {
     const body = loginSchema.parse(await req.json());
     const username = (body.username ?? "").trim().toLowerCase();
     // A second brake that does not depend on where the request says it comes from.
-    // Only real sign-in names get a counter of their own; made-up names share one, so the list cannot be filled with them.
-    // A made-up name has no counter at all: it always gets the ordinary "incorrect" answer, so the answer never tells
-    // whether a name exists. (Guessing at made-up names can never succeed, so there is nothing to slow down.)
+    // Only real sign-in names have a counter (a made-up name can never succeed, so there is nothing to slow down, and
+    // the list cannot be filled with them). A locked name is refused with the same "incorrect" answer a wrong password
+    // or a made-up name gets, even for the right password, so no answer ever tells whether a name exists.
     const realName = !username || username === "owner" || teamUsernameExists(username, db);
     const nameKey = nameLockKey(username);
     const nameLock = realName ? getLoginLockStatus(db, businessId, nameKey) : { locked: false, retryAfterSeconds: 0, attempts: 0 };
-    if (nameLock.locked) {
-      const mins = Math.max(1, Math.ceil(nameLock.retryAfterSeconds / 60));
-      return NextResponse.json({ error: `Too many wrong passwords for this sign-in name. Sign-in with it is locked for ${mins} minute(s).` }, { status: 429 });
-    }
-    const member = username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
-    const passwordOk = username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
+    const member = !nameLock.locked && username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
+    const passwordOk = nameLock.locked ? false : username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
     if (!passwordOk) {
       const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
       if (realName) recordFailedLoginAttempt(db, businessId, nameKey, NAME_MAX_FAILED_ATTEMPTS);

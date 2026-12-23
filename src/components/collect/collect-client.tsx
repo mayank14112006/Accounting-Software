@@ -299,7 +299,7 @@ const FREQ_WORDS = { weekly: "Every week", monthly: "Every month", quarterly: "E
 const newKey = () => Math.random().toString(36).slice(2, 10);
 const emptyLine = (): LineDraft => ({ key: newKey(), itemId: "", itemLabel: "", qty: "1", rate: "", gstRateBps: 1800 });
 
-export function RecurringTab({ initial, today, canPost = true }: { initial: RecurringDTO[]; today: string; /** False for someone who may not make sales bills: the "create" button is not shown. */ canPost?: boolean }) {
+export function RecurringTab({ initial, today, postNote = null }: { initial: RecurringDTO[]; today: string; /** Why this person cannot create the invoices; the reason is shown in place of the button. */ postNote?: string | null }) {
   const router = useRouter();
   const [list, setList] = React.useState(initial);
   const [form, setForm] = React.useState({ name: "", partyId: "", partyName: "", frequency: "monthly", startDate: today, endDate: "" });
@@ -396,12 +396,12 @@ export function RecurringTab({ initial, today, canPost = true }: { initial: Recu
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Recurring invoices</CardTitle>
-          {canPost ? (
+          {!postNote ? (
             <Button size="sm" disabled={dueTotal === 0 || busy === "run"} onClick={() => setConfirmRun(true)}>
               {dueTotal === 0 ? "Nothing is due" : `Create ${dueTotal} invoice(s) now`}
             </Button>
           ) : (
-            <span className="text-xs text-[var(--color-muted-foreground)]">Creating these invoices needs access to sales bills.</span>
+            <span className="text-xs text-[var(--color-muted-foreground)]">{postNote}</span>
           )}
         </CardHeader>
         <Table>
@@ -571,12 +571,12 @@ export function RecurringTab({ initial, today, canPost = true }: { initial: Recu
 
 export function InterestTab({
   initial,
-  canPost = true,
+  postNote = null,
 }: {
   /** One page of the overdue bills that carry interest, with the total for all of them. */
   initial: { rows: InterestRow[]; totalPaise: number; settings: InterestSettings; totalCount: number; page: number; pageSize: number; totalPages: number };
-  /** False for someone who may not make sales bills: interest is shown but cannot be charged. */
-  canPost?: boolean;
+  /** Why this person cannot charge interest; the reason is shown in place of the button. */
+  postNote?: string | null;
 }) {
   const router = useRouter();
   const [data, setData] = React.useState(initial);
@@ -643,12 +643,12 @@ export function InterestTab({
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <CardTitle className="text-[var(--color-foreground)] font-semibold">Interest that can be charged today: {formatINR(data.totalPaise)}</CardTitle>
-          {canPost ? (
+          {!postNote ? (
             <Button size="sm" disabled={data.totalCount === 0 || busy === "charge"} onClick={() => setConfirm(true)}>
               Charge interest
             </Button>
           ) : (
-            <span className="text-xs text-[var(--color-muted-foreground)]">Charging interest needs access to sales bills.</span>
+            <span className="text-xs text-[var(--color-muted-foreground)]">{postNote}</span>
           )}
         </CardHeader>
         <Table>
