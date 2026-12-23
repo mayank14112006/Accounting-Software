@@ -594,7 +594,14 @@ describe("Round 5: situations a bank statement must handle", () => {
 
       // A statement whose dates overlap: the last three old lines plus two new ones.
       const lines = csv.toString("utf8").trim().split(/\r?\n/);
-      const overlap = [lines[0], ...lines.slice(-3), "02/12/2026,UPI/CR/612345690001/SHREE GANESH TRADERS/okicici,612345690001,02/12/2026,,12000.00,", "03/12/2026,NEFT DR-SBIN0001234-OKHLA PROPERTIES-RENT DEC,NEFT9101,03/12/2026,25000.00,,"].join("\n");
+      // The new lines carry their running balance, as a real statement does.
+      const lastBalance = Number(lines[lines.length - 1]!.split(",").pop());
+      const overlap = [
+        lines[0],
+        ...lines.slice(-3),
+        `02/12/2026,UPI/CR/612345690001/SHREE GANESH TRADERS/okicici,612345690001,02/12/2026,,12000.00,${(lastBalance + 12000).toFixed(2)}`,
+        `03/12/2026,NEFT DR-SBIN0001234-OKHLA PROPERTIES-RENT DEC,NEFT9101,03/12/2026,25000.00,,${(lastBalance - 13000).toFixed(2)}`,
+      ].join("\n");
       const third = await uploadAndProcessBankStatement(kit.db, { businessId: BIZ, bankAccountId: bank.id, fileName: "overlap.csv", mimeType: "text/csv", buffer: Buffer.from(overlap) });
       const thirdCards = getBatchPayeeGroups(kit.db, BIZ, third.batch.id);
       expect(thirdCards.summary).toMatchObject({ payees: 2, same: 2, ask: 0, suggested: 0, duplicateLines: 3 });

@@ -111,6 +111,9 @@ interface Understood {
   newParty: NewPartyDraft | null;
   paymentMode: string;
   amountPaidPaise: number;
+  doubtful?: string[];
+  billsInFile?: number;
+  isReverseCharge?: boolean;
   lines: Array<{ kind: LineKind; categoryKey: string | null; categoryLabel: string | null; itemId: string | null; accountId: string | null; suggestedItemId: string | null; newItem: NewItemDraft | null; learned: boolean }>;
 }
 
@@ -282,6 +285,9 @@ export function BillReviewClient({
   const [partyChoice, setPartyChoice] = React.useState<"existing" | "new">(understood && !understood.party.partyId && understood.newParty ? "new" : "existing");
   const [askAnswered, setAskAnswered] = React.useState(false);
   const [confirmNotOurs, setConfirmNotOurs] = React.useState(false);
+  const doubtful = understood?.doubtful ?? [];
+  const [checkedDoubtful, setCheckedDoubtful] = React.useState(false);
+  const [reverseCharge, setReverseCharge] = React.useState(understood?.isReverseCharge ?? false);
   const [addNewItems, setAddNewItems] = React.useState(true);
   // "Did you pay this bill already?"
   const [payMode, setPayMode] = React.useState<"credit" | "cash" | "bank">(understood?.paymentMode === "cash" ? "cash" : "credit");
@@ -707,13 +713,16 @@ export function BillReviewClient({
           voucherType,
           ...(partyChoice === "new" && newParty ? { newParty: { ...newParty, type: voucherType === "sales" ? "customer" : "supplier" } } : { partyId }),
           ...(confirmNotOurs ? { confirmNotOurs: true } : {}),
+          ...(checkedDoubtful ? { checkedDoubtful: true } : {}),
+          isReverseCharge: reverseCharge,
           payment:
             payMode === "credit"
               ? { mode: "credit" }
               : { mode: payMode, bankAccountId: payMode === "bank" ? payBankId || null : null, amountPaise: payAmount.trim() ? parseRupeesToPaise(payAmount) : null },
           voucherDate: billDate,
           partyBillNo: billNumber.trim() || null,
-          placeOfSupplyStateCode: placeOfSupply,
+          // A new party's own state decides (IGST for another state) unless it was set by hand under accounting details.
+          placeOfSupplyStateCode: partyChoice === "new" && newParty && !showAccounting ? newParty.stateCode : placeOfSupply,
           ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
           customValues: customValuesForSave(headerDefs, { ...initialCustomValues(headerDefs), ...headerValues }),
           lines: lines.map((l) => ({
@@ -1007,6 +1016,27 @@ export function BillReviewClient({
                   <span>Yes, enter it in my books</span>
                 </label>
               </div>
+            )}
+
+            {(understood?.billsInFile ?? 1) > 1 && (
+              <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs">
+                This file holds {understood!.billsInFile} bills. Only the first one is shown here. Upload the others as separate files, one bill in each.
+              </div>
+            )}
+            {doubtful.length > 0 && (
+              <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
+                <div className="font-medium text-[var(--color-foreground)]">Some of this bill was hard to read: {doubtful.join(", ")}.</div>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={checkedDoubtful} onChange={(e) => setCheckedDoubtful(e.target.checked)} />
+                  <span>I have checked these against the bill</span>
+                </label>
+              </div>
+            )}
+            {(understood?.isReverseCharge || showAccounting) && voucherType === "purchase" && (
+              <label className="flex items-start gap-1.5 text-xs">
+                <input type="checkbox" className="mt-0.5" checked={reverseCharge} onChange={(e) => setReverseCharge(e.target.checked)} />
+                <span>The GST on this bill is paid by me to the government, not to the supplier (reverse charge).</span>
+              </label>
             )}
 
             {/* The supplier or customer */}
@@ -1539,6 +1569,7 @@ What is on the bill ({lines.length})
                       busy ||
                       (partyChoice === "new" ? !newParty?.name.trim() : !partyId) ||
                       (understood?.kind === "not_ours" && !confirmNotOurs) ||
+                      (doubtful.length > 0 && !checkedDoubtful) ||
                       (payMode === "bank" && !payBankId)
                     }
                   >

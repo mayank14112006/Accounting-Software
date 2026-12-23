@@ -26,6 +26,7 @@ const postSchema = z.object({
     .optional()
     .nullable(),
   confirmNotOurs: z.boolean().optional(),
+  checkedDoubtful: z.boolean().optional(),
   payment: z
     .object({
       mode: z.enum(["credit", "cash", "bank"]),

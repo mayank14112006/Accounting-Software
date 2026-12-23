@@ -48,7 +48,7 @@ import { extractPdfText } from "../ai/pdf-text.ts";
 import { matchExtractedItem } from "../ai/fuzzy.ts";
 import { categoryByKey } from "../understand/categories.ts";
 import { cleanBusinessName, cleanGstin } from "../understand/names.ts";
-import { categoryOfLedger, decideBillKind, ensureCategoryLedger, findPartyForBill, guessLineKind, proposedPartyFromBill, type LineKind, type ProposedParty } from "./bill-understanding.ts";
+import { categoryOfLedger, decideBillKind, doubtfulParts, ensureCategoryLedger, findPartyForBill, guessLineKind, proposedPartyFromBill, type LineKind, type ProposedParty } from "./bill-understanding.ts";
 import { aboutBusinessText } from "./about-business.ts";
 import { createParty } from "./parties.ts";
 import { itemInputSchema, partyInputSchema } from "../accounting/validators.ts";
@@ -843,6 +843,10 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
               ? proposedPartyFromBill(decided.counterparty, partyRole, biz.stateCode)
               : null,
           paymentMode: parsedBill.paymentMode ?? "unknown",
+          // Read with little certainty (blurred, handwritten): the user must say they checked these.
+          doubtful: doubtfulParts(parsedBill),
+          billsInFile: parsedBill.billsInFile ?? 1,
+          isReverseCharge: parsedBill.isReverseCharge === true,
           amountPaidPaise: parsedBill.amountPaid ? Math.round(parsedBill.amountPaid * 100) : 0,
           lines: parsedBill.lines.map((l, i) => {
             const m = lineMatches[i]!;
@@ -932,6 +936,8 @@ export function confirmAndPostExtractedBill(
     partyId?: string | null;
     /** ... a party to add together with the bill. Nothing is left behind if the bill is not saved. */
     newParty?: (Pick<ProposedParty, "name" | "type" | "stateCode"> & Partial<ProposedParty>) | null;
+    /** The user has checked the parts of the bill that were hard to read. */
+    checkedDoubtful?: boolean;
     /** The user chose to enter a bill that is made out to someone else. */
     confirmNotOurs?: boolean;
     /** "Did you pay this bill already?" Cash or bank saves the payment against this bill in the same step. */
@@ -988,7 +994,14 @@ export function confirmAndPostExtractedBill(
       }
     }
 
-    // The party: one already in the books, or a new one added in this same save.
+    if (readForKind?.success && !payload.checkedDoubtful) {
+    const doubtful = doubtfulParts(readForKind.data);
+    if (doubtful.length > 0) {
+      throw new ValidationError(`Some of this bill was hard to read: ${doubtful.join(", ")}. Check them against the bill and tick that you have, then post.`);
+    }
+  }
+
+  // The party: one already in the books, or a new one added in this same save.
     let partyId = payload.partyId ?? null;
     if (!partyId) {
       const np = payload.newParty;
@@ -1069,9 +1082,12 @@ export function confirmAndPostExtractedBill(
 
     // N6: Refuse repeated supplier bill number for the same party (live posted vouchers only)
     const cleanBillNo = payload.partyBillNo?.trim();
+    // The financial year (April to March) a date falls in. The same number in another year is a
+    // different bill: suppliers restart their numbers every April.
+    const yearOf = (iso: string) => Number(iso.slice(0, 4)) - (Number(iso.slice(5, 7)) >= 4 ? 0 : 1);
     if (cleanBillNo) {
       const existing = tdb
-        .select({ id: vouchers.id, voucherNumber: vouchers.voucherNumber, partyBillNo: vouchers.partyBillNo })
+        .select({ id: vouchers.id, voucherNumber: vouchers.voucherNumber, partyBillNo: vouchers.partyBillNo, voucherDate: vouchers.voucherDate })
         .from(vouchers)
         .where(
           and(
@@ -1082,10 +1098,10 @@ export function confirmAndPostExtractedBill(
           )
         )
         .all()
-        .find((v) => (v.partyBillNo ?? "").trim().toLowerCase() === cleanBillNo.toLowerCase());
+        .find((v) => (v.partyBillNo ?? "").trim().toLowerCase() === cleanBillNo.toLowerCase() && yearOf(v.voucherDate) === yearOf(payload.voucherDate));
       if (existing) {
         throw new ValidationError(
-          `A bill with number "${cleanBillNo}" already exists for this party (${existing.voucherNumber}). Duplicate supplier bill numbers are not allowed.`
+          `A bill with number "${cleanBillNo}" is already entered for this party this year (${existing.voucherNumber}). The same bill cannot be entered twice.`
         );
       }
     }
@@ -1104,7 +1120,9 @@ export function confirmAndPostExtractedBill(
       voucherDate: payload.voucherDate,
       partyId,
       partyBillNo: payload.partyBillNo ?? null,
-      placeOfSupplyStateCode: payload.placeOfSupplyStateCode,
+      // Left out, the party's own state decides: a supplier in another state means IGST.
+      placeOfSupplyStateCode:
+        payload.placeOfSupplyStateCode ?? (sqliteOf(tdb).prepare("SELECT state_code AS s FROM parties WHERE id = ?").get(partyId) as { s: string } | undefined)?.s,
       isReverseCharge: payload.isReverseCharge,
       enforceDateGuard: true,
       confirmUnusualDate: payload.confirmUnusualDate,

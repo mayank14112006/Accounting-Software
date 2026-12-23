@@ -35,7 +35,7 @@ export const DEFAULT_CATEGORIES: Category[] = [
   { key: "salary", label: "Salary and wages", direction: "out", expense: true, ledgerCode: "SALARIES", keywords: ["salary", "wages", "sal", "stipend", "bonus", "payroll"] },
   { key: "repairs", label: "Repairs", direction: "out", expense: true, newLedger: { name: "Repairs & Maintenance", groupCode: "INDIRECT_EXP" },
     keywords: ["repair", "repairs", "maintenance", "service charge", "amc", "plumber", "electrician", "servicing"] },
-  { key: "freight", label: "Freight and courier", direction: "out", expense: true, ledgerCode: "FREIGHT_INWARD",
+  { key: "freight", label: "Freight and courier", direction: "out", expense: true, newLedger: { name: "Freight & Courier", groupCode: "INDIRECT_EXP" },
     keywords: ["freight", "transport", "logistics", "courier", "cargo", "delhivery", "dtdc", "blue dart", "bluedart", "porter", "tempo", "lorry", "roadways", "carriers", "packers", "movers", "ekart", "shiprocket"] },
   { key: "office", label: "Office costs", direction: "out", expense: true, ledgerCode: "OFFICE_EXP", keywords: ["stationery", "stationers", "printing", "xerox", "photocopy", "office", "cleaning", "housekeeping"] },
   { key: "bank_charges", label: "Bank charges", direction: "out", expense: true, ledgerCode: "BANK_CHARGES",

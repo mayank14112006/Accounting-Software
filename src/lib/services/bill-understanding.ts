@@ -157,6 +157,28 @@ export function proposedPartyFromBill(side: BillSide, role: "supplier" | "custom
   };
 }
 
+/* ------------------------------------------------------------------ what was hard to read */
+
+/** Below this the reader itself said it was unsure (a blurred or handwritten bill). */
+export const DOUBTFUL_BELOW = 0.6;
+
+/**
+ * The parts of a bill the reader was unsure of, in plain words. Nothing doubtful is posted until
+ * the user has said they checked it against the bill.
+ */
+export function doubtfulParts(bill: ExtractedBill): string[] {
+  const out: string[] = [];
+  const c = bill.confidence;
+  if (c.partyName < DOUBTFUL_BELOW) out.push("the name on the bill");
+  if (c.partyGstin < DOUBTFUL_BELOW && (bill.seller?.gstin || bill.partyGstin)) out.push("the GSTIN");
+  if (c.billNumber < DOUBTFUL_BELOW) out.push("the bill number");
+  if (c.billDate < DOUBTFUL_BELOW) out.push("the bill date");
+  if (c.extractedTotal < DOUBTFUL_BELOW) out.push("the total");
+  const lines = bill.lines.map((l, i) => (l.confidence < DOUBTFUL_BELOW ? i + 1 : 0)).filter(Boolean);
+  if (lines.length) out.push(`line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}`);
+  return out;
+}
+
 /* ------------------------------------------------------------------ what a line is */
 
 export type LineKind = "goods" | "expense" | "equipment";

@@ -623,7 +623,7 @@ describe("Stage 0 repairs (P1-P12, N6)", () => {
           partyBillNo: "SUP/INV/009",
           lines: [{ description: "Dup", qtyMilli: 1000, rateTenK: 1000000, gstRateBps: 1800 }],
         })
-      ).toThrow(/already exists|duplicate/i);
+      ).toThrow(/already entered|already exists|duplicate/i);
     } finally {
       cleanup();
     }

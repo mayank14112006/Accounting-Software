@@ -46,6 +46,8 @@ export const extractedBillSchema = z.object({
   /** Whether the bill itself says it was paid ("cash", "paid") or is on credit. */
   paymentMode: z.enum(["cash", "credit", "unknown"]).optional().nullable(),
   amountPaid: z.number().min(0).optional().nullable(),
+  /** How many separate bills the uploaded file holds. More than one is not read as a single bill. */
+  billsInFile: z.number().int().min(1).optional().nullable(),
   partyName: z.string().optional().nullable(),
   partyGstin: z.string().optional().nullable(),
   billNumber: z.string().optional().nullable(),
