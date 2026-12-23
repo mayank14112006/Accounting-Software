@@ -3,7 +3,7 @@ import { formatINR } from "../accounting/money.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { attachments } from "@/db/schema/core.ts";
 import { accountGroups, accounts, parties, vouchers } from "@/db/schema/accounting.ts";
 import {
@@ -19,7 +19,7 @@ import {
   writeAuditLog,
 } from "../accounting/engine.ts";
 import { NotFoundError, ValidationError } from "../accounting/errors.ts";
-import { cancelVoucherWithSettlements, createReceiptOrPayment } from "./vouchers.ts";
+import { cancelVoucherWithSettlements, createReceiptOrPayment, listOpenBillsForParty } from "./vouchers.ts";
 import {
   autoDetectBankMapping,
   parseBankStatementGrid,
@@ -230,7 +230,48 @@ export function createBankRule(
     newValue: input,
   });
 
-  return db.select().from(bankRules).where(eq(bankRules.id, id)).get()!;
+  const rule = db.select().from(bankRules).where(eq(bankRules.id, id)).get()!;
+  return { ...rule, appliedCount: applyRuleToWaitingRows(db, businessId, id) };
+}
+
+/**
+ * Round 5: a rule that has just been saved is applied at once to every waiting line of the
+ * statements still open, so the user does not answer the same payee again further down.
+ * Lines the user has already answered, approved or posted are left alone.
+ */
+export function applyRuleToWaitingRows(db: AppDb, businessId: string, ruleId: string): number {
+  const r = db.select().from(bankRules).where(and(eq(bankRules.id, ruleId), eq(bankRules.businessId, businessId))).get();
+  if (!r || r.isActive !== 1) return 0;
+  const rule: BankRuleCandidate = {
+    id: r.id,
+    bankAccountId: r.bankAccountId,
+    priority: r.priority,
+    matchField: r.matchField as BankRuleCandidate["matchField"],
+    matchType: r.matchType as BankRuleCandidate["matchType"],
+    pattern: r.pattern,
+    targetAccountId: r.targetAccountId,
+    targetPartyId: r.targetPartyId,
+    voucherType: r.voucherType as BankRuleCandidate["voucherType"],
+    isActive: true,
+  };
+  const waiting = db
+    .select()
+    .from(bankRows)
+    .where(and(eq(bankRows.businessId, businessId), eq(bankRows.reviewStatus, "pending"), eq(bankRows.isDuplicate, 0)))
+    .all()
+    .filter((row) => row.matchSource !== "manual" && row.matchSource !== "rule");
+  const now = new Date().toISOString();
+  let applied = 0;
+  for (const row of waiting) {
+    const m = matchBankRow({ bankAccountId: row.bankAccountId, narration: row.narration, referenceNo: row.referenceNo, debitPaise: row.debitPaise, creditPaise: row.creditPaise, rules: [rule], parties: [], suspenseAccountId: "" });
+    if (m.matchedRuleId !== rule.id) continue;
+    db.update(bankRows)
+      .set({ matchSource: "rule", matchedRuleId: rule.id, suggestedAccountId: m.suggestedAccountId, suggestedPartyId: m.suggestedPartyId, suggestedVoucherType: m.suggestedVoucherType, confidenceBps: m.confidenceBps, updatedAt: now })
+      .where(eq(bankRows.id, row.id))
+      .run();
+    applied += 1;
+  }
+  return applied;
 }
 
 export function updateBankRule(
@@ -1038,7 +1079,8 @@ export function approveHighConfidenceRows(
       )
     )
     .all()
-    .filter((r) => r.matchSource !== "suspense" && r.confidenceBps >= minConfidenceBps);
+    // A guess by name or by the AI helper is a suggestion and is never approved in bulk.
+    .filter((r) => r.matchSource !== "suspense" && r.matchSource !== "ai" && r.matchSource !== "fuzzy_party" && r.confidenceBps >= minConfidenceBps);
 
   const now = new Date().toISOString();
   for (const c of candidates) {
@@ -1048,6 +1090,32 @@ export function approveHighConfidenceRows(
       .run();
   }
   return { approvedCount: candidates.length };
+}
+
+/**
+ * Round 5: money from a customer (or to a supplier) settles their oldest open bills first. What
+ * is left over is not allocated here, so it stays on the party's account as an advance.
+ */
+function oldestBillsFirst(
+  db: AppDb,
+  businessId: string,
+  partyId: string,
+  voucherType: "receipt" | "payment",
+  asOfDate: string,
+  amountPaise: number
+): Array<{ allocationType: "against_ref"; billReferenceId: string; amountPaise: number }> {
+  const open = listOpenBillsForParty(db, businessId, partyId, asOfDate, { direction: voucherType === "receipt" ? "receivable" : "payable", excludeCredits: true })
+    .filter((b) => b.pendingAmountPaise > 0 && !b.id.startsWith("unalloc_"))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.refDate.localeCompare(b.refDate));
+  const out: Array<{ allocationType: "against_ref"; billReferenceId: string; amountPaise: number }> = [];
+  let left = amountPaise;
+  for (const bill of open) {
+    if (left <= 0) break;
+    const take = Math.min(left, bill.pendingAmountPaise);
+    out.push({ allocationType: "against_ref", billReferenceId: bill.id, amountPaise: take });
+    left -= take;
+  }
+  return out;
 }
 
 export interface SkippedBankRow {
@@ -1062,7 +1130,7 @@ export function postConfirmedBankRows(
   businessId: string,
   batchId: string,
   options?: { actorName?: string }
-): { postedCount: number; skippedCount: number; skipped: SkippedBankRow[] } {
+): { postedCount: number; skippedCount: number; skipped: SkippedBankRow[]; alreadyEnteredCount: number } {
   const batch = db
     .select()
     .from(uploadBatches)
@@ -1099,9 +1167,35 @@ export function postConfirmedBankRows(
   let postedCount = 0;
   const skipped: SkippedBankRow[] = [];
 
+  let alreadyEnteredCount = 0;
   for (const row of toPost) {
     const amountPaise = row.creditPaise > 0 ? row.creditPaise : row.debitPaise;
     if (amountPaise <= 0) continue;
+
+    // A transfer between two of the user's own accounts appears in both statements. The second
+    // one to be posted finds the entry the first one made and is not entered again.
+    const ownMeta = parseBankRowMeta(row.rawJson);
+    if (ownMeta.ownTransfer && row.suggestedAccountId) {
+      const isIn = row.creditPaise > 0;
+      const other = sqliteOf(db)
+        .prepare(
+          `SELECT v.id FROM vouchers v
+           WHERE v.business_id = ? AND v.status = 'posted' AND v.voucher_type = 'contra' AND v.voucher_date = ? AND COALESCE(v.source_batch_id, '') <> ?
+             AND EXISTS (SELECT 1 FROM journal_lines j WHERE j.voucher_id = v.id AND j.account_id = ? AND ${isIn ? "j.debit_paise" : "j.credit_paise"} = ?)
+             AND EXISTS (SELECT 1 FROM journal_lines j WHERE j.voucher_id = v.id AND j.account_id = ? AND ${isIn ? "j.credit_paise" : "j.debit_paise"} = ?)
+             AND NOT EXISTS (SELECT 1 FROM bank_rows r WHERE r.batch_id = ? AND r.raw_json LIKE '%' || v.id || '%')
+           LIMIT 1`
+        )
+        .get(businessId, row.txnDate, batchId, bank.accountId, amountPaise, row.suggestedAccountId, amountPaise, batchId) as { id: string } | undefined;
+      if (other) {
+        db.update(bankRows)
+          .set({ reviewStatus: "skipped", rawJson: JSON.stringify({ ...ownMeta, alreadyEnteredVoucherId: other.id }), updatedAt: now })
+          .where(eq(bankRows.id, row.id))
+          .run();
+        alreadyEnteredCount += 1;
+        continue;
+      }
+    }
 
     try {
       db.transaction((tx) => {
@@ -1225,7 +1319,9 @@ export function postConfirmedBankRows(
                     amountPaise,
                   },
                 ]
-              : [],
+              : rowMeta.autoSettle
+                ? oldestBillsFirst(tdb, businessId, row.suggestedPartyId, voucherType, row.txnDate, amountPaise)
+                : [],
           });
         } else {
           const lines = isInflow
@@ -1332,7 +1428,39 @@ export function postConfirmedBankRows(
     newValue: { postedCount, skippedCount: skipped.length, totalPosted },
   });
 
-  return { postedCount, skippedCount: skipped.length, skipped };
+  return { postedCount, skippedCount: skipped.length, skipped, alreadyEnteredCount };
+}
+
+/** True when nothing live in the books refers to this party: no posted voucher and no open bill. */
+export function partyIsUnused(db: AppDb, businessId: string, partyId: string): boolean {
+  const sqlite = sqliteOf(db);
+  const live = sqlite.prepare("SELECT 1 FROM vouchers WHERE business_id = ? AND party_id = ? AND status = 'posted' LIMIT 1").get(businessId, partyId);
+  if (live) return false;
+  const lines = sqlite
+    .prepare("SELECT 1 FROM journal_lines j JOIN vouchers v ON v.id = j.voucher_id WHERE v.business_id = ? AND v.status = 'posted' AND j.party_id = ? LIMIT 1")
+    .get(businessId, partyId);
+  return !lines;
+}
+
+/**
+ * Removes parties that a statement added and that ended up with nothing in the books (after an
+ * undo). A party that has any live entry is never touched. Removed means switched off, so old
+ * cancelled entries still show its name.
+ */
+export function removeUnusedParties(db: AppDb, businessId: string, partyIds: readonly string[]): { removed: number } {
+  const sqlite = sqliteOf(db);
+  let removed = 0;
+  for (const id of partyIds) {
+    if (!partyIsUnused(db, businessId, id)) continue;
+    const now = new Date().toISOString();
+    const res = sqlite.prepare("UPDATE parties SET is_active = 0, updated_at = ? WHERE id = ? AND business_id = ? AND is_active = 1").run(now, id, businessId);
+    if (res.changes > 0) {
+      sqlite.prepare("UPDATE accounts SET is_active = 0, updated_at = ? WHERE id = (SELECT account_id FROM parties WHERE id = ?)").run(now, id);
+      sqlite.prepare("DELETE FROM known_payees WHERE business_id = ? AND party_id = ?").run(businessId, id);
+      removed += 1;
+    }
+  }
+  return { removed };
 }
 
 export function undoBankBatchImport(
@@ -1340,7 +1468,7 @@ export function undoBankBatchImport(
   businessId: string,
   batchId: string,
   options?: { actorName?: string }
-): { cancelledCount: number } {
+): { cancelledCount: number; partiesLeft: Array<{ id: string; name: string; unused: boolean }> } {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
     const batch = tdb
@@ -1408,6 +1536,21 @@ export function undoBankBatchImport(
       newValue: { cancelledCount },
     });
 
-    return { cancelledCount };
+    // The parties this statement added stay (they may be wanted), and the ones with nothing
+    // else in the books are offered for removal.
+    const sqliteConn = sqliteOf(tdb);
+    // Lines the user answered go back to waiting too, and "already entered" transfers are looked at afresh.
+    sqliteConn.prepare("UPDATE bank_rows SET review_status = 'pending' WHERE batch_id = ? AND review_status = 'skipped' AND raw_json LIKE '%alreadyEnteredVoucherId%'").run(batchId);
+    let createdIds: string[] = [];
+    try {
+      createdIds = JSON.parse((sqliteConn.prepare("SELECT created_parties_json AS c FROM upload_batches WHERE id = ?").get(batchId) as { c: string | null } | undefined)?.c ?? "[]") as string[];
+    } catch {
+      createdIds = [];
+    }
+    const partiesLeft = createdIds
+      .map((pid) => sqliteConn.prepare("SELECT id, name, account_id AS accountId FROM parties WHERE id = ? AND business_id = ? AND is_active = 1").get(pid, businessId) as { id: string; name: string; accountId: string } | undefined)
+      .filter((p): p is { id: string; name: string; accountId: string } => Boolean(p))
+      .map((p) => ({ id: p.id, name: p.name, unused: partyIsUnused(tdb, businessId, p.id) }));
+    return { cancelledCount, partiesLeft };
   });
 }

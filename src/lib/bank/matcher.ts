@@ -96,31 +96,25 @@ const STOP_WORDS = new Set([
   "dep",
 ]);
 
+/**
+ * Round 5: a party is matched on whole words only ("Ram" never matches "RAMESH KUMAR" or
+ * "PARAMOUNT"), a name of one word or shorter than 5 letters never matches by itself, and a
+ * name match is only ever a suggestion: its score stays below the line for approving in bulk.
+ */
+export const NAME_SUGGESTION_BPS = 6000;
+
 function scorePartyFuzzy(narrationNorm: string, partyName: string): number {
   const partyNorm = normalizeText(partyName);
-  if (!partyNorm || partyNorm.length < 3) return 0;
-
-  // Exact normalized substring match is very strong
-  if (narrationNorm.includes(partyNorm)) {
-    return 9200;
-  }
-
-  // Token overlap excluding generic business words
-  const tokens = partyNorm.split(" ").filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
-  if (tokens.length === 0) return 0;
-
+  const words = partyNorm.split(" ").filter(Boolean);
+  if (words.length < 2 || partyNorm.length < 5) return 0;
+  const padded = ` ${narrationNorm} `;
+  // The whole name, as whole words, in the bank line.
+  if (padded.includes(` ${partyNorm} `)) return NAME_SUGGESTION_BPS;
+  // Or every identifying word of the name (not "traders", "store", ...), each as a whole word.
+  const tokens = words.filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+  if (tokens.length < 2) return 0;
   const narrTokens = new Set(narrationNorm.split(" "));
-  let hits = 0;
-  for (const tok of tokens) {
-    if (narrTokens.has(tok) || (tok.length >= 5 && narrationNorm.includes(tok))) {
-      hits += 1;
-    }
-  }
-  if (hits === 0) return 0;
-  const ratio = hits / tokens.length;
-  if (ratio >= 1) return 8600;
-  if (hits >= 2 && ratio >= 0.6) return 7600;
-  return 0;
+  return tokens.every((t) => narrTokens.has(t)) ? NAME_SUGGESTION_BPS - 500 : 0;
 }
 
 export interface BuiltinLedgerSuggestions {
@@ -175,7 +169,7 @@ export function matchBankRow(input: {
     }
   }
 
-  if (bestParty && bestScore >= 7500) {
+  if (bestParty && bestScore > 0) {
     return {
       matchSource: "fuzzy_party",
       matchedRuleId: null,

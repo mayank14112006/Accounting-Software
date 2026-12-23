@@ -1,3 +1,4 @@
+import { answerPayeeGroup, getBatchPayeeGroups } from "../services/payees.ts";
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -186,9 +187,13 @@ describe("Phase 3 bank statement parsing (SBI/HDFC/ICICI/Axis/Kotak + Excel), ru
       expect(batch1.batch.balanceCheckPassed).toBe(1);
       expect(batch1.rows.length).toBe(3);
 
-      // High-confidence rows: Apex (fuzzy_party) + Bank Charges (rule)
+      // Round 5: only the user's own rule (Bank Charges) is approved in bulk. Apex is matched by
+      // name alone, which is a suggestion the user accepts on its card.
       const approved = approveHighConfidenceRows(db, DEFAULT_BUSINESS_ID, batch1.batch.id);
-      expect(approved.approvedCount).toBe(2);
+      expect(approved.approvedCount).toBe(1);
+      const apex = getBatchPayeeGroups(db, DEFAULT_BUSINESS_ID, batch1.batch.id).groups.find((g) => g.payeeName.includes("APEX"))!;
+      expect(apex.status).toBe("suggested");
+      answerPayeeGroup(db, DEFAULT_BUSINESS_ID, batch1.batch.id, apex.key, apex.suggestion!);
 
       const posted = postConfirmedBankRows(db, DEFAULT_BUSINESS_ID, batch1.batch.id);
       expect(posted.postedCount).toBe(2);

@@ -460,6 +460,24 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_counter_sales_day ON counter_sales (business_id, sale_date, counter_name)`,
+    // Round 5: who a bank payee is, as the user answered it. Checked first on every statement.
+    `CREATE TABLE IF NOT EXISTS known_payees (
+      id TEXT PRIMARY KEY NOT NULL,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      payee_key TEXT NOT NULL,
+      payee_name TEXT NOT NULL,
+      upi_id TEXT,
+      bank_code TEXT,
+      direction TEXT NOT NULL DEFAULT 'both',
+      party_id TEXT REFERENCES parties(id) ON DELETE CASCADE,
+      category_key TEXT,
+      answer_json TEXT,
+      times_confirmed INTEGER NOT NULL DEFAULT 1,
+      last_used_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_known_payees_key ON known_payees (business_id, payee_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_known_payees_upi ON known_payees (business_id, upi_id)`,
     // Stage 3: what was learned from corrected bills
     `CREATE TABLE IF NOT EXISTS bill_learned_mappings (
       id TEXT PRIMARY KEY NOT NULL,
@@ -511,6 +529,11 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
     { table: "items", column: "custom_search_text" },
     { table: "vouchers", column: "custom_search_text" },
     { table: "approval_requests", column: "requested_by_id" },
+    // Round 5: the payee read out of each bank line, and what a statement created or found.
+    { table: "bank_rows", column: "payee_key" },
+    { table: "bank_rows", column: "payee_json" },
+    { table: "upload_batches", column: "created_parties_json" },
+    { table: "upload_batches", column: "statement_info_json" },
   ];
   for (const { table, column } of columnAdditions) {
     try {

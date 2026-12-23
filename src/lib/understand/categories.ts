@@ -68,6 +68,8 @@ export const DEFAULT_CATEGORIES: Category[] = [
   { key: "cash_deposited", label: "Cash deposited", direction: "in", ledgerCode: "CASH", keywords: ["cash deposit", "cash dep", "by cash", "cdm", "bna"] },
   { key: "own_transfer", label: "Transfer between my own accounts", direction: "both", keywords: [] },
   { key: "equipment", label: "Equipment I keep", direction: "out", ledgerCode: "OFFICE_EQUIP", keywords: ["laptop", "computer", "printer", "machine", "machinery", "furniture", "chair", "table", "almirah", "air conditioner", "refrigerator", "fridge", "inverter", "ups", "camera", "cctv", "scanner", "weighing scale", "generator"] },
+  { key: "staff_advance", label: "Advance given to staff", direction: "out", newLedger: { name: "Staff Advances", groupCode: "DEPOSITS_ADV" }, keywords: [] },
+  { key: "reversal", label: "A payment that was returned or reversed", direction: "both", newLedger: { name: "Returned and Reversed Payments", groupCode: "DEPOSITS_ADV" }, keywords: [] },
   { key: "not_sure", label: "Not sure, decide later", direction: "both", ledgerCode: "SUSPENSE", keywords: [] },
 ];
 
