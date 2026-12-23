@@ -187,3 +187,14 @@ Primary groups and standard ledgers seeded automatically:
 - A line on a sales invoice, bill of supply or credit note may post only to an income ledger. A line on a purchase bill or debit note may post only to an expense or fixed asset ledger.
 - A party, cash, bank, stock or tax ledger is never accepted on a bill line, whether it comes from the line, from the usual ledger of the voucher type, or from an edit. A ledger an old bill already carries is left as it is when that bill is edited.
 - While GST is switched off, a charge on a new bill carries no GST. Bills entered earlier keep what they had.
+
+## 21. Uploads that do the bookkeeping (Round 5)
+- Money received from a named party is a receipt in that party's account. It settles the party's oldest open bills first; what is left stays on the account as an advance. It is never posted to Sales unless the user chose walk-in sales.
+- Money moving the unusual way (paid to a customer, received from a supplier) is entered only as a refund the user confirmed, and is kept on the party's account.
+- A bill paid on the spot posts the bill and then a payment (or receipt) allocated to that bill, in one save.
+- A line on a purchase bill that is not goods posts to the expense or fixed asset ledger of its plain category, with no item and no stock movement.
+- Cash withdrawn, cash deposited and transfers between the user's own accounts are contra entries. A transfer seen in both accounts' statements is entered once.
+- A returned or reversed payment and the line it cancels both post to "Returned and Reversed Payments", which nets to zero; neither is income or expense.
+- GST, TDS and PF or ESI payments post to their own ledgers, not to general expenses.
+- One GSTIN belongs to one party.
+- A statement whose opening balance, lines and closing balance do not agree is not posted without the user's confirmation.

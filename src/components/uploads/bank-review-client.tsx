@@ -496,7 +496,7 @@ export function BankReviewClient({
             </Badge>
           </div>
           <p className="text-xs text-[var(--color-subtle-foreground)]">
-            {en.uploads.review.keyboardHint}
+            {view === "lines" ? en.uploads.review.keyboardHint : "Answer who each payee is, then post. Nothing is entered in your books until you post."}
           </p>
         </div>
 
@@ -580,7 +580,7 @@ export function BankReviewClient({
       {batch.statementInfo?.differentBank && batch.statementInfo.detectedBank && batch.status !== "posted" && batch.status !== "undone" && (
         <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
           <div>
-            This looks like a <strong>{batch.statementInfo.detectedBank}</strong> statement, but it was uploaded into the account &quot;{bankAccount?.bankName}&quot;. Entries would go into the wrong bank account.
+            This looks like a statement from <strong>{batch.statementInfo.detectedBank}</strong>, but it was uploaded into the account &quot;{bankAccount?.bankName}&quot;. Entries would go into the wrong bank account.
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -606,7 +606,7 @@ export function BankReviewClient({
                 }
               }}
             >
-              {movingBank ? "Moving…" : `Create a ${batch.statementInfo.detectedBank} account and move this statement there`}
+              {movingBank ? "Moving…" : `Create an account for ${batch.statementInfo.detectedBank} and move this statement there`}
             </Button>
             <span className="text-[var(--color-muted-foreground)]">If the account name is simply your own name for it, you can leave it as it is.</span>
           </div>

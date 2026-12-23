@@ -119,7 +119,11 @@ const BANKS: Array<{ name: string; words: RegExp; ifsc: string[] }> = [
  * the heading is looked at. Returns null when the heading does not say.
  */
 export function detectStatementBank(headingText: string): string | null {
-  const head = headingText.slice(0, 1500);
+  // The heading ends where the lines begin: at the first line that starts with a date, or at the
+  // row of column titles. Every NEFT and UPI line below that names some other bank.
+  const lines = headingText.split(/\r?\n/);
+  const firstLine = lines.findIndex((l) => /^[\s,"]*\d{1,2}[\/\-. ][A-Za-z0-9]{1,3}[\/\-. ]\d{2,4}/.test(l) || /\b(narration|particulars|description|transaction remarks)\b/i.test(l));
+  const head = (firstLine >= 0 ? lines.slice(0, firstLine) : lines).join("\n").slice(0, 1500);
   // "Bank of India" is also the end of "State Bank of India", "Union Bank of India" and so on, so the longest name wins.
   const byName = BANKS.filter((b) => b.words.test(head)).sort((a, b) => b.name.length - a.name.length)[0];
   if (byName) return byName.name;

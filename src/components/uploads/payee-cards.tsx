@@ -337,7 +337,12 @@ function PayeeCard({
   const [who, setWho] = React.useState<Who | "">("");
   const [partyId, setPartyId] = React.useState("");
   const [partyLabel, setPartyLabel] = React.useState("");
-  const [newName, setNewName] = React.useState(g.payeeName);
+  // Banks write names in capitals; a new party is offered with ordinary capital letters.
+  const [newName, setNewName] = React.useState(() =>
+    g.payeeName === g.payeeName.toUpperCase()
+      ? g.payeeName.toLowerCase().replace(/\b[a-z]/g, (ch) => ch.toUpperCase()).replace(/\b(Of|And|The)\b/g, (w, _x, at: number) => (at === 0 ? w : w.toLowerCase()))
+      : g.payeeName
+  );
   const [useNew, setUseNew] = React.useState(true);
   const [categoryKey, setCategoryKey] = React.useState("");
   const [bankId, setBankId] = React.useState("");

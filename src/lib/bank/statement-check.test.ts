@@ -43,6 +43,10 @@ describe("Round 5: a statement that does not add up", () => {
     expect(isDifferentBank("Bank of Maharashtra", "Shop account")).toBe(false);
     // The lines of a statement name other banks all the time; only the heading counts.
     expect(detectStatementBank(`${"x".repeat(1600)} HDFC BANK`)).toBeNull();
+    // The case seen in the browser: a sheet with no heading, whose lines mention ICICI and HDFC.
+    expect(detectStatementBank("Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n02/12/2026,UPI/DR/402112345679/SWIGGY/ICIC/swiggy@icici,,,380.00,,")).toBeNull();
+    expect(detectStatementBank("03/12/2026 UPI/DR/402112345679/SWIGGY/ICIC/swiggy@icici 380.00\nHDFC BANK")).toBeNull();
+    expect(detectStatementBank("ICICI Bank Ltd\nStatement of Transactions\nDate,Narration\n02/12/2026,UPI/SBI/x")).toBe("ICICI Bank");
   });
 
   it("a long statement is cut into parts on line ends and nothing is dropped", () => {
