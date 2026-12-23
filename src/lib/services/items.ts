@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses, financialYears } from "@/db/schema/core.ts";
 import { voucherLines } from "@/db/schema/accounting.ts";
@@ -6,6 +6,7 @@ import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inve
 import { getIndianFinancialYearDates } from "@/db/seed/chart-of-accounts.ts";
 import {
   assertPeriodOpen,
+  assertVoucherDateAllowed,
   getAccountByCode,
   newId,
   postJournalVoucher,
@@ -320,6 +321,18 @@ export function getItemById(db: AppDb, businessId: string, itemId: string): Item
   };
 }
 
+/** B9: two items cannot have the same name (ignoring capitals and spacing). */
+function assertItemNameFree(db: AppDb, businessId: string, name: string, exceptItemId: string | null): void {
+  const norm = name.trim().toLowerCase().replace(/\s+/g, " ");
+  const same = db
+    .select({ id: items.id, name: items.name })
+    .from(items)
+    .where(eq(items.businessId, businessId))
+    .all()
+    .find((i) => i.id !== exceptItemId && i.name.trim().toLowerCase().replace(/\s+/g, " ") === norm);
+  if (same) throw new ConflictError(`An item named "${same.name}" already exists. Give this one a different name, or use the existing item.`);
+}
+
 export function createItem(
   db: AppDb,
   businessId: string,
@@ -336,6 +349,7 @@ export function createItem(
     if (!unit) {
       throw new ValidationError("Selected unit does not exist.");
     }
+    assertItemNameFree(tdb, businessId, input.name, null);
 
     const now = new Date().toISOString();
     const itemId = newId("itm");
@@ -469,6 +483,20 @@ export function updateItem(
       .get();
     if (!existing) {
       throw new NotFoundError("Item not found");
+    }
+
+    // B9: goods that are in stock cannot become a service (the stock would vanish from the stock list while its value stays in the books).
+    if (input.itemType === "service" && existing.itemType === "goods" && existing.currentQtyMilli !== 0) {
+      throw new ValidationError(`${existing.name} has stock (${Math.round(existing.currentQtyMilli) / 1000}). Bring its stock to zero with a stock adjustment before changing it to a service.`);
+    }
+    if (input.name !== undefined) assertItemNameFree(tdb, businessId, input.name, itemId);
+    // B9: opening stock is part of the stock history; once anything else has moved, it is corrected with a stock adjustment.
+    if (
+      (input.openingQtyMilli !== undefined && input.openingQtyMilli !== existing.openingQtyMilli) ||
+      (input.openingRateTenK !== undefined && input.openingRateTenK !== existing.openingRateTenK)
+    ) {
+      const moved = tdb.select({ id: stockMovements.id }).from(stockMovements).where(and(eq(stockMovements.itemId, itemId), ne(stockMovements.movementType, "opening"))).limit(1).get();
+      if (moved) throw new ValidationError(`${existing.name} already has purchases, sales or adjustments, so its opening stock cannot be changed here. Use a stock adjustment to correct the quantity.`);
     }
 
     // P7: Refuse changing base unit once stock movements exist unless a positive conversion factor is supplied
@@ -626,7 +654,7 @@ export function recordStockAdjustment(
   businessId: string,
   itemId: string,
   input: StockAdjustmentInput,
-  options?: { actorName?: string; confirmNegativeStock?: boolean }
+  options?: { actorName?: string; confirmNegativeStock?: boolean; confirmUnusualDate?: boolean; valueAtUsualCost?: boolean }
 ) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -643,6 +671,19 @@ export function recordStockAdjustment(
     }
 
     assertPeriodOpen(tdb, businessId, input.adjustmentDate);
+    // B9: an adjustment dated far from today asks first, as a bill does.
+    assertVoucherDateAllowed(tdb, businessId, input.adjustmentDate, { enforceUnusualDate: true, confirmUnusualDate: options?.confirmUnusualDate });
+    // B9: stock added must say what it cost; it is never valued silently.
+    if (input.adjustmentType === "increase" && !(input.rateTenK > 0) && !options?.valueAtUsualCost) {
+      const usual = item.avgCostTenK > 0 ? item.avgCostTenK : item.purchaseRateTenK;
+      const err = new ConflictError(
+        usual > 0
+          ? `Enter what each unit of ${item.name} cost. If left empty it will be valued at its usual cost of Rs ${(usual / 10000).toFixed(2)} each, which adds Rs ${((input.qtyMilli / 1000) * (usual / 10000)).toFixed(2)} to the value of your stock. Confirm to use that.`
+          : `Enter what each unit of ${item.name} cost, so the added stock has a value.`
+      );
+      (err as unknown as { code: string }).code = "ADJUSTMENT_RATE_CONFIRM";
+      throw err;
+    }
 
     // P6: Stock adjustments follow the business's negative-stock policy (warn/block/allow)
     if (input.adjustmentType === "decrease") {

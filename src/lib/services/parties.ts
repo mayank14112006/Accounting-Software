@@ -1,5 +1,7 @@
+import { cleanBusinessName } from "../understand/names.ts";
+import { INDIAN_STATES } from "../constants/gst.ts";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { financialYears } from "@/db/schema/core.ts";
 import {
   accountGroups,
@@ -415,6 +417,34 @@ function assertGstinFree(db: AppDb, businessId: string, gstin: string | null | u
   }
 }
 
+const VALID_STATES = new Set(INDIAN_STATES.map((st) => st.code));
+
+/** B10: details that make no sense are refused in plain words. Undefined means "not being changed". */
+function assertPartyDetails(d: { phone?: string | null; stateCode?: string | null; gstin?: string | null; gstRegistrationType?: string | null }): void {
+  const phone = (d.phone ?? "").trim();
+  if (phone) {
+    const digits = phone.replace(/\D/g, "");
+    if (!/^[0-9+()\-\s]+$/.test(phone) || digits.length < 7 || digits.length > 15) {
+      throw new ValidationError("Enter the phone number in digits, for example 98110 00001 or 011-2345 6789.");
+    }
+  }
+  if (d.stateCode !== undefined && d.stateCode !== null && !VALID_STATES.has(d.stateCode)) throw new ValidationError("Choose the state from the list.");
+  if ((d.gstRegistrationType === "regular" || d.gstRegistrationType === "composition") && !(d.gstin ?? "").trim()) {
+    throw new ValidationError(`A party registered for GST (${d.gstRegistrationType === "regular" ? "Regular" : "Composition"}) needs its GSTIN. Enter the GSTIN, or choose "Unregistered".`);
+  }
+}
+
+function assertPartyNameFree(db: AppDb, businessId: string, name: string, exceptPartyId: string | null): void {
+  const norm = cleanBusinessName(name);
+  const dup = db
+    .select({ id: parties.id, name: parties.name })
+    .from(parties)
+    .where(and(eq(parties.businessId, businessId), eq(parties.isActive, 1)))
+    .all()
+    .find((p) => p.id !== exceptPartyId && cleanBusinessName(p.name) === norm);
+  if (dup) throw new ConflictError(`A party named "${dup.name}" already exists.`);
+}
+
 export function createParty(
   db: AppDb,
   businessId: string,
@@ -424,13 +454,14 @@ export function createParty(
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
     if (!options?.allowDuplicateName) {
-      const norm = input.name.trim().toLowerCase().replace(/\s+/g, " ");
+      // B10: "M/s Asha Stores" and "Asha Stores" are the same name (the round 5 name cleaning).
+      const norm = cleanBusinessName(input.name);
       const dup = tdb
         .select({ id: parties.id, name: parties.name })
         .from(parties)
         .where(and(eq(parties.businessId, businessId), eq(parties.isActive, 1)))
         .all()
-        .find((p) => p.name.trim().toLowerCase().replace(/\s+/g, " ") === norm);
+        .find((p) => cleanBusinessName(p.name) === norm);
       if (dup) {
         throw new ConflictError(
           `A party named "${dup.name}" already exists. Confirm to create anyway.`
@@ -438,6 +469,7 @@ export function createParty(
       }
     }
     assertGstinFree(tdb, businessId, input.gstin, null);
+    assertPartyDetails({ phone: input.phone, stateCode: input.gstin ? input.gstin.slice(0, 2) : input.stateCode, gstin: input.gstin, gstRegistrationType: input.gstRegistrationType });
     const now = new Date().toISOString();
     const custom =
       input.customValues !== undefined
@@ -552,6 +584,25 @@ export function updateParty(
     }
 
     const nextType = (input.type ?? existing.type) as "customer" | "supplier" | "both";
+    assertPartyDetails({
+      phone: input.phone !== undefined ? input.phone : undefined,
+      stateCode: input.stateCode,
+      gstin: input.gstin !== undefined ? input.gstin : existing.gstin,
+      gstRegistrationType: input.gstRegistrationType !== undefined || input.gstin !== undefined ? (input.gstRegistrationType ?? existing.gstRegistrationType) : undefined,
+    });
+    // B10: a party with unpaid bills keeps the side those bills are on, and a party that owes or is owed money is not switched off.
+    const open = (sqliteOf(tdb).prepare("SELECT direction, COUNT(*) AS n FROM bill_references WHERE business_id = ? AND party_id = ? AND status IN ('open', 'partial') GROUP BY direction").all(businessId, partyId) as Array<{ direction: string; n: number }>);
+    if (nextType !== existing.type && nextType !== "both") {
+      const blocked = open.find((o) => (o.direction === "receivable" && nextType === "supplier") || (o.direction === "payable" && nextType === "customer"));
+      if (blocked) throw new ValidationError(`${existing.name} has ${blocked.n} unpaid ${blocked.direction === "receivable" ? "sales" : "purchase"} bill${blocked.n === 1 ? "" : "s"}. Choose "Both" instead, or settle the bills first.`);
+    }
+    if (input.isActive === false && existing.isActive === 1) {
+      const balance = sqliteOf(tdb).prepare("SELECT COALESCE(SUM(debit_paise - credit_paise), 0) AS b FROM journal_lines WHERE business_id = ? AND account_id = ?").get(businessId, existing.accountId) as { b: number };
+      if (Number(balance.b) !== 0 || open.length > 0) {
+        throw new ValidationError(`${existing.name} still has a balance of Rs ${(Math.abs(Number(balance.b)) / 100).toFixed(2)}. Settle it before switching the party off.`);
+      }
+    }
+    if (input.name !== undefined && cleanBusinessName(input.name) !== cleanBusinessName(existing.name)) assertPartyNameFree(tdb, businessId, input.name, partyId);
     const nextGstin = input.gstin !== undefined ? input.gstin : existing.gstin;
     if (input.gstin !== undefined) assertGstinFree(tdb, businessId, input.gstin, partyId);
     const nextStateCode = input.stateCode ?? (nextGstin ? nextGstin.slice(0, 2) : existing.stateCode);

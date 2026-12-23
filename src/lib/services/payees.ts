@@ -344,6 +344,10 @@ function suggestFor(group: { key: string; payee: Payee; rows: RowRec[] }, ctx: C
 
   // 7. Nothing to go on: ask, and never assume a sale.
   const biggest = Math.max(...rows.map((r) => r.creditPaise));
+  // D7: the owner said many customers simply pay without a bill, so a small UPI receipt from an unknown person is most likely one of them.
+  if (direction === "in" && ctx.about.manyCustomersWithoutBill === true && group.payee.channel === "upi" && biggest > 0 && biggest <= 1_000_000) {
+    return make("suggested", { kind: "category", categoryKey: "walk_in_sales" }, "You told us many customers pay without a bill.");
+  }
   if (direction === "in" && biggest >= 5_000_000 && biggest % 100_000 === 0) {
     return make("ask", null, null, "A large round amount came in. Is it payment for goods, a loan, or your own money?");
   }

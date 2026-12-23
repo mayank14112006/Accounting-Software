@@ -95,6 +95,15 @@ interface GeminiResponseJson {
  * - Timeout & network failure throws `GeminiUnavailableError` so caller keeps upload
  *   in `"failed_retry"` (never loses an upload!)
  */
+async function fetchWhenBusy(fetchFn: typeof fetch, pauseMs: number, url: string, init: RequestInit): Promise<Response> {
+  let res = await fetchFn(url, init);
+  for (let attempt = 1; attempt <= 3 && (res.status === 503 || res.status === 429 || res.status === 500); attempt++) {
+    await new Promise((r) => setTimeout(r, pauseMs * attempt));
+    res = await fetchFn(url, init);
+  }
+  return res;
+}
+
 export async function callGeminiStructured<T>(params: {
   prompt: string;
   schema: z.ZodType<T, z.ZodTypeDef, unknown>;
@@ -138,7 +147,8 @@ export async function callGeminiStructured<T>(params: {
 
     let json: GeminiResponseJson;
     try {
-      const res = await fetchFn(endpoint, {
+      // D3: a busy service is tried again by itself (three times, with a pause) before giving up.
+      const res = await fetchWhenBusy(fetchFn, params.fetchImpl ? 0 : 1500, endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

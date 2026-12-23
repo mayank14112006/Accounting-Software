@@ -1349,16 +1349,40 @@ export function confirmAndPostExtractedBill(
   return result;
 }
 
+/**
+ * Reads every uploaded bill that is waiting. D3: the worker used to take five bills and stop, so a
+ * sixth bill uploaded together with them stayed unread until "Retry" was pressed. It now keeps
+ * going until nothing is waiting, and also picks up a bill whose reading was cut off part-way.
+ */
+let billWorkerRunning = false;
 export async function runBillWorkerTick(db: AppDb) {
-  return processPendingJobs(db, {
-    extract_bill: async (jdb, job) => {
-      await processBillExtraction(jdb, {
-        businessId: job.businessId,
-        batchId: String(job.payload.batchId),
-        docId: String(job.payload.docId),
-      });
-    },
-  });
+  if (billWorkerRunning) return { processed: 0, failed: 0 };
+  billWorkerRunning = true;
+  const total = { processed: 0, failed: 0 };
+  try {
+    for (let round = 0; round < 60; round++) {
+      const res = await processPendingJobs(
+        db,
+        {
+          extract_bill: async (jdb, job) => {
+            await processBillExtraction(jdb, {
+              businessId: job.businessId,
+              batchId: String(job.payload.batchId),
+              docId: String(job.payload.docId),
+            });
+          },
+        },
+        5,
+        { resumeStaleProcessing: true }
+      );
+      total.processed += res.processed;
+      total.failed += res.failed;
+      if (res.processed + res.failed === 0) break;
+    }
+  } finally {
+    billWorkerRunning = false;
+  }
+  return total;
 }
 
 export function listRecentBillBatches(db: AppDb, businessId: string) {

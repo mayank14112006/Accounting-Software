@@ -3,6 +3,9 @@ import { computeLineGst } from "../accounting/gst.ts";
 import { clearWrongPasswords, recordWrongPassword, signInWaitSeconds, waitSecondsAfter } from "../auth.ts";
 import { setOwnerPassword } from "../auth.ts";
 import { createItemVoucher } from "./vouchers.ts";
+import { recordStockAdjustment, updateItem } from "./items.ts";
+import { createParty, updateParty } from "./parties.ts";
+import { partyInputSchema } from "../accounting/validators.ts";
 import { BIZ, assertAllInvariants, makeGoods, makeParty, setupTempDb } from "./test-kit.ts";
 
 describe("Round 6 B6: CGST and SGST are always equal", () => {
@@ -106,6 +109,59 @@ describe("Round 6 B3, B5, B10, B11, B12: a bill that makes no sense is refused i
       // A sale under reverse charge charges no tax to the customer.
       const rcm = save({ isReverseCharge: true });
       expect(rcm.voucher).toMatchObject({ grandTotalPaise: 10_000, cgstTotalPaise: 0, sgstTotalPaise: 0, igstTotalPaise: 0 });
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 B9 and B10: items and parties", () => {
+  it("B9: goods in stock cannot become a service; no two items share a name; opening stock and stock added at no cost are not changed silently", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Item Rule Customer", "customer");
+      const item = makeGoods(db, "Rule Item", 0, 10_000);
+      expect(() => updateItem(db, BIZ, item.id, { itemType: "service" })).toThrow(/Rule Item has stock \(10\). Bring its stock to zero/);
+      expect(() => makeGoods(db, " rule  ITEM ", 0, 0)).toThrow(/An item named "Rule Item" already exists/);
+      const other = makeGoods(db, "Other Rule Item", 0, 0);
+      expect(() => updateItem(db, BIZ, other.id, { name: "Rule Item" })).toThrow(/already exists/);
+      // Before anything else has moved, opening stock can be corrected; after a sale it cannot be changed quietly.
+      createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-10", partyId: cust.id, lines: [{ itemId: item.id, qtyMilli: 2_000, rateTenK: 1_000_000, gstRateBps: 0 }] });
+      expect(() => updateItem(db, BIZ, item.id, { openingQtyMilli: 500_000 })).toThrow(/opening stock cannot be changed here. Use a stock adjustment/);
+      // Stock added with no cost given asks first, saying what it would add to the stock value.
+      updateItem(db, BIZ, other.id, { purchaseRateTenK: 12_000_000 });
+      let code = "";
+      try {
+        recordStockAdjustment(db, BIZ, other.id, { adjustmentDate: "2026-12-10", adjustmentType: "increase", qtyMilli: 1_000_000, rateTenK: 0, reason: "found" } as never);
+      } catch (e) {
+        code = (e as { code?: string }).code ?? "";
+        expect((e as Error).message).toMatch(/usual cost of Rs [0-9.]+ each, which adds Rs [0-9.]+ to the value of your stock/);
+      }
+      expect(code).toBe("ADJUSTMENT_RATE_CONFIRM");
+      // An adjustment dated years ahead asks first, as a bill does.
+      expect(() => recordStockAdjustment(db, BIZ, other.id, { adjustmentDate: "2031-01-01", adjustmentType: "increase", qtyMilli: 1_000, rateTenK: 1_000_000, reason: "x" } as never)).toThrow(/Confirm/);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("B10: a party's phone, state and registration must make sense; a party with unpaid bills keeps its side and is not switched off; M/s Asha Stores is Asha Stores", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const mk = (over: Record<string, unknown>) => createParty(db, BIZ, partyInputSchema.parse({ name: "Rule Party", type: "customer", ...over }));
+      expect(() => mk({ phone: "call me maybe" })).toThrow(/Enter the phone number in digits/);
+      expect(() => mk({ phone: "123" })).toThrow(/Enter the phone number in digits/);
+      expect(() => mk({ stateCode: "00" })).toThrow(/Choose the state from the list/);
+      expect(() => mk({ gstRegistrationType: "regular" })).toThrow(/needs its GSTIN/);
+      const asha = mk({ name: "Asha Stores", phone: "98110 00001" });
+      expect(() => mk({ name: "M/s Asha Stores" })).toThrow(/A party named "Asha Stores" already exists/);
+      const item = makeGoods(db, "Party Rule Item", 0, 10_000);
+      createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-10", partyId: asha.id, lines: [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 0 }] });
+      expect(() => updateParty(db, BIZ, asha.id, { type: "supplier" })).toThrow(/Asha Stores has 1 unpaid sales bill. Choose "Both" instead/);
+      expect(() => updateParty(db, BIZ, asha.id, { isActive: false })).toThrow(/still has a balance of Rs 100\.00/);
+      expect(updateParty(db, BIZ, asha.id, { type: "both" }).type).toBe("both");
       assertAllInvariants(db, sqlite);
     } finally {
       cleanup();
