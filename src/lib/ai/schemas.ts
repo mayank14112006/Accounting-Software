@@ -48,6 +48,9 @@ export const extractedBillSchema = z.object({
   amountPaid: z.number().min(0).optional().nullable(),
   /** How many separate bills the uploaded file holds. More than one is not read as a single bill. */
   billsInFile: z.number().int().min(1).optional().nullable(),
+  /** Payment terms printed on the bill: a due date, or a number of credit days ("Credit 30 days"). */
+  dueDate: z.string().optional().nullable(),
+  creditDays: z.number().int().min(0).max(3650).optional().nullable(),
   partyName: z.string().optional().nullable(),
   partyGstin: z.string().optional().nullable(),
   billNumber: z.string().optional().nullable(),

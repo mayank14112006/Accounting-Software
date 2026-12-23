@@ -12,6 +12,8 @@ import { computeGstinCheckDigit } from "../accounting/gst.ts";
 const G = (first14: string) => first14 + computeGstinCheckDigit(first14);
 const US = { name: "My Business", gstin: G("07AAACM1234A1Z"), stateCode: "07" };
 import { listOpenBillsForParty } from "./vouchers.ts";
+import { postConfirmedBankRows } from "./bank-import.ts";
+import { answerPayeeGroup, getBatchPayeeGroups } from "./payees.ts";
 import { BIZ, assertAllInvariants, makeBankBatch, makeGoods, makeParty, setupTempDb } from "./test-kit.ts";
 
 
@@ -388,6 +390,7 @@ describe("Round 5: situations an uploaded bill must handle", () => {
         billNumber: "HW/3",
         confidence: { partyName: 0.9, partyGstin: 0.4, billNumber: 0.5, billDate: 0.9, extractedTotal: 0.3 },
         lines: [{ name: "Basmati Rice 25kg", qty: 2, rate: 1000, gstRatePercent: 5, confidence: 0.9 }, { name: "Toor Dal", qty: 3, rate: 120, gstRatePercent: 5, confidence: 0.35 }],
+        extractedTotal: 2478,
       });
       const p = post(kit, data, "exd_s27");
       expect(p.u.doubtful).toEqual(["the GSTIN", "the bill number", "the total", "line 2"]);
@@ -406,7 +409,8 @@ describe("Round 5: situations an uploaded bill must handle", () => {
   it("28. a supplier in another state is charged IGST, and a reverse-charge bill is carried through", () => {
     const kit = setupTempDb();
     try {
-      const data = bill({ seller: { name: "Deccan Agro", gstin: G("27AABCD4321E1Z"), city: "Pune" }, billNumber: "DA/11", isReverseCharge: true });
+      // Under reverse charge the supplier's bill carries no tax: we pay it to the government ourselves.
+      const data = bill({ seller: { name: "Deccan Agro", gstin: G("27AABCD4321E1Z"), city: "Pune" }, billNumber: "DA/11", isReverseCharge: true, extractedTotal: 2000 });
       const p = post(kit, data, "exd_s28");
       expect(p.u).toMatchObject({ isReverseCharge: true, newParty: { stateCode: "27" } });
       const res = p.run({ isReverseCharge: true });
@@ -416,6 +420,111 @@ describe("Round 5: situations an uploaded bill must handle", () => {
       assertAllInvariants(kit.db, kit.sqlite);
     } finally {
       kit.cleanup();
+    }
+  });
+});
+
+describe("Round 6 D: faults found reading real bills with the AI", () => {
+  it("D1: a bill is not posted at a total that differs from the one printed on it, unless the user has seen both", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      // A cash memo for Rs 9,900 with no tax; the item in the books carries 5% GST.
+      const rice = makeGoods(db, "Basmati Rice 25 kg bag", 500, 0);
+      const data = bill({ seller: { name: "Local Rice Depot" }, billNumber: "CM/77", paymentMode: "cash", lines: [{ name: "Basmati Rice 25kg", qty: 9, unit: "BAG", rate: 1100, gstRatePercent: 0 }], extractedTotal: 9900 });
+      const batchId = queueBill(sqlite, db, data, "exd_d1");
+      const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
+      expect(u.printedTotalPaise).toBe(990_000);
+      const post = (gstRateBps: number, more: Record<string, unknown> = {}) =>
+        confirmAndPostExtractedBill(db, BIZ, batchId, { voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-10", partyBillNo: "CM/77", payment: { mode: "cash", amountPaise: 990_000 }, lines: [{ itemId: rice.id, qtyMilli: 9_000, rateTenK: 11_000_000, gstRateBps, sourceLineIndex: 0 }], ...more } as never);
+      const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n;
+      let code = "";
+      try {
+        post(500);
+      } catch (e) {
+        code = (e as { code?: string }).code ?? "";
+        expect((e as Error).message).toMatch(/The bill says Rs 9,900\.00 but this would be entered as Rs 10,395\.00, a difference of Rs 495\.00/);
+      }
+      expect(code).toBe("TOTAL_DIFFERS");
+      // Nothing was saved, not even the new supplier.
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBe(before);
+      expect(listPartiesPaged(db, BIZ, { search: "Rice Depot" }).totalCount).toBe(0);
+      // With the tax as read from the bill it posts at Rs 9,900 and is fully paid.
+      const ok = post(0);
+      expect(ok.voucher.grandTotalPaise).toBe(990_000);
+      expect(listOpenBillsForParty(db, BIZ, ok.voucher.partyId!).filter((b) => b.pendingAmountPaise !== 0)).toEqual([]);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("D2: an electricity bill is an expense on every line, not new stock", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const lines = [{ name: "Energy charges", qty: 1, rate: 3200, gstRatePercent: 0 }, { name: "Fixed charges", qty: 1, rate: 450, gstRatePercent: 0 }, { name: "Electricity duty", qty: 1, rate: 290, gstRatePercent: 0 }];
+      // The supplier's name does not say "power"; one line is recognised and no line has an HSN code.
+      const u = getBillBatchDetail(db, BIZ, queueBill(sqlite, db, bill({ seller: { name: "MPPKVVCL Indore" }, billNumber: "EB/1", lines, extractedTotal: 3940 }), "exd_d2")).doc.understood!;
+      expect(u.lines.map((l) => [l.kind, l.categoryKey, l.newItem])).toEqual([["expense", "electricity", null], ["expense", "electricity", null], ["expense", "electricity", null]]);
+      // A bill of goods with HSN codes and a freight line stays goods.
+      const g = getBillBatchDetail(db, BIZ, queueBill(sqlite, db, bill({ billNumber: "G/1", lines: [{ name: "Basmati Rice 25kg", hsnSac: "1006", qty: 2, rate: 1000, gstRatePercent: 5 }, { name: "Freight charges", qty: 1, rate: 100, gstRatePercent: 0 }] }), "exd_d2b")).doc.understood!;
+      expect(g.lines.map((l) => l.kind)).toEqual(["goods", "expense"]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("D4: 'Credit 30 days' on the bill sets the due date; otherwise the supplier's own credit days do", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const data = bill({ billNumber: "CR/1", billDate: "2026-12-20", creditDays: 30 });
+      const batchId = queueBill(sqlite, db, data, "exd_d4");
+      const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
+      expect(u.dueDate).toBe("2027-01-19");
+      const res = confirmAndPostExtractedBill(db, BIZ, batchId, { voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-20", partyBillNo: "CR/1", dueDate: u.dueDate, lines: [{ newItem: u.lines[0]!.newItem!, qtyMilli: 2000, rateTenK: 10_000_000, gstRateBps: 500, sourceLineIndex: 0 }] } as never);
+      expect(res.voucher.dueDate).toBe("2027-01-19");
+      // No terms on the next bill: the supplier's 15 credit days are used, even if the screen sends no date.
+      updateParty(db, BIZ, res.voucher.partyId!, { creditDays: 15 });
+      const b2 = queueBill(sqlite, db, bill({ billNumber: "CR/2", billDate: "2026-12-21" }), "exd_d4b");
+      const u2 = getBillBatchDetail(db, BIZ, b2).doc.understood!;
+      expect(u2.dueDate).toBe("2027-01-05");
+      const r2 = confirmAndPostExtractedBill(db, BIZ, b2, { voucherType: "purchase", partyId: res.voucher.partyId!, voucherDate: "2026-12-21", partyBillNo: "CR/2", lines: [{ itemId: u2.lines[0]!.itemId!, qtyMilli: 2000, rateTenK: 10_000_000, gstRateBps: 500, sourceLineIndex: 0 }] } as never);
+      expect(r2.voucher.dueDate).toBe("2027-01-05");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("D5 and D6: a party made from a bank line gets its details from its first bill, and a payment already made is set against that bill", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      sqlite.prepare("UPDATE businesses SET name = ?, gstin = ?, state_code = '23' WHERE id = ?").run(US.name, null, BIZ);
+      // The party is created from a bank statement card: it takes the business's own state, not Delhi.
+      const batch = makeBankBatch(db);
+      const rowId = batch.addRow({ txnDate: "2026-12-09", narration: "NEFT DR-HDFC0000999-MAHAKAL PACKAGING", debitPaise: 755_200, confirmed: false });
+      sqlite.prepare("UPDATE bank_rows SET match_source = 'suspense' WHERE id = ?").run(rowId);
+      const card = getBatchPayeeGroups(db, BIZ, batch.batchId).groups[0]!;
+      const made = answerPayeeGroup(db, BIZ, batch.batchId, card.key, { kind: "new_party", role: "supplier", name: "Mahakal Packaging" });
+      postConfirmedBankRows(db, BIZ, batch.batchId);
+      const party = () => sqlite.prepare("SELECT state_code AS stateCode, gstin, city, billing_address AS address FROM parties WHERE id = ?").get(made.createdPartyId) as Record<string, string | null>;
+      expect(party().stateCode).toBe("23");
+
+      // Its bill arrives later, for exactly the amount already paid.
+      const gstin = G("23AAECM7788K1Z");
+      const data = bill({ seller: { name: "MAHAKAL PACKAGING", gstin, address: "14 Sanwer Road", city: "Indore", pincode: "452015", phone: "0731-2550000" }, buyer: { name: US.name }, billNumber: "MP/88", billDate: "2026-12-12", lines: [{ name: "Corrugated boxes", hsnSac: "4819", qty: 400, unit: "PCS", rate: 16, gstRatePercent: 18 }], extractedTotal: 7552 });
+      const batchId = queueBill(sqlite, db, data, "exd_d5");
+      sqlite.prepare("UPDATE businesses SET gstin = NULL, state_code = '23' WHERE id = ?").run(BIZ);
+      const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
+      expect(u.party).toMatchObject({ partyId: made.createdPartyId, how: "name" });
+      expect(u.partyDetailsToAdd).toMatchObject({ gstin, city: "Indore", billingAddress: "14 Sanwer Road", pincode: "452015" });
+      expect(u.onAccount).toMatchObject([{ amountPaise: 755_200, date: "2026-12-09" }]);
+      const res = confirmAndPostExtractedBill(db, BIZ, batchId, { voucherType: "purchase", partyId: made.createdPartyId!, voucherDate: "2026-12-12", partyBillNo: "MP/88", addPartyDetails: true, applyOnAccount: true, lines: [{ newItem: u.lines[0]!.newItem!, qtyMilli: 400_000, rateTenK: 160_000, gstRateBps: 1800, sourceLineIndex: 0 }] } as never);
+      expect(res.voucher.grandTotalPaise).toBe(755_200);
+      expect(party()).toMatchObject({ gstin, city: "Indore", address: "14 Sanwer Road", stateCode: "23" });
+      // The supplier shows nothing unpaid and no advance: the earlier payment settled this bill.
+      expect(listOpenBillsForParty(db, BIZ, made.createdPartyId!).filter((b) => b.pendingAmountPaise !== 0)).toEqual([]);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
     }
   });
 });

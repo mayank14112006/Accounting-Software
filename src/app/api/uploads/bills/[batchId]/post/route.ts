@@ -27,6 +27,10 @@ const postSchema = z.object({
     .nullable(),
   confirmNotOurs: z.boolean().optional(),
   checkedDoubtful: z.boolean().optional(),
+  confirmTotalDiffers: z.boolean().optional(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  addPartyDetails: z.boolean().optional(),
+  applyOnAccount: z.boolean().optional(),
   payment: z
     .object({
       mode: z.enum(["credit", "cash", "bank"]),

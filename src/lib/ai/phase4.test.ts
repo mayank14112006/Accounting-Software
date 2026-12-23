@@ -234,6 +234,8 @@ describe("Phase 4 Gemini extraction, arithmetic verification, fuzzy matching, jo
         partyId: sup.id,
         voucherDate: "2026-11-18",
         partyBillNo: "HWH/2026-27/0412",
+        // Only one of the read lines is posted here, so the total differs from the printed one on purpose.
+        confirmTotalDiffers: true,
         lines: [
           {
             itemId: item.id,

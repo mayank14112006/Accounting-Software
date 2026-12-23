@@ -223,6 +223,8 @@ ${aboutBusiness ? `What the owner told us about the business:\n${aboutBusiness}\
 - buyer: { name, gstin } (the business the bill is MADE OUT TO: "Bill to", "Buyer", "M/s", "Customer"); null if no buyer is written
 - paymentMode: "cash" if the bill says cash or paid, "credit" if it shows credit terms or a due date, otherwise "unknown"
 - amountPaid: number | null (amount the bill itself says was received or paid)
+- dueDate: string | null (YYYY-MM-DD, only if a due date is printed)
+- creditDays: number | null (only if the bill prints credit terms such as "Credit 30 days" or "Net 15")
 - billsInFile: number (how many separate bills, with different bill numbers, this file holds; 1 for a single bill of any number of pages). If there is more than one, read only the first.
 - partyName: string | null (same as seller.name)
 - partyGstin: string | null (same as seller.gstin)

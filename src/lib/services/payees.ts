@@ -463,7 +463,13 @@ export function answerPayeeGroup(
       // Never a second party of the same name: the user is pointed to the one already there.
       const same = (sqlite.prepare("SELECT id, name FROM parties WHERE business_id = ? AND is_active = 1").all(businessId) as Array<{ id: string; name: string }>).find((p) => cleanBusinessName(p.name) === cleanBusinessName(name));
       if (same) throw new ValidationError(`"${same.name}" is already in your books. Choose it instead of adding it again.`);
-      const made = createParty(tdb, businessId, partyInputSchema.parse({ name, type: answer.role, notes: payee.upiId ? `UPI id seen in the bank statement: ${payee.upiId}` : undefined }), { allowDuplicateName: true });
+      const made = createParty(tdb, businessId, partyInputSchema.parse({
+          name,
+          type: answer.role,
+          // D5: a new party is in the business's own state unless something says otherwise.
+          stateCode: (sqlite.prepare("SELECT state_code AS s FROM businesses WHERE id = ?").get(businessId) as { s: string } | undefined)?.s ?? "07",
+          notes: payee.upiId ? `UPI id seen in the bank statement: ${payee.upiId}` : undefined,
+        }), { allowDuplicateName: true });
       createdPartyId = made.id;
       resolved = { kind: "party", partyId: made.id };
       let created: string[] = [];

@@ -51,7 +51,7 @@ import { categoryByKey } from "../understand/categories.ts";
 import { cleanBusinessName, cleanGstin } from "../understand/names.ts";
 import { categoryOfLedger, decideBillKind, doubtfulParts, ensureCategoryLedger, findPartyForBill, guessLineKind, proposedPartyFromBill, type LineKind, type ProposedParty } from "./bill-understanding.ts";
 import { aboutBusinessText } from "./about-business.ts";
-import { createParty } from "./parties.ts";
+import { createParty, updateParty } from "./parties.ts";
 import { itemInputSchema, partyInputSchema } from "../accounting/validators.ts";
 import { validateGstin } from "../accounting/gst.ts";
 import { createItem } from "./items.ts";
@@ -727,6 +727,88 @@ export async function suggestUnmatchedBankRowsWithAi(
   return { updated };
 }
 
+/** D4: the due date a bill itself gives (a printed date, or credit days), else the party's usual credit days. */
+function billDueDate(bill: ExtractedBill, partyDays: number): string | null {
+  const date = bill.billDate && /^\d{4}-\d{2}-\d{2}$/.test(bill.billDate) ? bill.billDate : null;
+  if (!date) return null;
+  if (bill.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(bill.dueDate) && bill.dueDate >= date) return bill.dueDate;
+  const days = bill.creditDays && bill.creditDays > 0 ? bill.creditDays : partyDays;
+  if (!days) return null;
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function partyCreditDays(db: AppDb, partyId: string): number {
+  return Number((sqliteOf(db).prepare("SELECT credit_days AS d FROM parties WHERE id = ?").get(partyId) as { d: number } | undefined)?.d ?? 0);
+}
+
+/** D5: what the bill prints about a party that the party's own record does not have. */
+function missingPartyDetails(db: AppDb, businessId: string, partyId: string, printed: ProposedParty): Record<string, string> | null {
+  const p = sqliteOf(db).prepare("SELECT gstin, billing_address AS billingAddress, city, pincode, phone, email, state_code AS stateCode FROM parties WHERE id = ? AND business_id = ?").get(partyId, businessId) as
+    | { gstin: string | null; billingAddress: string | null; city: string | null; pincode: string | null; phone: string | null; email: string | null; stateCode: string }
+    | undefined;
+  if (!p) return null;
+  const add: Record<string, string> = {};
+  const holder = printed.gstin ? (sqliteOf(db).prepare("SELECT id FROM parties WHERE business_id = ? AND UPPER(gstin) = ? AND id <> ?").get(businessId, printed.gstin, partyId) as { id: string } | undefined) : undefined;
+  if (!p.gstin && printed.gstin && !holder) {
+    add.gstin = printed.gstin;
+    add.gstRegistrationType = "regular";
+  }
+  // A state taken from a GSTIN, or printed on the bill, replaces one that was only ever a default.
+  if (printed.stateCode && printed.stateCode !== p.stateCode && (printed.gstin || !p.gstin)) add.stateCode = printed.stateCode;
+  for (const k of ["billingAddress", "city", "pincode", "phone", "email"] as const) if (!p[k] && printed[k]) add[k] = printed[k]!;
+  return Object.keys(add).length > 0 ? add : null;
+}
+
+/** D6: amounts a party paid (or was paid) that are not set against any bill yet. */
+export function listUnallocatedFor(db: AppDb, businessId: string, partyId: string, billDirection: "receivable" | "payable"): Array<{ allocationId: string; amountPaise: number; date: string; voucherNumber: string }> {
+  return sqliteOf(db)
+    .prepare(
+      `SELECT ba.id AS allocationId, ba.amount_paise AS amountPaise, v.voucher_date AS date, v.voucher_number AS voucherNumber
+       FROM bill_allocations ba JOIN vouchers v ON v.id = ba.voucher_id
+       WHERE ba.business_id = ? AND ba.party_id = ? AND ba.allocation_type IN ('advance', 'on_account') AND ba.direction = ? AND v.status = 'posted'
+         AND v.voucher_type IN ('receipt', 'payment')
+       ORDER BY v.voucher_date, v.created_at`
+    )
+    .all(businessId, partyId, billDirection === "payable" ? "dr" : "cr") as Array<{ allocationId: string; amountPaise: number; date: string; voucherNumber: string }>;
+}
+
+/** D6: sets money already on account against the bill a voucher raised, oldest first, up to what the bill still needs. */
+export function applyOnAccountToVoucherBill(db: AppDb, businessId: string, partyId: string, voucherId: string): { appliedPaise: number } {
+  const sqlite = sqliteOf(db);
+  const bill = sqlite
+    .prepare("SELECT id, direction, original_amount_paise AS original, settled_amount_paise AS settled FROM bill_references WHERE voucher_id = ? AND business_id = ? AND party_id = ? AND status IN ('open', 'partial') LIMIT 1")
+    .get(voucherId, businessId, partyId) as { id: string; direction: "receivable" | "payable"; original: number; settled: number } | undefined;
+  if (!bill) return { appliedPaise: 0 };
+  let pending = bill.original - bill.settled;
+  let applied = 0;
+  const now = new Date().toISOString();
+  for (const a of listUnallocatedFor(db, businessId, partyId, bill.direction)) {
+    if (pending <= 0) break;
+    const take = Math.min(pending, a.amountPaise);
+    if (take === a.amountPaise) {
+      sqlite.prepare("UPDATE bill_allocations SET allocation_type = 'against_ref', bill_reference_id = ? WHERE id = ?").run(bill.id, a.allocationId);
+    } else {
+      // Part of the amount settles the bill; the rest stays on account.
+      sqlite.prepare("UPDATE bill_allocations SET amount_paise = amount_paise - ? WHERE id = ?").run(take, a.allocationId);
+      sqlite
+        .prepare(
+          `INSERT INTO bill_allocations (id, business_id, voucher_id, party_id, bill_reference_id, allocation_type, amount_paise, direction, created_at)
+           SELECT ?, business_id, voucher_id, party_id, ?, 'against_ref', ?, direction, ? FROM bill_allocations WHERE id = ?`
+        )
+        .run(newId("bal"), bill.id, take, now, a.allocationId);
+    }
+    pending -= take;
+    applied += take;
+  }
+  if (applied > 0) {
+    const settled = bill.settled + applied;
+    sqlite.prepare("UPDATE bill_references SET settled_amount_paise = ?, status = ?, updated_at = ? WHERE id = ?").run(settled, settled >= bill.original ? "settled" : "partial", now, bill.id);
+  }
+  return { appliedPaise: applied };
+}
+
 /** An item ready to be added with the bill. */
 export interface ProposedItem {
   name: string;
@@ -828,6 +910,26 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
 
   const unitRows = db.select({ id: units.id, code: units.code }).from(units).where(eq(units.businessId, businessId)).all();
   const counterName = decided?.counterparty?.name ?? null;
+  // D2: is this an expense bill as a whole? Yes when the supplier is a utility or service by name,
+  // when this supplier's earlier bills were all expenses, or when a line is recognised as an
+  // expense and no line carries a goods HSN code. Every line without an item then takes that expense.
+  let wholeBillExpense: string | null = null;
+  if (parsedBill && decided && decided.kind !== "sales") {
+    const perLine = parsedBill.lines.map((l) => guessLineKind(l.name, counterName, l.hsnSac));
+    const hasGoodsCode = parsedBill.lines.some((l) => {
+      const h = (l.hsnSac ?? "").replace(/\D/g, "");
+      return h.length >= 4 && !h.startsWith("99");
+    });
+    const bySupplier = guessLineKind("", counterName).kind === "expense" ? guessLineKind("", counterName).categoryKey : null;
+    const firstExpense = perLine.find((g) => g.kind === "expense")?.categoryKey ?? null;
+    const before = matchedPartyId
+      ? (sqliteOf(db)
+          .prepare("SELECT account_id AS accountId, item_id AS itemId FROM bill_learned_mappings WHERE business_id = ? AND kind = 'line' AND party_id = ?")
+          .all(businessId, matchedPartyId) as Array<{ accountId: string | null; itemId: string | null }>)
+      : [];
+    const learnedExpense = before.length > 0 && before.every((b) => b.accountId && !b.itemId) ? (categoryOfLedger(db, businessId, before[0]!.accountId!)?.categoryKey ?? "other_expense") : null;
+    wholeBillExpense = bySupplier ?? learnedExpense ?? (!hasGoodsCode ? firstExpense : null);
+  }
   const understood =
     parsedBill && decided && finding
       ? {
@@ -843,6 +945,14 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
           paymentMode: parsedBill.paymentMode ?? "unknown",
           // Read with little certainty (blurred, handwritten): the user must say they checked these.
           doubtful: doubtfulParts(parsedBill),
+          // D1: the total printed on the bill, checked against what is about to be posted.
+          printedTotalPaise: parsedBill.extractedTotal ? Math.round(parsedBill.extractedTotal * 100) : null,
+          // D4: when the bill is to be paid, from its own terms or the party's usual credit days.
+          dueDate: billDueDate(parsedBill, finding.partyId ? partyCreditDays(db, finding.partyId) : 0),
+          // D5: details printed on the bill that the matched party does not have yet.
+          partyDetailsToAdd: finding.partyId && decided.counterparty ? missingPartyDetails(db, businessId, finding.partyId, proposedPartyFromBill(decided.counterparty, partyRole, biz.stateCode)) : null,
+          // D6: money this party already paid (or was paid) that is not yet set against any bill.
+          onAccount: finding.partyId ? listUnallocatedFor(db, businessId, finding.partyId, decided.kind === "sales" ? "receivable" : "payable") : [],
           billsInFile: parsedBill.billsInFile ?? 1,
           isReverseCharge: parsedBill.isReverseCharge === true,
           amountPaidPaise: parsedBill.amountPaid ? Math.round(parsedBill.amountPaid * 100) : 0,
@@ -854,7 +964,9 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
               return { kind: (cat?.kind ?? "expense") as LineKind, categoryKey: cat?.categoryKey ?? null, categoryLabel: cat?.label ?? null, itemId: null, accountId: m.accountId as string | null, suggestedItemId: null, newItem: null, learned: m.learned };
             }
             // A sales bill of our own always lists things we sell.
-            const guess = decided.kind === "sales" ? { kind: "goods" as LineKind, categoryKey: null } : guessLineKind(l.name, counterName, l.hsnSac);
+            const own = decided.kind === "sales" ? { kind: "goods" as LineKind, categoryKey: null } : guessLineKind(l.name, counterName, l.hsnSac);
+            // D2: an expense bill is an expense bill on every line ("Energy charges" and "Fixed charges" on an electricity bill).
+            const guess = own.kind === "goods" && wholeBillExpense && !(l.hsnSac ?? "").replace(/\D/g, "") ? { kind: "expense" as LineKind, categoryKey: wholeBillExpense } : own;
             if (guess.kind !== "goods") {
               return { kind: guess.kind, categoryKey: guess.categoryKey, categoryLabel: categoryByKey(guess.categoryKey ?? "")?.label ?? null, itemId: null, accountId: null, suggestedItemId: null, newItem: null, learned: false };
             }
@@ -936,6 +1048,14 @@ export function confirmAndPostExtractedBill(
     newParty?: (Pick<ProposedParty, "name" | "type" | "stateCode"> & Partial<ProposedParty>) | null;
     /** The user has checked the parts of the bill that were hard to read. */
     checkedDoubtful?: boolean;
+    /** D1: the user has seen that the total differs from the one printed on the bill and wants it posted anyway. */
+    confirmTotalDiffers?: boolean;
+    /** D4: when the bill is due (from its printed terms). */
+    dueDate?: string | null;
+    /** D5: add the details printed on the bill to the matched party where the party has none. */
+    addPartyDetails?: boolean;
+    /** D6: set money already paid on account against this bill. */
+    applyOnAccount?: boolean;
     /** The user chose to enter a bill that is made out to someone else. */
     confirmNotOurs?: boolean;
     /** "Did you pay this bill already?" Cash or bank saves the payment against this bill in the same step. */
@@ -1125,8 +1245,29 @@ export function confirmAndPostExtractedBill(
       enforceDateGuard: true,
       confirmUnusualDate: payload.confirmUnusualDate,
       idempotencyKey: `billdoc_${doc.id}`,
+      dueDate: payload.dueDate && payload.dueDate >= payload.voucherDate ? payload.dueDate : (readForKind?.success ? billDueDate(readForKind.data, partyCreditDays(tdb, partyId)) : undefined) ?? undefined,
       lines,
     });
+
+    // D1: the total about to be posted must be the total printed on the bill (within Rs 1), unless the user has seen both.
+    const printed = readForKind?.success && readForKind.data.extractedTotal ? Math.round(readForKind.data.extractedTotal * 100) : null;
+    if (printed !== null && Math.abs(result.voucher.grandTotalPaise - printed) > 100 && !payload.confirmTotalDiffers) {
+      const rs = (p: number) => `Rs ${(p / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+      const err = new ValidationError(
+        `The bill says ${rs(printed)} but this would be entered as ${rs(result.voucher.grandTotalPaise)}, a difference of ${rs(Math.abs(result.voucher.grandTotalPaise - printed))}. Check the rates and tax on each line, or confirm that this is right.`
+      );
+      (err as unknown as { code: string }).code = "TOTAL_DIFFERS";
+      (err as unknown as { statusCode: number }).statusCode = 409;
+      throw err;
+    }
+
+    // D5: fill in what the party is missing from what the bill prints.
+    if (payload.addPartyDetails && payload.partyId && readForKind?.success) {
+      const bizRow = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
+      const side = decideBillKind(readForKind.data, { name: bizRow.name, gstin: bizRow.gstin, stateCode: bizRow.stateCode }).counterparty;
+      const add = side ? missingPartyDetails(tdb, businessId, partyId, proposedPartyFromBill(side, payload.voucherType === "sales" ? "customer" : "supplier", bizRow.stateCode)) : null;
+      if (add && Object.keys(add).length > 0) updateParty(tdb, businessId, partyId, add as never);
+    }
 
     // "Did you pay this bill already?" The payment is saved against this very bill.
     const pay = payload.payment;
@@ -1179,6 +1320,9 @@ export function confirmAndPostExtractedBill(
       action: "import",
       newValue: { voucherId: result.voucher.id, voucherNumber: result.voucher.voucherNumber },
     });
+    // D6: money already paid on account is set against this bill, oldest first.
+    if (payload.applyOnAccount) applyOnAccountToVoucherBill(tdb, businessId, partyId, result.voucher.id);
+
     return { result, partyId, doc, lines };
   });
 
