@@ -3,7 +3,8 @@ import { getAccountByCode, getTrialBalance } from "../accounting/engine.ts";
 import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import { createBankAccount } from "./bank-import.ts";
 import { createLedgerAccount, updateLedgerAccount } from "./masters.ts";
-import { cancelVoucherWithSettlements, createItemVoucher, editPostedVoucher } from "./vouchers.ts";
+import { cancelVoucherWithSettlements, createItemVoucher, editPostedVoucher, listOpenBillsForParty } from "./vouchers.ts";
+import { postManualJournal } from "./journals.ts";
 import { BIZ, assertAllInvariants, makeGoods, makeParty, setupTempDb } from "./test-kit.ts";
 
 const tb = (db: Parameters<typeof getTrialBalance>[0]) => getTrialBalance(db, { businessId: BIZ });
@@ -191,6 +192,65 @@ describe("Round 6 A3: a return is tied to what was sold or bought", () => {
       expect(() => debit(700, "more damage")).toThrow(/Only 600 of Loose Item/);
       // Never sold to this customer at all.
       expect(() => createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-12-12", partyId: cust.id, narration: "customer says so", lines: [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 900_000, gstRateBps: 0 }] })).toThrow(/Loose Item was never sold to this party/);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 A4: journals and contras cannot break the stock ledger or a party's account", () => {
+  const acc = (db: Parameters<typeof getAccountByCode>[0], code: string) => getAccountByCode(db, BIZ, code).id;
+  const journal = (db: Parameters<typeof postManualJournal>[0], voucherType: "journal" | "contra", lines: Parameters<typeof postManualJournal>[1]["lines"]) =>
+    postManualJournal(db, { businessId: BIZ, voucherType, voucherDate: "2026-12-10", narration: "test", lines });
+
+  it("a journal into Stock-in-Hand or Cost of Goods Sold is refused; a contra needs two different cash or bank accounts", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n;
+      expect(() => journal(db, "journal", [{ accountId: acc(db, "STOCK"), debitPaise: 5_000_000, creditPaise: 0 }, { accountId: acc(db, "OWNERS_CAPITAL"), debitPaise: 0, creditPaise: 5_000_000 }])).toThrow(/Stock-in-Hand.*changes only when goods are bought, sold, returned or adjusted/);
+      expect(() => journal(db, "journal", [{ accountId: acc(db, "COGS"), debitPaise: 100, creditPaise: 0 }, { accountId: acc(db, "CASH"), debitPaise: 0, creditPaise: 100 }])).toThrow(/Cost of Goods Sold.*cannot be used in a journal/);
+      expect(() => journal(db, "contra", [{ accountId: acc(db, "RENT"), debitPaise: 100, creditPaise: 0 }, { accountId: acc(db, "SALES_TAXABLE"), debitPaise: 0, creditPaise: 100 }])).toThrow(/A contra moves money between cash and bank accounts/);
+      expect(() => journal(db, "contra", [{ accountId: acc(db, "CASH"), debitPaise: 100, creditPaise: 0 }, { accountId: acc(db, "CASH"), debitPaise: 0, creditPaise: 100 }])).toThrow(/two different cash or bank accounts/);
+      expect(() => journal(db, "journal", [{ accountId: "acc_made_up", debitPaise: 100, creditPaise: 0 }, { accountId: acc(db, "CASH"), debitPaise: 0, creditPaise: 100 }])).toThrow(/Line 1: choose a ledger from the list/);
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBe(before);
+      // A proper contra and a proper journal still work.
+      const bank = createBankAccount(db, BIZ, { bankName: "Contra Bank" });
+      journal(db, "contra", [{ accountId: bank.accountId, debitPaise: 20_000, creditPaise: 0 }, { accountId: acc(db, "CASH"), debitPaise: 0, creditPaise: 20_000 }]);
+      journal(db, "journal", [{ accountId: acc(db, "RENT"), debitPaise: 500_000, creditPaise: 0 }, { accountId: acc(db, "OWNERS_CAPITAL"), debitPaise: 0, creditPaise: 500_000 }]);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("a journal line on a party's account always carries the party and what it is against, so the account still equals its bills", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Journal Customer", "customer");
+      const custAcc = (sqlite.prepare("SELECT account_id AS a FROM parties WHERE id = ?").get(cust.id) as { a: string }).a;
+      const item = makeGoods(db, "Journal Item", 0, 100_000);
+      const bill = createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-05", partyId: cust.id, lines: [{ itemId: item.id, qtyMilli: 10_000, rateTenK: 1_000_000, gstRateBps: 0 }] }).voucher;
+      // The measured fault: no party named on the line. The party is now taken from the ledger itself and the amount kept on account.
+      const j1 = journal(db, "journal", [{ accountId: custAcc, debitPaise: 30_000, creditPaise: 0 }, { accountId: acc(db, "INTEREST_RECEIVED"), debitPaise: 0, creditPaise: 30_000 }]);
+      expect(sqlite.prepare("SELECT party_id AS p FROM journal_lines WHERE voucher_id = ? AND account_id = ?").get(j1.id, custAcc)).toEqual({ p: cust.id });
+      assertAllInvariants(db, sqlite);
+      // A wrong party on the line is refused.
+      const other = makeParty(db, "Other Customer", "customer");
+      expect(() => journal(db, "journal", [{ accountId: custAcc, partyId: other.id, debitPaise: 100, creditPaise: 0 }, { accountId: acc(db, "INTEREST_RECEIVED"), debitPaise: 0, creditPaise: 100 }])).toThrow(/does not match the ledger/);
+      // Written off against the customer's own bill: the bill is reduced.
+      const ref = sqlite.prepare("SELECT id FROM bill_references WHERE voucher_id = ?").get(bill.id) as { id: string };
+      const j2 = journal(db, "journal", [{ accountId: acc(db, "DISCOUNT_ALLOWED"), debitPaise: 20_000, creditPaise: 0 }, { accountId: custAcc, debitPaise: 0, creditPaise: 20_000, billChoice: { kind: "against_ref", billReferenceId: ref.id } }]);
+      expect(listOpenBillsForParty(db, BIZ, cust.id).find((b) => b.id === ref.id)!.pendingAmountPaise).toBe(bill.grandTotalPaise - 20_000);
+      // Not more than the bill has left, and not the wrong way round.
+      expect(() => journal(db, "journal", [{ accountId: acc(db, "DISCOUNT_ALLOWED"), debitPaise: 99_000_000, creditPaise: 0 }, { accountId: custAcc, debitPaise: 0, creditPaise: 99_000_000, billChoice: { kind: "against_ref", billReferenceId: ref.id } }])).toThrow(/left to settle/);
+      // A new amount due from the customer, as its own reference.
+      journal(db, "journal", [{ accountId: custAcc, debitPaise: 45_000, creditPaise: 0, billChoice: { kind: "new_ref", refNumber: "DN-INT-1" } }, { accountId: acc(db, "INTEREST_RECEIVED"), debitPaise: 0, creditPaise: 45_000 }]);
+      expect(listOpenBillsForParty(db, BIZ, cust.id).some((b) => b.refNumber === "DN-INT-1" && b.pendingAmountPaise === 45_000)).toBe(true);
+      assertAllInvariants(db, sqlite);
+      // Cancelling such a journal puts the bill back.
+      cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: j2.id, reason: "entered by mistake" });
+      expect(listOpenBillsForParty(db, BIZ, cust.id).find((b) => b.id === ref.id)!.pendingAmountPaise).toBe(bill.grandTotalPaise);
       assertAllInvariants(db, sqlite);
     } finally {
       cleanup();

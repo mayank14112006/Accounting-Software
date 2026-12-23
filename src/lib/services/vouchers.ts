@@ -1,5 +1,6 @@
 import { assertBillLineLedger } from "./line-ledger.ts";
 import { assertReturnAllowed } from "./returns-guard.ts";
+import { assertNotStockLedger, checkManualJournalLines, recordJournalPartyChoices } from "./journals.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
@@ -1137,6 +1138,7 @@ export function createReceiptOrPayment(
       if (existing) return existing;
     }
 
+    assertNotStockLedger(tdb, input.businessId, input.counterAccountId);
     let counterAccountId = input.counterAccountId ?? null;
     let partyId = input.partyId ?? null;
 
@@ -2565,7 +2567,13 @@ export function editPostedVoucher(
         }
       }
     } else if (vType === "journal" || vType === "contra") {
-      const jLines = input.journalLines ?? [];
+      // A4: an edited journal or contra passes the same checks as a new one.
+      const jLines = checkManualJournalLines(tdb, businessId, vType, input.journalLines ?? []);
+      const kept = tdb.select({ type: billAllocations.allocationType }).from(billAllocations).where(eq(billAllocations.voucherId, voucherId)).all();
+      if (kept.some((k) => k.type === "against_ref" || k.type === "new_ref")) {
+        throw new ValidationError("This journal settles or raises a bill, so it cannot be edited. Cancel it and enter it again.");
+      }
+      tdb.delete(billAllocations).where(eq(billAllocations.voucherId, voucherId)).run();
       const sumDr = jLines.reduce((s, l) => s + l.debitPaise, 0);
       const sumCr = jLines.reduce((s, l) => s + l.creditPaise, 0);
       if (jLines.length < 2 || sumDr <= 0 || sumDr !== sumCr) {
@@ -2599,6 +2607,7 @@ export function editPostedVoucher(
           createdAt: now,
         }).run();
       }
+      recordJournalPartyChoices(tdb, businessId, { id: voucherId, voucherNumber: existing.voucherNumber, voucherDate: input.voucherDate }, jLines);
     } else if (vType === "receipt" || vType === "payment") {
       const amt = input.amountPaise ?? existing.grandTotalPaise;
       if (!input.cashBankAccountId || amt <= 0) throw new ValidationError("Cash/Bank account and positive amount are required.");

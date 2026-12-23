@@ -1,3 +1,4 @@
+import { assertNotStockLedger } from "./journals.ts";
 import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import { checkStatement, detectStatementBank, isDifferentBank, type CheckRow, type StatementBreak } from "../bank/statement-check.ts";
 import crypto from "node:crypto";
@@ -1230,6 +1231,7 @@ export function postConfirmedBankRows(
       db.transaction((tx) => {
         const tdb = tx as unknown as AppDb;
         const targetAccId = row.suggestedAccountId ?? suspenseAcc.id;
+        assertNotStockLedger(tdb, businessId, targetAccId);
         const voucherType = (row.suggestedVoucherType ??
           (row.creditPaise > 0 ? "receipt" : "payment")) as
           | "receipt"

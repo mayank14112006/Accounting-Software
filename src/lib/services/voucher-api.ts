@@ -1,3 +1,4 @@
+import { postManualJournal } from "./journals.ts";
 import { z } from "zod";
 import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { postJournalVoucher } from "../accounting/engine.ts";
@@ -62,6 +63,16 @@ const journalLineSchema = z.object({
   debitPaise: z.number().int().min(0),
   creditPaise: z.number().int().min(0),
   narration: z.string().optional().nullable(),
+  /** For a line on a party's ledger: what the amount is against. On account when left out. */
+  billChoice: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("on_account") }),
+      z.object({ kind: z.literal("advance") }),
+      z.object({ kind: z.literal("new_ref"), refNumber: z.string().max(30).optional().nullable(), dueDate: z.string().optional().nullable() }),
+      z.object({ kind: z.literal("against_ref"), billReferenceId: z.string().min(1) }),
+    ])
+    .optional()
+    .nullable(),
 });
 
 export const createVoucherSchema = z.object({
@@ -273,10 +284,10 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
     return { status: 201, json: { voucher, warnings: [] } };
   }
 
-  // Journal / Contra
-  const voucher = postJournalVoucher(db, {
+  // Journal / Contra: checked on the server (stock and cost of goods are closed to them, a party
+  // line carries its party and what it is against, a contra needs two different cash or bank accounts).
+  const voucher = postManualJournal(db, {
     businessId,
-    voucherType: body.voucherType,
     voucherDate: body.voucherDate,
     voucherNumber: body.voucherNumber,
     seriesId: body.seriesId,
@@ -284,6 +295,7 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
     idempotencyKey: body.idempotencyKey,
     enforceDateGuard: true,
     confirmUnusualDate: body.confirmUnusualDate,
+    voucherType: body.voucherType as "journal" | "contra",
     lines: body.journalLines ?? [],
   });
   return { status: 201, json: { voucher, warnings: [] } };
