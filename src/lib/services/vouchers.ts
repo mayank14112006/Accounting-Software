@@ -69,7 +69,8 @@ import {
   customisationFromStoredMeta,
   type VoucherCustomisationInput,
 } from "./voucher-extras.ts";
-import { assertNoExpiredBatchSold } from "./batch-guard.ts";
+import { assertNoExpiredBatchSold, assertStockDepth } from "./batch-guard.ts";
+import { getFeatureSwitches } from "./customisation.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -347,6 +348,11 @@ export function createItemVoucher(
       { voucherType: input.voucherType, voucherDate: input.voucherDate, lines: linesIn },
       Boolean(input.allowExpiredBatch)
     );
+    // A5: batches, godowns and serial numbers must exist and hold what the bill takes from them.
+    {
+      const f = getFeatureSwitches(tdb, input.businessId);
+      assertStockDepth(tdb, input.businessId, { voucherType: input.voucherType, voucherDate: input.voucherDate, lines: linesIn }, { batchesOn: f.batches, godownsOn: f.godowns, allowExpired: Boolean(input.allowExpiredBatch), confirmNegativeStock: input.confirmNegativeStock });
+    }
     const computedLines = linesIn.map((line, idx) => {
       if (line.qtyMilli <= 0) {
         throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
@@ -2209,6 +2215,10 @@ export function editPostedVoucher(
         { voucherType: existing.voucherType, voucherDate: input.voucherDate ?? existing.voucherDate, lines: linesInput },
         Boolean(input.allowExpiredBatch)
       );
+      {
+        const f = getFeatureSwitches(tdb, businessId);
+        assertStockDepth(tdb, businessId, { voucherType: existing.voucherType, voucherDate: input.voucherDate ?? existing.voucherDate, lines: linesInput, exceptVoucherId: voucherId }, { batchesOn: f.batches, godownsOn: f.godowns, allowExpired: Boolean(input.allowExpiredBatch), confirmNegativeStock: input.confirmNegativeStock });
+      }
       const partyId = input.partyId ?? existing.partyId;
       if (!partyId) throw new ValidationError("Party is required.");
       const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;

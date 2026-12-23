@@ -5,6 +5,8 @@ import { createBankAccount } from "./bank-import.ts";
 import { createLedgerAccount, updateLedgerAccount } from "./masters.ts";
 import { cancelVoucherWithSettlements, createItemVoucher, editPostedVoucher, listOpenBillsForParty } from "./vouchers.ts";
 import { postManualJournal } from "./journals.ts";
+import { saveFeatureSwitches } from "./customisation.ts";
+import { createGodown } from "./stock-depth.ts";
 import { BIZ, assertAllInvariants, makeGoods, makeParty, setupTempDb } from "./test-kit.ts";
 
 const tb = (db: Parameters<typeof getTrialBalance>[0]) => getTrialBalance(db, { businessId: BIZ });
@@ -251,6 +253,59 @@ describe("Round 6 A4: journals and contras cannot break the stock ledger or a pa
       // Cancelling such a journal puts the bill back.
       cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: j2.id, reason: "entered by mistake" });
       expect(listOpenBillsForParty(db, BIZ, cust.id).find((b) => b.id === ref.id)!.pendingAmountPaise).toBe(bill.grandTotalPaise);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 A5: batches, expiry, godowns and serial numbers are real", () => {
+  it("a serial number is in stock once and leaves once; a batch and a godown must exist and hold the quantity; dates are real dates", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { batches: true, godowns: true });
+      setPolicy(sqlite, "block");
+      const sup = makeParty(db, "Depth Supplier", "supplier");
+      const cust = makeParty(db, "Depth Customer", "customer");
+      const phone = makeGoods(db, "Phone X", 0, 0);
+      const syrup = makeGoods(db, "Cough Syrup", 0, 0);
+      let n = 0;
+      const post = (voucherType: "purchase" | "sales" | "credit_note", itemId: string, qty: number, extras: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType, voucherDate: "2026-12-10", partyId: voucherType === "purchase" ? sup.id : cust.id, partyBillNo: voucherType === "purchase" ? `D/${++n}` : null, narration: "test", lines: [{ itemId, qtyMilli: qty * 1000, rateTenK: 1_000_000, gstRateBps: 0, extras }], ...more } as never).voucher;
+
+      // ---- Serial numbers
+      expect(() => post("purchase", phone.id, 3, { serialNo: "SN1" })).toThrow(/has 1 serial number but a quantity of 3.*must be 1/);
+      post("purchase", phone.id, 2, { serialNo: "SN1, SN2" });
+      expect(() => post("purchase", phone.id, 1, { serialNo: "sn1" })).toThrow(/serial number sn1 of Phone X is already in stock. The same serial number cannot be bought twice/);
+      expect(() => post("sales", phone.id, 1, { serialNo: "SN9" })).toThrow(/serial number SN9 of Phone X was never bought/);
+      post("sales", phone.id, 1, { serialNo: "SN1" });
+      expect(() => post("sales", phone.id, 1, { serialNo: "SN1" })).toThrow(/serial number SN1 of Phone X has already gone out/);
+      expect(() => post("credit_note", phone.id, 1, { serialNo: "SN2" })).toThrow(/SN2 of Phone X is in stock, not with a customer/);
+      post("credit_note", phone.id, 1, { serialNo: "SN1" });
+      post("sales", phone.id, 1, { serialNo: "SN1" });
+
+      // ---- Dates
+      expect(() => post("purchase", syrup.id, 10, { batchNo: "B1", expiryDate: "31/12/2028" })).toThrow(/expiry date "31\/12\/2028" is not a date/);
+      expect(() => post("purchase", syrup.id, 10, { batchNo: "B1", mfgDate: "2027-01-01", expiryDate: "2026-12-31" })).toThrow(/expiry date \(31\/12\/2026\) must be after the manufacturing date \(01\/01\/2027\)/);
+      let code = "";
+      try {
+        post("purchase", syrup.id, 10, { batchNo: "OLD", expiryDate: "2026-06-01" });
+      } catch (e) {
+        code = (e as { code?: string }).code ?? "";
+      }
+      expect(code).toBe("EXPIRED_BATCH_CONFIRM");
+      post("purchase", syrup.id, 100, { batchNo: "B1", mfgDate: "2026-11-01", expiryDate: "2028-10-31" });
+
+      // ---- Batch and godown
+      expect(() => post("sales", syrup.id, 5, { batchNo: "NOPE" })).toThrow(/batch NOPE of Cough Syrup was never bought/);
+      expect(() => post("sales", syrup.id, 500, { batchNo: "B1" })).toThrow(/Not enough of Cough Syrup in batch B1 in the Main godown: 100 there, 500 on this bill/);
+      expect(() => post("sales", syrup.id, 5, { batchNo: "B1", godown: "Moon Base" })).toThrow(/there is no godown named "Moon Base"/);
+      createGodown(db, BIZ, "Shop Floor");
+      expect(() => post("sales", syrup.id, 5, { batchNo: "B1", godown: "Shop Floor" })).toThrow(/Not enough of Cough Syrup in batch B1 in the Shop Floor godown: 0 there, 5 on this bill/);
+      post("sales", syrup.id, 60, { batchNo: "B1" });
+      expect(() => post("sales", syrup.id, 60, { batchNo: "B1" })).toThrow(/in batch B1 in the Main godown: 40 there, 60 on this bill/);
+      post("sales", syrup.id, 40, { batchNo: "B1" });
       assertAllInvariants(db, sqlite);
     } finally {
       cleanup();
