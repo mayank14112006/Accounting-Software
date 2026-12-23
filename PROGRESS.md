@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Round 6: a restless owner with thousands of bills a day** — Part A (the books going wrong) is done and tested; Parts B and D are done in part; Part C's gate tests are written. 45 test files / 341 tests, `tsc --noEmit` 0 errors. Read "Round 6" below and "Known limits of Round 6" before relying on it: several Part B items are not built, and nothing was measured at 500,000 vouchers.
 - **Round 5: for a person who knows no accounting** — Built and tested (42/42 test files / 315/315 tests including a 650-operation invariant run with parties made from bills and bank cards, undo and re-answering; `tsc --noEmit` 0 errors; `next build` clean; used in a browser on a production build with a new empty company, on desktop and at 375 px). Tried with the real AI key on made-up data: see "Known limits of Round 5" for what that covered.
 - **Review pass 4** — Complete (one fresh reviewer re-read the pass-3 changes and reported 7 faults, none in the accounting totals; all 7 fixed, 6 new tests and 1 strengthened; 34/34 test files / 220/220 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). This pass again found faults, so the work has not yet had a clean review.
 - **Review pass 3** — Complete (27 faults reported by two fresh reviewers; all fixed except the few recorded under "Known limits after review pass 3"; 12 new tests; 33/33 test files / 214/214 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). Because this pass still found faults, one more independent check is due before the work is called finished.
@@ -319,6 +320,30 @@ Project build status across phases.
   - Checked on the running production build with 10,000 vouchers: a reports-only user got the sales register (200) but was refused Profit & Loss by its plain and its disguised address and the disguised Excel download (403); a billing user was refused the print page of a purchase bill, an opening balance (plain message), and the counter settings; a "preview only" receipt returned no warnings and the number of receipts stayed at 944; a party's phone number could still be saved by the billing user. With Stock and GST switched off in the test company, the Items screen showed only Name, Sale Rate and Actions, the item's stock ledger gave "not found", and both downloads were refused; both were switched back on. Uploads, reminders and interest pages answered in 37 to 118 ms.
   - **Not tested in a browser:** the own fields on the uploaded-bill review screen (no uploaded bill was waiting in the test data; covered by a new Vitest test of the posting); the name lock on the sign-in page; a restore with a damaged company file (both covered by Vitest).
 
+- **Round 6** (the rule: the server decides, not the screen; each fault got a failing test first):
+  - **A1 opening balances.** A ledger's or bank account's opening balance now has its other side in Opening Balance Equity in the same save, and follows later changes. Test: bank opened with ₹5,00,000 then Cash set to ₹25,000 leaves the trial balance equal. One-time repair: `npm run repair-opening-balances` (prints what it changed; it was not run on the live books). The bank form has an "Opening balance" box.
+  - **A2 negative stock.** The decision is made in the one function every stock change passes through, inside the save: Block refuses with the item's name and the quantity in stock, Warn refuses unless the save carries the user's yes, Allow saves. It covers sales, bills of supply, counter billing, purchase returns, cancelling or editing a purchase, uploads, recurring invoices and approvals, and looks at stock on the entry's date as well as today. Tests: 5 in stock and a sale of 50 refused; 20 sales of 1 with 5 in stock, 5 saved; a purchase whose goods are sold cannot be cancelled or cut; a sale dated before the stock arrived is refused.
+  - **A3 returns.** A return against a bill is limited per item to that bill less earlier returns, and the bill must be the same party's. A return with no bill needs a reason and cannot exceed what that party bought or sold.
+  - **A4 journals.** Stock-in-Hand and Cost of Goods Sold take no journal, contra, receipt, payment or bank line. A journal line on a party's ledger takes the party from the ledger and records what it is against (on account by default; advance, new reference or against a bill). A contra needs two different cash or bank accounts.
+  - **A5 batches, godowns, serials.** A serial is bought once and leaves once, one piece per serial; a batch and a godown must exist and hold the quantity (under the same Block / Warn / Allow rule); expiry dates are real dates after manufacture; buying an expired batch asks first.
+  - **B1 sign-in.** The brake is per sign-in name: five free tries, then a wait that doubles up to one minute. Forwarded-address headers are no longer trusted, nobody else is shut out, and the message names the `reset-password` command.
+  - **B3, B5, B12 (part).** Refused in plain words: fractions of a whole unit, a made-up or switched-off item or party, a discount larger than the line, a bill of ₹0.00 without "free of charge", more than 500 lines, a bill number with odd characters or over 30 long, a due date before the bill date, a place of supply that is not a state, quantities and rates that are not numbers.
+  - **B6.** CGST and SGST are always equal; the taxable value takes the odd paisa.
+  - **B8, B4 (part).** The backup is taken with SQLite's online backup (it no longer holds up saves) and leaves the AI key out.
+  - **B9 items.** Goods in stock cannot become a service; no two items share a name; opening stock is not changed silently once there are movements; stock added at no stated cost asks first and says what it adds to stock value; an adjustment dated far away asks first.
+  - **B10 parties.** Phone, state and GST registration must make sense; a party with unpaid bills keeps its side and is not switched off; "M/s Asha Stores" is "Asha Stores".
+  - **B11 (part).** A sale under reverse charge charges no tax.
+  - **B12 (part).** A brand-new data file is set up by itself on first start.
+  - **D1.** Picking an existing item keeps the tax and rate read from the bill; a bill is not posted at a total more than ₹1 from the printed total unless the user has seen both.
+  - **D2.** An expense bill is an expense on every line (electricity: all three lines).
+  - **D3 (part).** The reader took five bills and stopped, which left a sixth unread; it now runs until none wait. A busy AI service is retried three times and reported in plain words.
+  - **D4.** Credit terms on the bill, else the supplier's credit days, set the due date.
+  - **D5.** A party made from a bank line takes the business's state; a matched party is offered the details its bill prints.
+  - **D6.** A payment already made on account is offered against the bill and settles it.
+  - **D7 (part).** Walk-in sales are suggested for small UPI receipts when the owner said many customers pay without a bill; quantity and rate boxes are wider.
+  - **Part C gate** (`round6-gate.test.ts`): 600 hostile operations under each of Block, Warn and Allow (sales, counter bills, returns, cancels and edits beyond stock; returns beyond the bill and against the wrong party; journals and contras into stock, cost of goods and party accounts; opening balances) with every invariant holding and the trial balance checked every 60 operations. Block ended with no item below zero. The last unit sold 20 times at once is sold once. A nonsense-input test sends zero, negative, fractional, huge, missing and made-up values to the save functions (over 250 tries): no server error, no technical wording, books intact. It found and fixed five server errors on the way.
+  - **Run on the production build, through the same addresses the screens use, on a data file that had not been set up:** the app set the file up by itself on first start; a bank account opened with ₹5,00,000 and Cash then set to ₹25,000 left the trial balance "Balanced"; a sale of 50 with 5 in stock was refused ("Not enough stock of Test Soap: 5 in stock, and this would leave it 45 short"); 2.5 pieces of a whole-piece item, a discount larger than the line and a ₹0.00 bill were each refused with their own plain message; a normal sale posted with CGST equal to SGST and the trial balance still balanced. This was done with requests, not by clicking: no round 6 screen was opened in a browser, on desktop or at 390 px.
+  - **Older tests changed, and why:** tests that sold more than was in stock, returned goods with no reason, used 1.25 of a whole-piece unit, or made a Regular party with no GSTIN were relying on the faults; they now set the stock policy to Allow or send valid input.
 - **Round 5** (checked on `b8cc007`; each part has its own commit and tests):
   - **Part A.** The six "the app does the bookkeeping" rules are in `AGENTS.md`.
   - **1. A supplier's bill prints as the supplier's bill.** For a purchase and a debit note the print is a purchase record: the supplier under "Bought from", our business under "Billed to", "Supplier's bill no." and date first, our number as "Our entry no.", and no signature block, bank block or UPI code. The same rule (`print/roles.ts`) drives the designed layouts, the standard layout and the PDF. A purchase made from an uploaded bill shows the supplier's own file at the top of the voucher with "Open original bill" and "Download". Print layouts were already kept per kind of document; a test now holds that.
@@ -440,6 +465,23 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of Round 6
+- **Not built:**
+  - B2: nothing asks before Cash goes below zero.
+  - B4: search is not indexed for 500,000 vouchers, reports and exports still run in the request that saves bills, payee cards and the line table are not paged, and nothing was done about a save growing with the number of vouchers. Only the backup was moved off the save path.
+  - B7: per-role limits (earliest bill date, lowest price, highest discount) and "Block" for the credit limit.
+  - B8: a password on the backup file.
+  - B11: a business with no GSTIN still issues a tax invoice and charges GST.
+  - B12: a quotation valid until a past date, a purchase order to a customer, a UTF-16 or renamed-photo statement sitting silently at "uploaded", the "Page not found" for a switched-off feature, and the print page scrolling sideways on a phone.
+  - D7: two bills in one PDF are still not split; new items are still created with a selling price of ₹0.
+- **Built on the server only:** B3 (a box whose value cannot be read shows the server's message after saving, not a note under the box; Indian-language digits are not accepted), the journal bill choice (the journal screen sends none, so party lines are kept on account), and A2's "yes" on the upload, recurring-invoice and approval paths (under Warn those are refused with the message rather than asked).
+- **Not measured:** nothing in this round was run at 100,000 or 500,000 vouchers. The speed budget added to `AGENTS.md` is a target, not a result.
+- **Not tested at the address level:** the nonsense-input test calls the save functions directly, not every HTTP address.
+- **Not clicked in a browser:** see the entry above for what was; everything else in this round is covered by tests only.
+- The one-time opening balance repair was not run on the live books. Run `npm run repair-opening-balances` once; it prints what it changes.
+- D2 differs from the note in one way: a bill with no HSN codes is treated as an expense bill only when one of its lines is recognised as an expense or the supplier is a utility. A cash memo for goods with no HSN codes stays goods.
+- The 10,000-voucher speed test passes alone (save about 25 ms) but can fail when the whole suite runs at once on a busy machine.
 
 ### Known limits of Round 5
 - **Tried with the real AI key (23/12/2026), on made-up data only, in a throwaway company:**

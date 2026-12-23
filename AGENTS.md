@@ -93,3 +93,26 @@ Any screen usable in under 1 second. A keystroke in any search box responds in u
    lines are missing or wrong and chosen to continue.
 6. Invariant 5 stays: nothing is posted without the user's approval. Approving a group is the
    approval for every line in it.
+
+## The server decides (round 6)
+A check that exists only as a warning on the screen, or only in one of several ways to save the
+same thing, does not count. Every rule below is enforced in the save itself, whichever screen,
+upload, import or address sends it.
+
+The random test that guards the five invariants must also try, and see refused or still
+balanced:
+- opening balances on ledgers and bank accounts;
+- sales, returns, cancels and counter bills beyond stock under each stock policy (Block, Warn,
+  Allow);
+- returns beyond the bill, and against another party's bill;
+- journals and contras into Stock-in-Hand, Cost of Goods Sold and party accounts;
+- serial number and batch misuse;
+- twenty saves of the last unit at the same instant.
+
+A "nonsense input" test sends every save route zero, negative, fractional, huge, missing and
+made-up-id values, and fails on any server error or any save that breaks an invariant.
+
+## Speed budget at 500,000 vouchers (round 6 target)
+Measured with 500,000 vouchers, 20,000 parties and 5,000 items: saving a bill stays under
+0.1 second; with 8 people billing at once, 95% of saves finish under 0.5 second; search answers
+in under 0.3 second; reports, exports, backup and big uploads never hold up billing.

@@ -669,6 +669,8 @@ export function recordStockAdjustment(
     if (item.itemType !== "goods") {
       throw new ValidationError("Stock adjustments apply only to goods, not services.");
     }
+    if (typeof input.qtyMilli !== "number" || !Number.isInteger(input.qtyMilli) || input.qtyMilli <= 0) throw new ValidationError("Enter the quantity to add or remove as a number greater than zero.");
+    if (typeof input.rateTenK !== "number" || !Number.isInteger(input.rateTenK) || input.rateTenK < 0) throw new ValidationError("Enter the cost of each unit as a number, zero or more.");
 
     assertPeriodOpen(tdb, businessId, input.adjustmentDate);
     // B9: an adjustment dated far from today asks first, as a bill does.

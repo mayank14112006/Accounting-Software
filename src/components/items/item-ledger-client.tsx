@@ -77,6 +77,9 @@ export function ItemLedgerClient({
         rateTenK: parseRateToTenK(adjRate || "0"),
         reason: adjReason,
         confirmNegativeStock,
+        // One "Yes, go ahead" answers whichever question the server asked (stock below zero, an unusual date, no cost given).
+        confirmUnusualDate: confirmNegativeStock,
+        valueAtUsualCost: confirmNegativeStock,
       };
       const res = await fetch(`/api/items/${item.id}/adjust`, {
         method: "POST",
@@ -85,7 +88,7 @@ export function ItemLedgerClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409 && data.code === "NEGATIVE_STOCK_WARN") {
+        if (res.status === 409 && ["NEGATIVE_STOCK_WARN", "NEGATIVE_STOCK_CONFIRM", "ADJUSTMENT_RATE_CONFIRM", "DATE_CONFIRM_REQUIRED"].includes(data.code)) {
           setNegWarnMsg(data.error ?? "This adjustment will take this item into negative stock.");
           return;
         }

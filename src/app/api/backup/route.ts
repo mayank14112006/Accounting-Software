@@ -5,6 +5,7 @@ import { getControlDb, resolveDbPath, sqliteOf } from "@/db/index.ts";
 import { closeCompanyDbs, companiesDir, flushCompanyDbs, companiesMissingFiles, listCompanyFiles } from "@/lib/companies.ts";
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
 import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
+import { snapshotDataFile } from "@/lib/backup/snapshot.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
@@ -23,14 +24,15 @@ export async function GET(req: NextRequest) {
     const dbPath = resolveDbPath();
     const entries: ZipEntry[] = [];
     if (fs.existsSync(dbPath)) {
-      entries.push({ name: "app.db", data: fs.readFileSync(dbPath) });
+      // B4, B8: copied with SQLite's online backup (billing is not held up) and without the AI key.
+      entries.push({ name: "app.db", data: await snapshotDataFile(dbPath) });
     }
     // Every other company's data file goes into the same backup.
     // A company whose data file is missing cannot stop the others from being backed up; the backup
     // says which company it does not hold, and the Settings screen warns before the download.
     const { present, missingNames } = companiesMissingFiles(listCompanyFiles());
     for (const company of present) {
-      entries.push({ name: `companies/${company.fileName}`, data: fs.readFileSync(company.fullPath) });
+      entries.push({ name: `companies/${company.fileName}`, data: await snapshotDataFile(company.fullPath) });
     }
     if (missingNames.length > 0) {
       entries.push({

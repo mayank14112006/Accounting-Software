@@ -1,3 +1,4 @@
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -562,9 +563,23 @@ export function sqliteOf(db: AppDb): Database.Database {
  * The main database: the first company's books, and the one place that holds what is shared by
  * every company (users, the list of companies, the sign-in secret).
  */
+/** Creates the tables of a data file that has none yet (the same steps as `npm run db:migrate`). */
+export function setUpNewDataFile(sqlite: Database.Database, db: AppDb, migrationsFolder = path.join(process.cwd(), "drizzle")): boolean {
+  const has = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'businesses'").get();
+  if (has) return false;
+  if (!fs.existsSync(migrationsFolder)) return false;
+  migrate(db, { migrationsFolder });
+  ensureCustomisationSchema(sqlite);
+  ensurePerformanceIndexes(sqlite);
+  return true;
+}
+
 export function getControlDb(): AppDb {
   if (!globalThis.__appDb) {
     const { sqlite, db } = createDatabase();
+    // Round 6 B12: a brand-new data file is set up by itself on first start, so the app never
+    // shows "no such table" to someone who has not run the set-up command.
+    setUpNewDataFile(sqlite, db);
     globalThis.__appSqlite = sqlite;
     globalThis.__appDb = db;
     // Resume any bill-reading jobs left in "processing" after an unexpected restart

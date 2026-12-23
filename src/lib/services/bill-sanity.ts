@@ -45,6 +45,16 @@ export function assertBillLine(
   lineNo: number,
   options: { alreadyOnBill?: boolean } = {}
 ): void {
+  // Numbers that are not numbers (or not whole, or below zero) are refused here, in plain words, before any arithmetic.
+  const whole = (v: unknown) => typeof v === "number" && Number.isFinite(v) && Number.isInteger(v);
+  if (!whole(line.qtyMilli) || line.qtyMilli <= 0) throw new ValidationError(`Line ${lineNo}: enter a quantity greater than zero.`);
+  if (!whole(line.rateTenK) || line.rateTenK < 0) throw new ValidationError(`Line ${lineNo}: enter the rate as a number, zero or more.`);
+  const disc = (line as { discountPaise?: unknown }).discountPaise ?? 0;
+  if (!whole(disc) || (disc as number) < 0) throw new ValidationError(`Line ${lineNo}: enter the discount as a number, zero or more.`);
+  const gst = (line as { gstRateBps?: unknown }).gstRateBps ?? 0;
+  if (!whole(gst) || (gst as number) < 0 || (gst as number) > 10_000) throw new ValidationError(`Line ${lineNo}: GST % must be between 0 and 100.`);
+  const cess = (line as { cessRateBps?: unknown }).cessRateBps ?? 0;
+  if (!whole(cess) || (cess as number) < 0 || (cess as number) > 10_000) throw new ValidationError(`Line ${lineNo}: cess % must be between 0 and 100.`);
   if (line.itemId && !itemRow) throw new ValidationError(`Line ${lineNo}: choose an item from the list.`);
   if (itemRow) {
     // An item already on the bill being edited may stay even if it has since been switched off.

@@ -198,3 +198,14 @@ Primary groups and standard ledgers seeded automatically:
 - GST, TDS and PF or ESI payments post to their own ledgers, not to general expenses.
 - One GSTIN belongs to one party.
 - A statement whose opening balance, lines and closing balance do not agree is not posted without the user's confirmation.
+
+
+## 22. The server decides (Round 6)
+- Every opening balance has its other side in Opening Balance Equity. The trial balance never shows a difference.
+- Stock may go below zero only as the business's policy allows: Block never, Warn with the user's yes, Allow always. The rule is applied to every entry that takes stock out, on the entry's date and today.
+- A return against a bill cannot exceed, per item, what that bill holds less earlier returns, and the bill must be the same party's. A return with no bill needs a reason and cannot exceed what the party bought or sold.
+- Stock-in-Hand and Cost of Goods Sold change only through stock movements.
+- A journal line on a party's ledger carries that party and is recorded on account, as an advance, as a new reference, or against one of the party's bills.
+- A contra moves money between two different cash or bank accounts.
+- CGST always equals SGST on a line.
+- A serial number is in stock once and leaves once; one piece per serial number.

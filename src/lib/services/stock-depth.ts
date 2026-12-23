@@ -459,7 +459,7 @@ export function postStockCount(
           reason: `Physical stock count${input.note?.trim() ? `: ${input.note.trim().slice(0, 200)}` : ""}`,
         },
         // A count states what is really there, so it may take the books below what they showed.
-        { confirmNegativeStock: true }
+        { confirmNegativeStock: true, valueAtUsualCost: true }
       );
       adjusted.push({ itemId: c.itemId, itemName: item.name, systemQtyMilli: item.qty, countedQtyMilli: c.countedQtyMilli, differenceMilli: diff });
     }

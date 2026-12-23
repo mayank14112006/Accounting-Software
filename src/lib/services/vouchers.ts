@@ -458,7 +458,7 @@ export function createItemVoucher(
         supplyType: isTaxExemptDoc ? (input.supplyType ?? "exempt") : (input.supplyType ?? "taxable"),
         partyBillNo: input.partyBillNo ?? null,
         partyBillDate: input.partyBillDate ?? null,
-        referenceVoucherId: input.referenceVoucherId ?? null,
+        referenceVoucherId: input.referenceVoucherId || null,
         subtotalPaise: totals.subtotalPaise,
         discountTotalPaise: totals.discountTotalPaise,
         taxableTotalPaise: headerTaxablePaise,
@@ -1154,6 +1154,17 @@ export function createReceiptOrPayment(
     }
 
     assertNotStockLedger(tdb, input.businessId, input.counterAccountId);
+    // The money account must be one of this business's own accounts.
+    const moneyAcc = input.cashBankAccountId
+      ? tdb
+          .select({ id: accounts.id, group: accountGroups.code })
+          .from(accounts)
+          .innerJoin(accountGroups, eq(accounts.groupId, accountGroups.id))
+          .where(and(eq(accounts.id, input.cashBankAccountId), eq(accounts.businessId, input.businessId)))
+          .get()
+      : undefined;
+    // (It is usually cash or a bank account; a TDS entry uses the TDS ledger in its place.)
+    if (!moneyAcc) throw new ValidationError("Choose the cash or bank account the money went through.");
     let counterAccountId = input.counterAccountId ?? null;
     let partyId = input.partyId ?? null;
 

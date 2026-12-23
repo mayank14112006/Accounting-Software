@@ -179,3 +179,14 @@ Architectural and domain assumptions made during development. One line per decis
 - 2026-12-23: Round 5: a transfer between two of the user's own accounts is marked on the row; the second statement to be posted finds the first one's contra entry (same date, amount and accounts) and skips its line instead of entering it again.
 - 2026-12-23: Round 5: `recheckBatchBalance` runs after every statement upload; `postConfirmedBankRows` refuses a statement whose check failed unless `confirmBalanceMismatch` is passed (code `BALANCE_CONFIRM_REQUIRED`).
 - 2026-12-23: Round 5: bulk approve on the line tab no longer includes name matches or AI answers (`fuzzy_party`, `ai`); a name match scores 6000, below the 8000 line.
+
+- 2026-12-23: Round 6 A1: `syncOpeningBalanceEquity` sets Opening Balance Equity's opening figure to balance every other ledger's opening figure; it is called in every save that changes one. Party and item openings stay as vouchers.
+- 2026-12-23: Round 6 A2: the negative-stock decision lives in `recalculateAndPersistItemStock`, which every stock change calls inside its own transaction. It compares the lowest running quantity before and after from the entry's date onward, so books that were already negative can still be corrected. Block throws; Warn throws code `NEGATIVE_STOCK_CONFIRM` unless `confirmNegativeStock` is passed; Allow saves.
+- 2026-12-23: Round 6 A3: `assertReturnAllowed` (returns-guard.ts) is called on create and edit of credit and debit notes.
+- 2026-12-23: Round 6 A4: journals and contras typed by a person go through `postManualJournal` (journals.ts). A party line's party is taken from the ledger; with no bill choice it is recorded on account.
+- 2026-12-23: Round 6 A5: `assertStockDepth` (batch-guard.ts) checks batch, godown and serial lines; a shortfall in a batch or godown follows the same Block / Warn / Allow policy as stock as a whole.
+- 2026-12-23: Round 6 B1: the per-source sign-in lock is gone. `recordWrongPassword` / `signInWaitSeconds` keep a counter per sign-in name ("who:" keys), for made-up names too, capped and forgotten after 15 quiet minutes.
+- 2026-12-23: Round 6 B6: CGST = SGST = floor(tax / 2) on tax-inclusive lines, with the taxable value taking the odd paisa; on tax-exclusive lines at an odd rate, each is floor(total tax / 2).
+- 2026-12-23: Round 6 B8: `snapshotDataFile` copies a data file with SQLite's online backup, removes `apiKey` from the `ai_config` setting in the copy and vacuums it.
+- 2026-12-23: Round 6 D1: `confirmAndPostExtractedBill` compares the posted total with the printed total inside the transaction and rolls back with code `TOTAL_DIFFERS` unless `confirmTotalDiffers` is passed.
+- 2026-12-23: Round 6 D6: `applyOnAccountToVoucherBill` turns on-account allocations into allocations against the new bill, oldest first, splitting one when it is larger than the bill needs.

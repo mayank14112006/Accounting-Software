@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
+import { snapshotDataFile } from "../backup/snapshot.ts";
 import { computeLineGst } from "../accounting/gst.ts";
 import { clearWrongPasswords, recordWrongPassword, signInWaitSeconds, waitSecondsAfter } from "../auth.ts";
 import { setOwnerPassword } from "../auth.ts";
@@ -163,6 +166,30 @@ describe("Round 6 B9 and B10: items and parties", () => {
       expect(() => updateParty(db, BIZ, asha.id, { isActive: false })).toThrow(/still has a balance of Rs 100\.00/);
       expect(updateParty(db, BIZ, asha.id, { type: "both" }).type).toBe("both");
       assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 B8: the backup copy", () => {
+  it("is a whole, usable copy of the books without the AI key; the books themselves keep the key", async () => {
+    const { db, sqlite, dbPath, cleanup } = setupTempDb();
+    try {
+      makeParty(db, "Backup Customer", "customer");
+      sqlite.prepare("INSERT INTO settings (id, business_id, key, value_json, updated_at) VALUES ('set_ai', ?, 'ai_config', ?, ?)").run(BIZ, JSON.stringify({ apiKey: "SECRET-KEY-123456", model: "some-model" }), new Date().toISOString());
+      const copy = await snapshotDataFile(dbPath);
+      expect(copy.includes(Buffer.from("SECRET-KEY-123456"))).toBe(false);
+      expect(copy.subarray(0, 15).toString()).toBe("SQLite format 3");
+      // The copy opens and holds the books and the rest of the AI settings.
+      const tmp = `${dbPath}.copy`;
+      fs.writeFileSync(tmp, copy);
+      const opened = new Database(tmp, { readonly: true });
+      expect((opened.prepare("SELECT COUNT(*) AS n FROM parties WHERE name = 'Backup Customer'").get() as { n: number }).n).toBe(1);
+      expect(JSON.parse((opened.prepare("SELECT value_json AS v FROM settings WHERE key = 'ai_config'").get() as { v: string }).v)).toEqual({ model: "some-model" });
+      opened.close();
+      // The live books are untouched.
+      expect(JSON.parse((sqlite.prepare("SELECT value_json AS v FROM settings WHERE key = 'ai_config'").get() as { v: string }).v).apiKey).toBe("SECRET-KEY-123456");
     } finally {
       cleanup();
     }

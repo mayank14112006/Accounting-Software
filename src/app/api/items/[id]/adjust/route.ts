@@ -17,7 +17,12 @@ export async function POST(req: NextRequest,
     const confirmNegativeStock = Boolean(body?.confirmNegativeStock);
     const parsed = stockAdjustmentInputSchema.parse(body);
     assertMayPostWithoutApproval(db, businessId, ["journal"]);
-    const result = recordStockAdjustment(db, businessId, id, parsed, { confirmNegativeStock });
+    // Each "confirm" is the user's answer to a question the server asked on an earlier try.
+    const result = recordStockAdjustment(db, businessId, id, parsed, {
+      confirmNegativeStock,
+      confirmUnusualDate: Boolean(body?.confirmUnusualDate),
+      valueAtUsualCost: Boolean(body?.valueAtUsualCost),
+    });
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     return apiErrorResponse(error);
