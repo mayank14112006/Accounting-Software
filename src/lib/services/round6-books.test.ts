@@ -132,10 +132,65 @@ describe("Round 6 A2: the server decides whether stock may go below zero", () =>
       expect(() => cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: purchase.id, reason: "wrong bill" })).toThrow(/Not enough stock of Edge Item/);
       expect(() => editPostedVoucher(db, BIZ, purchase.id, { voucherDate: "2026-12-05", partyId: sup.id, partyBillNo: "B/x", lines: [{ itemId: item.id, qtyMilli: 10_000, rateTenK: 500_000, gstRateBps: 0 }] })).toThrow(/Not enough stock of Edge Item/);
       // A purchase return for more than is in stock.
-      expect(() => createItemVoucher(db, { businessId: BIZ, voucherType: "debit_note", voucherDate: "2026-12-12", partyId: sup.id, lines: [{ itemId: item.id, qtyMilli: 5_000_000, rateTenK: 500_000, gstRateBps: 0 }] })).toThrow(/Not enough stock of Edge Item/);
+      // (3 are in stock; 30 were bought from this supplier, so a return of 10 passes the bill check and is stopped by the stock check.)
+      expect(() => createItemVoucher(db, { businessId: BIZ, voucherType: "debit_note", voucherDate: "2026-12-12", partyId: sup.id, narration: "supplier takes them back", lines: [{ itemId: item.id, qtyMilli: 10_000, rateTenK: 500_000, gstRateBps: 0 }] })).toThrow(/Not enough stock of Edge Item/);
       // A sale dated before the goods arrived: there is stock today, but there was none on that day.
       expect(() => createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-01", partyId: cust.id, lines: [{ itemId: item.id, qtyMilli: 2_000, rateTenK: 1_000_000, gstRateBps: 0 }] })).toThrow(/Not enough stock of Edge Item/);
       expect(stockOf(sqlite, item.id)).toBe(3);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 A3: a return is tied to what was sold or bought", () => {
+  it("a credit note cannot return more than the bill holds, the same goods twice, or goods on another customer's bill", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const a = makeParty(db, "Return Customer A", "customer");
+      const b = makeParty(db, "Return Customer B", "customer");
+      const item = makeGoods(db, "Returned Item", 1800, 1_000_000);
+      const other = makeGoods(db, "Unsold Item", 1800, 1_000_000);
+      const bill = createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-10", partyId: a.id, lines: [{ itemId: item.id, qtyMilli: 50_000, rateTenK: 900_000, gstRateBps: 1800 }] }).voucher;
+      const ret = (partyId: string, qty: number, itemId = item.id, extra: Record<string, unknown> = {}) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-12-12", partyId, referenceVoucherId: bill.id, lines: [{ itemId, qtyMilli: qty * 1000, rateTenK: 900_000, gstRateBps: 1800 }], ...extra }).voucher;
+      // The measured fault: 500 returned against a bill of 50.
+      expect(() => ret(a.id, 500)).toThrow(/has 50 of Returned Item, so 500 cannot be returned against it/);
+      expect(() => ret(b.id, 5)).toThrow(/belongs to a different party/);
+      expect(() => ret(a.id, 1, other.id)).toThrow(/Unsold Item is not on bill/);
+      const first = ret(a.id, 30);
+      expect(() => ret(a.id, 30)).toThrow(/Only 20 of Returned Item can still be returned against bill .*: it had 50 and 30 were returned earlier/);
+      ret(a.id, 20);
+      expect(() => ret(a.id, 1)).toThrow(/Only 0 of Returned Item can still be returned/);
+      // Editing a return counts the others, not itself.
+      expect(() => editPostedVoucher(db, BIZ, first.id, { voucherDate: "2026-12-12", partyId: a.id, referenceVoucherId: bill.id, lines: [{ itemId: item.id, qtyMilli: 31_000, rateTenK: 900_000, gstRateBps: 1800 }] })).toThrow(/Only 30 of Returned Item can still be returned/);
+      editPostedVoucher(db, BIZ, first.id, { voucherDate: "2026-12-12", partyId: a.id, referenceVoucherId: bill.id, lines: [{ itemId: item.id, qtyMilli: 25_000, rateTenK: 900_000, gstRateBps: 1800 }] });
+      // A cancelled return frees its quantity again.
+      cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: first.id, reason: "entered twice", confirmNegativeStock: true });
+      ret(a.id, 30);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("a return with no bill named needs a reason and cannot exceed what that party bought or sold", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const sup = makeParty(db, "Return Supplier", "supplier");
+      const cust = makeParty(db, "Loose Return Customer", "customer");
+      const item = makeGoods(db, "Loose Item", 0, 0);
+      createItemVoucher(db, { businessId: BIZ, voucherType: "purchase", voucherDate: "2026-12-05", partyId: sup.id, partyBillNo: "P/1", lines: [{ itemId: item.id, qtyMilli: 1_000_000, rateTenK: 500_000, gstRateBps: 0 }] });
+      const debit = (qty: number, narration?: string) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType: "debit_note", voucherDate: "2026-12-12", partyId: sup.id, narration, lines: [{ itemId: item.id, qtyMilli: qty * 1000, rateTenK: 500_000, gstRateBps: 0 }] }).voucher;
+      expect(() => debit(10)).toThrow(/does not name a bill.*write the reason/);
+      // The measured fault: 5,000 returned when 1,000 were bought.
+      expect(() => debit(5000, "damaged in transit")).toThrow(/Only 1000 of Loose Item have been bought from this party and not yet returned, so 5000 cannot be returned/);
+      debit(400, "damaged in transit");
+      expect(() => debit(700, "more damage")).toThrow(/Only 600 of Loose Item/);
+      // Never sold to this customer at all.
+      expect(() => createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-12-12", partyId: cust.id, narration: "customer says so", lines: [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 900_000, gstRateBps: 0 }] })).toThrow(/Loose Item was never sold to this party/);
       assertAllInvariants(db, sqlite);
     } finally {
       cleanup();

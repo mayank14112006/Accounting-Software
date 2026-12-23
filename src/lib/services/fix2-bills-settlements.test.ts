@@ -162,7 +162,7 @@ describe("Fix 2: Bills, settlements, cancellation guard, opening balances & bank
 
       createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID,
-        voucherType: "credit_note",
+        voucherType: "credit_note", narration: "Goods returned",
         voucherDate: "2026-10-05",
         partyId: customer.id,
         referenceVoucherId: inv.voucher.id,
@@ -225,7 +225,7 @@ describe("Fix 2: Bills, settlements, cancellation guard, opening balances & bank
       });
       createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID,
-        voucherType: "credit_note",
+        voucherType: "credit_note", narration: "Goods returned",
         voucherDate: "2026-10-05",
         partyId: customer.id,
         lines: [{ itemId: item.id, qtyMilli: 1000, rateTenK: 1500000, gstRateBps: 0 }],

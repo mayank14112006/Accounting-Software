@@ -1,4 +1,5 @@
 import { assertBillLineLedger } from "./line-ledger.ts";
+import { assertReturnAllowed } from "./returns-guard.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
@@ -337,6 +338,8 @@ export function createItemVoucher(
     const linesIn = applyQtyFormula(input.lines, input.customisation?.qtyFormula);
     // A line may post only to a ledger meant for bill lines (never stock, cash, bank, a party or GST).
     for (const l of linesIn) if (l.accountId) assertBillLineLedger(tdb, input.businessId, input.voucherType, l.accountId);
+    // A3: a return is limited to what was sold or bought, on the bill it names or by that party.
+    assertReturnAllowed(tdb, input.businessId, { voucherType: input.voucherType, partyId: input.partyId, referenceVoucherId: input.referenceVoucherId, reason: input.narration, lines: linesIn });
     assertNoExpiredBatchSold(
       tdb,
       input.businessId,
@@ -2189,6 +2192,14 @@ export function editPostedVoucher(
       if ((input.lines ?? []).length === 0) throw new ValidationError("Add at least one line item.");
       const linesInput = applyQtyFormula(input.lines ?? [], customisation.qtyFormula);
       // A ledger the bill already carries stays editable (an old bill opens and saves as it was entered); only a newly chosen ledger is checked.
+      assertReturnAllowed(tdb, businessId, {
+        voucherType: existing.voucherType,
+        partyId: input.partyId !== undefined ? input.partyId : existing.partyId,
+        referenceVoucherId: input.referenceVoucherId !== undefined ? input.referenceVoucherId : existing.referenceVoucherId,
+        reason: input.narration !== undefined ? input.narration : existing.narration,
+        lines: linesInput,
+        exceptVoucherId: voucherId,
+      });
       for (const l of linesInput) if (l.accountId && !oldLines.some((o) => o.accountId === l.accountId)) assertBillLineLedger(tdb, businessId, existing.voucherType, l.accountId);
       assertNoExpiredBatchSold(
         tdb,

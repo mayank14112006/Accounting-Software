@@ -245,7 +245,7 @@ describe("Fix 1: Perpetual inventory, COGS, sales returns, opening stock & cance
       // Return 1 unit billed at selling price ₹150, referencing sale invoice
       createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID,
-        voucherType: "credit_note",
+        voucherType: "credit_note", narration: "Goods returned",
         voucherDate: "2026-05-03",
         partyId: customer.id,
         referenceVoucherId: sale.voucher.id,
@@ -495,15 +495,20 @@ describe("Fix 1: Perpetual inventory, COGS, sales returns, opening stock & cance
           // Credit Note (sales return)
           const itemSales = salesByItem.get(it.id) ?? [];
           const refId = itemSales.length > 0 ? itemSales[rand() % itemSales.length] : null;
-          const v = createItemVoucher(db, {
-            businessId: DEFAULT_BUSINESS_ID,
-            voucherType: "credit_note",
-            voucherDate: date,
-            partyId: customer.id,
-            referenceVoucherId: refId,
-            lines: [{ itemId: it.id, qtyMilli: 1000, rateTenK: 2000000, gstRateBps: 1800 }],
-          });
-          cancellableIds.push(v.voucher.id);
+          // Round 6: a return of goods that were never sold, or were already returned in full, is refused.
+          try {
+            const v = createItemVoucher(db, {
+              businessId: DEFAULT_BUSINESS_ID,
+              voucherType: "credit_note", narration: "Goods returned",
+              voucherDate: date,
+              partyId: customer.id,
+              referenceVoucherId: refId,
+              lines: [{ itemId: it.id, qtyMilli: 1000, rateTenK: 2000000, gstRateBps: 1800 }],
+            });
+            cancellableIds.push(v.voucher.id);
+          } catch (err) {
+            if (!(err instanceof Error) || !/returned/.test(err.message)) throw err;
+          }
         } else if (op === 8) {
           // Stock adjustment
           recordStockAdjustment(

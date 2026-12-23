@@ -90,7 +90,7 @@ describe("Stage 5 stock depth", () => {
       const overridden = sell("B-OLD", 5_000, "2026-12-10", true);
       // A purchase return of an expired batch is not a sale and is allowed
       createItemVoucher(db, {
-        businessId: BIZ, voucherType: "debit_note", voucherDate: "2026-12-11", partyId: sup.id,
+        businessId: BIZ, voucherType: "debit_note", narration: "Goods returned", voucherDate: "2026-12-11", partyId: sup.id,
         lines: [{ itemId: tab.id, qtyMilli: 10_000, rateTenK: 200_000, gstRateBps: 1200, extras: { batchNo: "B-OLD" } }],
       });
       // Editing a sale on to an expired batch is refused the same way
@@ -273,7 +273,7 @@ describe("Stage 5 stock depth", () => {
         lines: [{ itemId: c.id, qtyMilli: 2_000, rateTenK: 1_000_000, gstRateBps: 1800, extras: { serialNo: "SN1,SN2", warrantyUntil: "2027-11-09" } }],
       }).voucher;
       createItemVoucher(db, {
-        businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-11-12", partyId: cust.id,
+        businessId: BIZ, voucherType: "credit_note", narration: "Goods returned", voucherDate: "2026-11-12", partyId: cust.id,
         lines: [{ itemId: c.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800, extras: { serialNo: "SN2" } }],
       });
       const serials = listSerials(db, BIZ);

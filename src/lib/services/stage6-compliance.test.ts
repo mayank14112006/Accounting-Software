@@ -96,12 +96,12 @@ describe("Stage 6 compliance", () => {
         lines: [{ description: "Exempt service", accountId: getAccountByCode(db, BIZ, "MISC_INCOME").id, qtyMilli: 1_000, rateTenK: 2_500_000, gstRateBps: 0, taxability: "exempt" }],
       });
       // Credit notes: one to a registered buyer, one small one to an unregistered buyer
-      createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-11-15", partyId: regLocal.id, lines: [{ itemId: g18.id, qtyMilli: 2_000, rateTenK: 1_000_000, gstRateBps: 1800 }] });
-      createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-11-15", partyId: walkIn.id, lines: [{ itemId: g5.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 500 }] });
+      createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", narration: "Goods returned", voucherDate: "2026-11-15", partyId: regLocal.id, lines: [{ itemId: g18.id, qtyMilli: 2_000, rateTenK: 1_000_000, gstRateBps: 1800 }] });
+      createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", narration: "Goods returned", voucherDate: "2026-11-15", partyId: walkIn.id, lines: [{ itemId: g5.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 500 }] });
       // Purchases: ordinary, reverse charge, and a purchase return
       createItemVoucher(db, { businessId: BIZ, voucherType: "purchase", voucherDate: "2026-11-05", partyId: supplier.id, partyBillNo: "P1", lines: [{ itemId: g18.id, qtyMilli: 100_000, rateTenK: 600_000, gstRateBps: 1800 }] });
       createItemVoucher(db, { businessId: BIZ, voucherType: "purchase", voucherDate: "2026-11-06", partyId: supplier.id, partyBillNo: "P2", isReverseCharge: true, lines: [{ itemId: g5.id, qtyMilli: 10_000, rateTenK: 600_000, gstRateBps: 500 }] });
-      createItemVoucher(db, { businessId: BIZ, voucherType: "debit_note", voucherDate: "2026-11-20", partyId: supplier.id, lines: [{ itemId: g18.id, qtyMilli: 10_000, rateTenK: 600_000, gstRateBps: 1800 }] });
+      createItemVoucher(db, { businessId: BIZ, voucherType: "debit_note", narration: "Goods returned", voucherDate: "2026-11-20", partyId: supplier.id, lines: [{ itemId: g18.id, qtyMilli: 10_000, rateTenK: 600_000, gstRateBps: 1800 }] });
       // Something in another month, and a cancelled bill, must not be counted
       createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-01", partyId: regLocal.id, lines: [{ itemId: g18.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800 }] });
       const dropped = sale(regLocal.id, [[g18.id, 7_000, 1_000_000, 1800]]);

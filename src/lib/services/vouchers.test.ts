@@ -174,14 +174,14 @@ describe("Phase 2 voucher engine, GST, stock/COGS, bill-wise settlement, demo se
       // 5. Credit Note (sales return 2 pcs) & Debit Note (purchase return 1 pc)
       createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID,
-        voucherType: "credit_note",
+        voucherType: "credit_note", narration: "Goods returned",
         voucherDate: "2026-04-21",
         partyId: localCust.id,
         lines: [{ itemId: item.id, qtyMilli: 2000, rateTenK: 5000000, gstRateBps: 1800 }],
       });
       createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID,
-        voucherType: "debit_note",
+        voucherType: "debit_note", narration: "Goods returned",
         voucherDate: "2026-04-22",
         partyId: supplier.id,
         lines: [{ itemId: item.id, qtyMilli: 1000, rateTenK: 2000000, gstRateBps: 1800 }],
