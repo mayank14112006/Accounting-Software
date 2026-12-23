@@ -78,8 +78,68 @@ interface BBox {
   h: number;
 }
 
+type LineKind = "goods" | "expense" | "equipment";
+
+interface NewPartyDraft {
+  name: string;
+  type: "supplier" | "customer";
+  gstin: string | null;
+  stateCode: string;
+  billingAddress: string | null;
+  city: string | null;
+  pincode: string | null;
+  phone: string | null;
+  email: string | null;
+  pan: string | null;
+  notes: string | null;
+}
+
+interface NewItemDraft {
+  name: string;
+  hsnSac?: string | null;
+  unitId?: string | null;
+  unitCode: string;
+  gstRateBps: number;
+}
+
+/** What the app worked out from the bill, so the user only answers plain questions. */
+interface Understood {
+  kind: "purchase" | "sales" | "not_ours";
+  madeOutTo: string | null;
+  role: "supplier" | "customer";
+  party: { partyId: string | null; partyName: string | null; how: "gstin" | "remembered" | "name" | null; ask: { partyId: string; name: string; why: "close_name" | "other_gstin" | "other_role" } | null };
+  newParty: NewPartyDraft | null;
+  paymentMode: string;
+  amountPaidPaise: number;
+  lines: Array<{ kind: LineKind; categoryKey: string | null; categoryLabel: string | null; itemId: string | null; accountId: string | null; suggestedItemId: string | null; newItem: NewItemDraft | null; learned: boolean }>;
+}
+
+const EXPENSE_CHOICES: Array<{ key: string; label: string }> = [
+  { key: "electricity", label: "Electricity" },
+  { key: "rent", label: "Rent" },
+  { key: "phone", label: "Phone and internet" },
+  { key: "freight", label: "Freight and courier" },
+  { key: "repairs", label: "Repairs" },
+  { key: "fuel", label: "Fuel" },
+  { key: "travel", label: "Travel" },
+  { key: "food", label: "Food and refreshments" },
+  { key: "office", label: "Office costs" },
+  { key: "insurance", label: "Insurance" },
+  { key: "professional", label: "Professional fees" },
+  { key: "advertising", label: "Advertising" },
+  { key: "salary", label: "Salary and wages" },
+  { key: "other_expense", label: "Other business expense" },
+];
+
 interface EditableLine {
   key: string;
+  /** Something I sell, something I use up, or equipment I keep. */
+  kind: LineKind;
+  categoryKey: string;
+  /** The item this line will add when the bill is posted (when no existing item is chosen). */
+  newItem: NewItemDraft | null;
+  /** An item with a similar name, offered as "same as ...?". */
+  suggestedItemId: string;
   itemId: string;
   accountId: string;
   name: string;
@@ -112,6 +172,7 @@ interface BillReviewClientProps {
     hasTotalMismatch: boolean;
     duplicateOfVoucherId: string | null;
     matchedPartyId: string | null;
+    understood?: Understood | null;
     reviewStatus: string;
     postedVoucherId: string | null;
     parsedBill: {
@@ -159,6 +220,10 @@ interface BillReviewClientProps {
 
 function makeEmptyLine(): EditableLine {
   return {
+    kind: "goods",
+    categoryKey: "",
+    newItem: null,
+    suggestedItemId: "",
     key: Math.random().toString(36).slice(2, 10),
     itemId: "",
     accountId: "",
@@ -206,9 +271,38 @@ export function BillReviewClient({
   const [partyList, setPartyList] = React.useState<PartyOption[]>(initialParties);
   const [itemList, setItemList] = React.useState<ItemOption[]>(initialItems);
 
+  const understood = initialDoc.understood ?? null;
   const [voucherType, setVoucherType] = React.useState<"purchase" | "sales">(
-    initialDoc.documentKind === "sales_bill" ? "sales" : "purchase"
+    understood ? (understood.kind === "sales" ? "sales" : "purchase") : initialDoc.documentKind === "sales_bill" ? "sales" : "purchase"
   );
+  // The pickers an accountant would use stay out of the way until asked for.
+  const [showAccounting, setShowAccounting] = React.useState(false);
+  // The other party: one already in the books, or a new one that is added when the bill is posted.
+  const [newParty, setNewParty] = React.useState<NewPartyDraft | null>(understood?.newParty ?? null);
+  const [partyChoice, setPartyChoice] = React.useState<"existing" | "new">(understood && !understood.party.partyId && understood.newParty ? "new" : "existing");
+  const [askAnswered, setAskAnswered] = React.useState(false);
+  const [confirmNotOurs, setConfirmNotOurs] = React.useState(false);
+  const [addNewItems, setAddNewItems] = React.useState(true);
+  // "Did you pay this bill already?"
+  const [payMode, setPayMode] = React.useState<"credit" | "cash" | "bank">(understood?.paymentMode === "cash" ? "cash" : "credit");
+  const [payAmount, setPayAmount] = React.useState(understood && understood.amountPaidPaise > 0 ? String(understood.amountPaidPaise / 100) : "");
+  const [payBanks, setPayBanks] = React.useState<Array<{ accountId: string; bankName: string }> | null>(null);
+  const [payBankId, setPayBankId] = React.useState("");
+  React.useEffect(() => {
+    if (payMode !== "bank" || payBanks) return;
+    let current = true;
+    void fetch("/api/bank-accounts")
+      .then((r) => (r.ok ? r.json() : { bankAccounts: [] }))
+      .then((d: { bankAccounts: Array<{ accountId: string; bankName: string }> }) => {
+        if (!current) return;
+        setPayBanks(d.bankAccounts);
+        if (d.bankAccounts[0]) setPayBankId(d.bankAccounts[0].accountId);
+      })
+      .catch(() => current && setPayBanks([]));
+    return () => {
+      current = false;
+    };
+  }, [payMode, payBanks]);
   const headerDefs = ownFields?.[voucherType]?.header ?? [];
   const lineDefs = ownFields?.[voucherType]?.line ?? [];
   const [partyId, setPartyId] = React.useState(initialDoc.matchedPartyId ?? "");
@@ -226,6 +320,10 @@ export function BillReviewClient({
       return [makeEmptyLine()];
     }
     return initialDoc.parsedBill.lines.map((l, idx) => ({
+      kind: initialDoc.understood?.lines[idx]?.kind ?? "goods",
+      categoryKey: initialDoc.understood?.lines[idx]?.categoryKey ?? "",
+      newItem: initialDoc.understood?.lines[idx]?.newItem ?? null,
+      suggestedItemId: initialDoc.understood?.lines[idx]?.suggestedItemId ?? "",
       key: `ln_${idx}_${Math.random().toString(36).slice(2, 7)}`,
       itemId: initialDoc.lineMatches[idx]?.itemId ?? "",
       accountId: initialDoc.lineMatches[idx]?.accountId ?? "",
@@ -487,7 +585,6 @@ export function BillReviewClient({
           openingBalancePaise: 0,
           openingBalanceSide: voucherType === "purchase" ? "cr" : "dr",
           isActive: true,
-          allowDuplicateName: true,
         }),
       });
       const data = await res.json();
@@ -608,7 +705,12 @@ export function BillReviewClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           voucherType,
-          partyId,
+          ...(partyChoice === "new" && newParty ? { newParty: { ...newParty, type: voucherType === "sales" ? "customer" : "supplier" } } : { partyId }),
+          ...(confirmNotOurs ? { confirmNotOurs: true } : {}),
+          payment:
+            payMode === "credit"
+              ? { mode: "credit" }
+              : { mode: payMode, bankAccountId: payMode === "bank" ? payBankId || null : null, amountPaise: payAmount.trim() ? parseRupeesToPaise(payAmount) : null },
           voucherDate: billDate,
           partyBillNo: billNumber.trim() || null,
           placeOfSupplyStateCode: placeOfSupply,
@@ -616,7 +718,12 @@ export function BillReviewClient({
           customValues: customValuesForSave(headerDefs, { ...initialCustomValues(headerDefs), ...headerValues }),
           lines: lines.map((l) => ({
             customValues: customValuesForSave(lineDefs, l.custom ?? {}),
-            itemId: l.itemId || null,
+            itemId: l.kind === "goods" ? l.itemId || null : null,
+            // A line with no item is a new item (when "Add all new items" is on), or an expense or equipment in plain words.
+            ...(l.kind === "goods" && !l.itemId && !l.accountId && addNewItems && l.name.trim()
+              ? { newItem: { ...(l.newItem ?? { unitCode: "PCS", hsnSac: null, gstRateBps: 0 }), name: l.name.trim(), hsnSac: l.hsnSac.trim() || null, gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0 } }
+              : {}),
+            ...(l.kind !== "goods" && !l.accountId ? { kind: l.kind, categoryKey: l.kind === "equipment" ? "equipment" : l.categoryKey || "other_expense" } : {}),
             accountId: l.accountId || null,
             description: l.name.trim() || null,
             hsnSac: l.hsnSac.trim() || null,
@@ -634,14 +741,14 @@ export function BillReviewClient({
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
           return;
         }
-        setError(data.error ?? "Failed to post bill");
+        setError(data.error ?? "The bill could not be saved.");
         return;
       }
       setConfirmDateMsg(null);
       router.push(`/vouchers/${data.voucher.id}`);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to post bill");
+      setError("The bill could not be saved. Check that the app is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -876,29 +983,158 @@ export function BillReviewClient({
             <CardTitle className="text-xs font-semibold text-[var(--color-foreground)]">
               Bill Details &amp; Line Items
             </CardTitle>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={openCreatePartyModal}
-            >
-              <Plus className="h-3 w-3" />
-              <span>New {voucherType === "purchase" ? "supplier" : "customer"}</span>
-            </Button>
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--color-muted-foreground)]">
+              <input type="checkbox" checked={showAccounting} onChange={(e) => setShowAccounting(e.target.checked)} />
+              <span>Show accounting details</span>
+            </label>
           </CardHeader>
 
           <CardContent className="p-4 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <Label>Voucher type</Label>
-                <Select
-                  value={voucherType}
-                  onChange={(e) => setVoucherType(e.target.value as "purchase" | "sales")}
-                >
-                  <option value="purchase">Purchase Invoice</option>
-                  <option value="sales">Sales Invoice</option>
-                </Select>
+            {/* What this bill is, in plain words */}
+            <div className="rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 px-3 py-2 text-xs">
+              <span className="font-medium text-[var(--color-foreground)]">
+                {voucherType === "purchase" ? "A bill you received from a supplier." : "A bill you gave to a customer."}
+              </span>{" "}
+              <button type="button" className="text-[var(--color-primary)] hover:underline" onClick={() => setVoucherType(voucherType === "purchase" ? "sales" : "purchase")}>
+                {voucherType === "purchase" ? "No, this is my own sales bill" : "No, this is a bill I received"}
+              </button>
+            </div>
+            {understood?.kind === "not_ours" && (
+              <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
+                <div className="font-medium text-[var(--color-foreground)]">This bill is made out to {understood.madeOutTo}, not to you. Still enter it?</div>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={confirmNotOurs} onChange={(e) => setConfirmNotOurs(e.target.checked)} />
+                  <span>Yes, enter it in my books</span>
+                </label>
               </div>
+            )}
+
+            {/* The supplier or customer */}
+            <div className="rounded-[6px] border border-[var(--color-border)] p-3 space-y-2">
+              <div className="text-xs font-semibold text-[var(--color-foreground)]">{voucherType === "purchase" ? "Supplier" : "Customer"}</div>
+              {understood?.party.ask && !askAnswered && !partyId && (
+                <div className="rounded-[6px] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
+                  <div>
+                    {understood.party.ask.why === "other_gstin"
+                      ? `"${understood.party.ask.name}" in your books has the same name but a different GSTIN, so it is a different business (often a branch in another state). Is this bill from that same party?`
+                      : understood.party.ask.why === "other_role"
+                        ? `"${understood.party.ask.name}" is in your books as a ${voucherType === "purchase" ? "customer" : "supplier"}. Is this the same business?`
+                        : `Is this the same as "${understood.party.ask.name}" in your books?`}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        setPartyId(understood.party.ask!.partyId);
+                        setPartyChoice("existing");
+                        setAskAnswered(true);
+                      }}
+                    >
+                      Yes, the same
+                    </Button>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { setPartyChoice("new"); setAskAnswered(true); }}>
+                      No, new {voucherType === "purchase" ? "supplier" : "customer"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {partyChoice === "new" && newParty ? (
+                <div className="space-y-2">
+                  <div className="text-xs text-[var(--color-muted-foreground)]">
+                    <span className="font-medium text-[var(--color-foreground)]">New {voucherType === "purchase" ? "supplier" : "customer"}: {newParty.name || "(name needed)"}</span>
+                    {newParty.city ? `, ${newParty.city}` : ""}
+                    {newParty.gstin ? `, GSTIN ${newParty.gstin}` : ""}. It will be added when you post this bill.
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor="np-name">Name</Label>
+                      <Input id="np-name" className={isLowPartyConf ? "border-[#f59e0b]" : undefined} value={newParty.name} onFocus={() => focusField("Party")} onChange={(e) => setNewParty({ ...newParty, name: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="np-gstin">GSTIN</Label>
+                      <Input
+                        id="np-gstin"
+                        className="font-mono"
+                        value={newParty.gstin ?? ""}
+                        onChange={(e) => {
+                          const g = e.target.value.toUpperCase().trim();
+                          // The state follows the first two digits of the GSTIN.
+                          setNewParty({ ...newParty, gstin: g || null, stateCode: /^\d{2}/.test(g) && g.length === 15 ? g.slice(0, 2) : newParty.stateCode });
+                          if (/^\d{2}/.test(g) && g.length === 15) setPlaceOfSupply(voucherType === "sales" ? g.slice(0, 2) : placeOfSupply);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor="np-addr">Address</Label>
+                      <Input id="np-addr" value={newParty.billingAddress ?? ""} onChange={(e) => setNewParty({ ...newParty, billingAddress: e.target.value || null })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="np-city">City</Label>
+                      <Input id="np-city" value={newParty.city ?? ""} onChange={(e) => setNewParty({ ...newParty, city: e.target.value || null })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="np-state">State</Label>
+                      <Select id="np-state" value={newParty.stateCode} onChange={(e) => setNewParty({ ...newParty, stateCode: e.target.value })}>
+                        {INDIAN_STATES.map((st) => (
+                          <option key={st.code} value={st.code}>{st.name}</option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="np-pin">PIN code</Label>
+                      <Input id="np-pin" inputMode="numeric" value={newParty.pincode ?? ""} onChange={(e) => setNewParty({ ...newParty, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) || null })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="np-phone">Phone</Label>
+                      <Input id="np-phone" value={newParty.phone ?? ""} onChange={(e) => setNewParty({ ...newParty, phone: e.target.value || null })} />
+                    </div>
+                  </div>
+                  {newParty.notes && <div className="text-[11px] text-[var(--color-muted-foreground)]">{newParty.notes}</div>}
+                  <button type="button" className="text-xs text-[var(--color-primary)] hover:underline" onClick={() => setPartyChoice("existing")}>
+                    This {voucherType === "purchase" ? "supplier" : "customer"} is already in my books
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {partyId && understood?.party.partyId === partyId && (
+                    <div className="text-[11px] text-[var(--color-success)]">
+                      {understood.party.how === "gstin" ? "Matched by GSTIN." : understood.party.how === "remembered" ? "Same as on an earlier bill." : "Matched by name. Please check it is the right one."}
+                    </div>
+                  )}
+                  <div className={isLowPartyConf && !partyId ? "rounded-[6px] ring-1 ring-[#f59e0b]" : undefined} onFocus={() => focusField("Party")}>
+                    <SearchCombobox
+                      value={partyId}
+                      selectedLabel={selectedParty?.name}
+                      placeholder={`Search ${voucherType === "purchase" ? "supplier" : "customer"}...`}
+                      initialOptions={initialPartyOptions}
+                      onSearch={searchParties}
+                      onSelect={(val) => {
+                        setPartyId(val);
+                        const p = partyCacheRef.current.get(val) ?? partyList.find((x) => x.id === val);
+                        if (p) setPlaceOfSupply(p.stateCode);
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="text-xs text-[var(--color-primary)] hover:underline"
+                    onClick={() => {
+                      setNewParty(
+                        newParty ?? { name: doc.parsedBill?.partyName ?? "", type: voucherType === "sales" ? "customer" : "supplier", gstin: null, stateCode: businessStateCode, billingAddress: null, city: null, pincode: null, phone: null, email: null, pan: null, notes: null }
+                      );
+                      setPartyId("");
+                      setPartyChoice("new");
+                    }}
+                  >
+                    Not in my books: add as a new {voucherType === "purchase" ? "supplier" : "customer"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <Label>Bill date</Label>
                 <Input
@@ -934,63 +1170,37 @@ export function BillReviewClient({
                 </div>
               ))}
 
-              <div className="space-y-1 sm:col-span-2">
-                <Label>
-                  {voucherType === "purchase" ? "Supplier" : "Customer"}{" "}
-                  {doc.parsedBill?.partyName && (
-                    <span className="text-[11px] font-normal text-[var(--color-subtle-foreground)]">
-                      (Read: {doc.parsedBill.partyName})
-                    </span>
-                  )}
-                </Label>
-                <div
-                  className={isLowPartyConf && !partyId ? "rounded-[6px] ring-1 ring-[#f59e0b]" : undefined}
-                  onFocus={() => focusField("Party")}
-                >
-                  <SearchCombobox
-                    value={partyId}
-                    selectedLabel={selectedParty?.name}
-                    placeholder={`Search ${voucherType === "purchase" ? "supplier" : "customer"}...`}
-                    initialOptions={initialPartyOptions}
-                    onSearch={searchParties}
-                    onSelect={(val) => {
-                      setPartyId(val);
-                      const p = partyCacheRef.current.get(val) ?? partyList.find((x) => x.id === val);
-                      if (p) setPlaceOfSupply(p.stateCode);
-                    }}
-                  />
+              {showAccounting && (
+                <div className="space-y-1">
+                  <Label>Place of supply</Label>
+                  <Select value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)}>
+                    {INDIAN_STATES.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {st.code} - {st.name}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
-              </div>
-
-              <div className="space-y-1">
-                <Label>Place of supply</Label>
-                <Select value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)}>
-                  {INDIAN_STATES.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} - {s.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
+              )}
             </div>
-
-            {doc.parsedBill?.partyGstin && (
-              <div className="text-xs text-[var(--color-muted-foreground)]">
-                GSTIN on bill: <span className="font-mono text-[var(--color-foreground)]">{doc.parsedBill.partyGstin}</span>
-              </div>
-            )}
 
             {/* Headed Line Table */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[var(--color-foreground)]">
-                  Line items ({lines.length})
+What is on the bill ({lines.length})
                   {(doc.learnedLineCount ?? 0) > 0 && (
                     <span className="ml-2 font-normal text-[var(--color-success)]">
                       {doc.learnedLineCount} filled in from this supplier&apos;s earlier bills
                     </span>
                   )}
                 </span>
+                {lines.some((l) => l.kind === "goods" && !l.itemId && !l.accountId) && (
+                  <label className="inline-flex items-center gap-1.5 text-xs">
+                    <input type="checkbox" checked={addNewItems} onChange={(e) => setAddNewItems(e.target.checked)} />
+                    <span>Add all new items</span>
+                  </label>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -1008,14 +1218,15 @@ export function BillReviewClient({
                   <thead className="bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] text-left text-[var(--color-muted-foreground)]">
                     <tr>
                       <th className="py-1.5 px-2 w-7">#</th>
-                      <th className="py-1.5 px-2 min-w-[160px]">Item</th>
-                      <th className="py-1.5 px-2 min-w-[120px]">Description</th>
+                      <th className="py-1.5 px-2 min-w-[150px]">What is it?</th>
+                      <th className="py-1.5 px-2 min-w-[170px]">Item in my books</th>
+                      <th className="py-1.5 px-2 min-w-[120px]">As written on the bill</th>
                       <th className="py-1.5 px-2 w-20">HSN/SAC</th>
                       <th className="py-1.5 px-2 w-16 text-right">Qty</th>
                       <th className="py-1.5 px-2 w-20 text-right">Rate</th>
                       <th className="py-1.5 px-2 w-16 text-right">Disc</th>
                       <th className="py-1.5 px-2 w-20">GST %</th>
-                      <th className="py-1.5 px-2 min-w-[130px]">Ledger</th>
+                      {showAccounting && <th className="py-1.5 px-2 min-w-[130px]">Ledger</th>}
                       {lineDefs.map((d) => (
                         <th key={d.fieldKey} className="py-1.5 px-2 min-w-[90px]">{d.label}</th>
                       ))}
@@ -1039,23 +1250,69 @@ export function BillReviewClient({
                             {idx + 1}
                           </td>
                           <td className="py-1.5 px-1 space-y-1">
-                            <SearchCombobox
-                              value={line.itemId}
-                              selectedLabel={itemCacheRef.current.get(line.itemId)?.name}
-                              placeholder="Search item..."
-                              initialOptions={initialItemOptions}
-                              onSearch={searchItems}
-                              onSelect={(val) => handleSelectItemOnLine(line.key, val)}
-                            />
-                            {!line.itemId && line.name.trim() && (
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-0.5 text-[10px] text-[var(--color-primary)] hover:underline"
-                                onClick={() => openCreateItemModal(line)}
+                            <Select
+                              className="h-8 text-xs"
+                              aria-label={`Line ${idx + 1}: is this something you sell, something you use up, or equipment you keep?`}
+                              value={line.kind}
+                              onChange={(e) =>
+                                setLines((p) => p.map((x) => (x.key === line.key ? { ...x, kind: e.target.value as LineKind, accountId: "", itemId: e.target.value === "goods" ? x.itemId : "" } : x)))
+                              }
+                            >
+                              <option value="goods">{voucherType === "sales" ? "Something I sold" : "Something I sell"}</option>
+                              <option value="expense">Something I use up</option>
+                              <option value="equipment">Equipment I keep</option>
+                            </Select>
+                            {line.kind === "expense" && !line.accountId && (
+                              <Select
+                                className="h-8 text-xs"
+                                aria-label={`Line ${idx + 1}: what kind of expense`}
+                                value={line.categoryKey || "other_expense"}
+                                onChange={(e) => setLines((p) => p.map((x) => (x.key === line.key ? { ...x, categoryKey: e.target.value } : x)))}
                               >
-                                <Plus className="h-2.5 w-2.5" />
-                                <span>Create item</span>
-                              </button>
+                                {EXPENSE_CHOICES.map((ch) => (
+                                  <option key={ch.key} value={ch.key}>{ch.label}</option>
+                                ))}
+                              </Select>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-1 space-y-1">
+                            {line.kind !== "goods" ? (
+                              <div className="pt-2 text-[11px] text-[var(--color-muted-foreground)]">
+                                {line.kind === "equipment" ? "Kept as equipment. No stock is added." : "Recorded as an expense. No stock is added."}
+                              </div>
+                            ) : (
+                              <>
+                                <SearchCombobox
+                                  value={line.itemId}
+                                  selectedLabel={itemCacheRef.current.get(line.itemId)?.name}
+                                  placeholder={addNewItems && line.name.trim() ? "New item (or search)..." : "Search item..."}
+                                  initialOptions={initialItemOptions}
+                                  onSearch={searchItems}
+                                  onSelect={(val) => handleSelectItemOnLine(line.key, val)}
+                                />
+                                {!line.itemId && line.name.trim() && (
+                                  <div className="text-[11px] text-[var(--color-muted-foreground)]">
+                                    {addNewItems ? (
+                                      <span>
+                                        <span className="font-medium text-[var(--color-foreground)]">New item:</span> {line.name.trim()}
+                                        {line.hsnSac ? `, HSN ${line.hsnSac}` : ""}
+                                        {line.newItem?.unitCode ? `, ${line.newItem.unitCode}` : ""}, GST {formatBps(Number.parseInt(line.gstRateBps || "0", 10) || 0)}. Added when you post.
+                                      </span>
+                                    ) : (
+                                      <span className="text-[var(--color-danger)]">Choose an item, or tick &quot;Add all new items&quot;.</span>
+                                    )}
+                                    {line.suggestedItemId && itemCacheRef.current.get(line.suggestedItemId) && (
+                                      <button
+                                        type="button"
+                                        className="ml-1 text-[var(--color-primary)] hover:underline"
+                                        onClick={() => handleSelectItemOnLine(line.key, line.suggestedItemId)}
+                                      >
+                                        Same as &quot;{itemCacheRef.current.get(line.suggestedItemId)!.name}&quot;?
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="py-1.5 px-1">
@@ -1139,20 +1396,22 @@ export function BillReviewClient({
                                 ))}
                             </Select>
                           </td>
-                          <td className="py-1.5 px-1">
-                            <SearchCombobox
-                              value={line.accountId}
-                              selectedLabel={accountCacheRef.current.get(line.accountId)?.name}
-                              placeholder="Optional..."
-                              initialOptions={initialAccountOptions}
-                              onSearch={searchAccounts}
-                              onSelect={(val) =>
-                                setLines((p) =>
-                                  p.map((x) => (x.key === line.key ? { ...x, accountId: val } : x))
-                                )
-                              }
-                            />
-                          </td>
+                          {showAccounting && (
+                            <td className="py-1.5 px-1">
+                              <SearchCombobox
+                                value={line.accountId}
+                                selectedLabel={accountCacheRef.current.get(line.accountId)?.name}
+                                placeholder="Chosen for you"
+                                initialOptions={initialAccountOptions}
+                                onSearch={searchAccounts}
+                                onSelect={(val) =>
+                                  setLines((p) =>
+                                    p.map((x) => (x.key === line.key ? { ...x, accountId: val } : x))
+                                  )
+                                }
+                              />
+                            </td>
+                          )}
                           {lineDefs.map((d) => (
                             <td key={d.fieldKey} className="py-1.5 px-1">
                               <CustomFieldInput
@@ -1222,14 +1481,67 @@ export function BillReviewClient({
               </div>
             </div>
 
+            {doc.reviewStatus !== "posted" && (
+              <fieldset className="rounded-[6px] border border-[var(--color-border)] p-3 text-xs space-y-2">
+                <legend className="px-1 font-semibold text-[var(--color-foreground)]">
+                  {voucherType === "purchase" ? "Did you pay this bill already?" : "Did the customer pay this bill already?"}
+                </legend>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {([
+                    ["credit", voucherType === "purchase" ? "No, on credit" : "No, they will pay later"],
+                    ["cash", "Yes, in cash"],
+                    ["bank", voucherType === "purchase" ? "Yes, from bank" : "Yes, into bank"],
+                  ] as const).map(([mode, label]) => (
+                    <label key={mode} className="inline-flex items-center gap-1.5">
+                      <input type="radio" name="bill-paid" checked={payMode === mode} onChange={() => setPayMode(mode)} />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+                {payMode !== "credit" && (
+                  <div className="flex flex-wrap items-end gap-3">
+                    {payMode === "bank" && (
+                      <div className="space-y-1">
+                        <Label htmlFor="pay-bank">Which bank account</Label>
+                        {payBanks === null ? (
+                          <div className="h-8 pt-2 text-[var(--color-muted-foreground)]">Loading…</div>
+                        ) : payBanks.length === 0 ? (
+                          <div className="pt-2 text-[var(--color-danger)]">No bank account is set up yet. Add one under Upload &amp; Review, or choose cash.</div>
+                        ) : (
+                          <Select id="pay-bank" className="h-8 text-xs" value={payBankId} onChange={(e) => setPayBankId(e.target.value)}>
+                            {payBanks.map((bk) => (
+                              <option key={bk.accountId} value={bk.accountId}>{bk.bankName}</option>
+                            ))}
+                          </Select>
+                        )}
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <Label htmlFor="pay-amount">Amount paid (leave empty for the full bill)</Label>
+                      <Input id="pay-amount" className="h-8 w-40 text-xs tabular-nums-money" inputMode="decimal" placeholder={formatINR(computedTotals.grandTotalPaise, { showSymbol: false })} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+                    </div>
+                    <div className="pb-2 text-[var(--color-muted-foreground)]">The payment is saved against this bill in the same step.</div>
+                  </div>
+                )}
+              </fieldset>
+            )}
+
             <div className="flex justify-end gap-2">
               {doc.reviewStatus === "posted" && doc.postedVoucherId ? (
                 <Link href={`/vouchers/${doc.postedVoucherId}`}>
-                  <Button size="sm">View posted voucher</Button>
+                  <Button size="sm">Open the saved bill</Button>
                 </Link>
               ) : (
                 !postNotes[voucherType] ? (
-                  <Button onClick={() => void handlePost(false)} disabled={busy || !partyId}>
+                  <Button
+                    onClick={() => void handlePost(false)}
+                    disabled={
+                      busy ||
+                      (partyChoice === "new" ? !newParty?.name.trim() : !partyId) ||
+                      (understood?.kind === "not_ours" && !confirmNotOurs) ||
+                      (payMode === "bank" && !payBankId)
+                    }
+                  >
                     {busy ? en.common.saving : "Confirm & Post Bill"}
                   </Button>
                 ) : (

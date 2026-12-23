@@ -19,8 +19,33 @@ export const extractedBillLineSchema = z.object({
   confidence: z.number().min(0).max(1).default(0.7),
 });
 
+const optText = z.string().optional().nullable();
+
+/** One side of a bill as printed: who issued it, or who it is made out to. */
+export const billSideSchema = z.object({
+  name: optText,
+  gstin: optText,
+  address: optText,
+  city: optText,
+  stateCode: optText,
+  pincode: optText,
+  phone: optText,
+  email: optText,
+  pan: optText,
+  bankName: optText,
+  bankAccountLast4: optText,
+  ifsc: optText,
+});
+export type BillSide = z.infer<typeof billSideSchema>;
+
 export const extractedBillSchema = z.object({
   documentKind: z.enum(["purchase_bill", "sales_bill"]).default("purchase_bill"),
+  /** Who issued the bill and who it is made out to. The code, not the AI, decides from these whose bill it is. */
+  seller: billSideSchema.optional().nullable(),
+  buyer: billSideSchema.optional().nullable(),
+  /** Whether the bill itself says it was paid ("cash", "paid") or is on credit. */
+  paymentMode: z.enum(["cash", "credit", "unknown"]).optional().nullable(),
+  amountPaid: z.number().min(0).optional().nullable(),
   partyName: z.string().optional().nullable(),
   partyGstin: z.string().optional().nullable(),
   billNumber: z.string().optional().nullable(),

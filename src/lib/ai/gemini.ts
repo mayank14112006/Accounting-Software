@@ -193,7 +193,41 @@ export async function callGeminiStructured<T>(params: {
   );
 }
 
+/**
+ * The request for reading a bill. The AI is told who we are so it can tell the two sides apart,
+ * and is asked for both sides in full. It is never asked to decide whose bill it is, or anything
+ * about accounts: the code does that.
+ */
+export function buildBillPrompt(
+  ourBusiness: { name: string; gstin?: string | null; stateCode?: string | null } | null,
+  aboutBusiness: string | null,
+  safeText: string | null
+): string {
+  const side = "{ name, gstin, address, city, stateCode (2-digit Indian state code), pincode, phone, email, pan, bankName, bankAccountLast4 (last 4 digits only), ifsc }";
+  return `You are reading one Indian bill (tax invoice, cash memo, or bill of supply) and returning what is printed on it as JSON. Return ONLY JSON. Do NOT guess anything that is not printed. Do NOT make accounting decisions.
+${ourBusiness ? `The person uploading this bill runs the business "${ourBusiness.name}"${ourBusiness.gstin ? ` (GSTIN ${ourBusiness.gstin})` : ""}${ourBusiness.stateCode ? `, state code ${ourBusiness.stateCode}` : ""}. That business may be the buyer or the seller on this bill. Report both sides exactly as printed; do not swap them.` : ""}
+${aboutBusiness ? `What the owner told us about the business:\n${aboutBusiness}\n` : ""}Required JSON keys:
+- seller: ${side} (the business that ISSUED the bill, usually printed at the top with its GSTIN)
+- buyer: { name, gstin } (the business the bill is MADE OUT TO: "Bill to", "Buyer", "M/s", "Customer"); null if no buyer is written
+- paymentMode: "cash" if the bill says cash or paid, "credit" if it shows credit terms or a due date, otherwise "unknown"
+- amountPaid: number | null (amount the bill itself says was received or paid)
+- partyName: string | null (same as seller.name)
+- partyGstin: string | null (same as seller.gstin)
+- billNumber: string | null
+- billDate: string | null (YYYY-MM-DD)
+- placeOfSupplyStateCode: string | null (2-digit Indian state code)
+- isReverseCharge: boolean
+- lines: array of { name, hsnSac, qty (number), unit, rate (number), discount (number), gstRatePercent (number), cessRatePercent (number), confidence (0..1) }. Include freight, packing and other charge lines as their own lines.
+- extractedTotal: number | null (printed grand total on bill)
+- confidence: { partyName, partyGstin, billNumber, billDate, extractedTotal } (each 0..1; use a low value for anything blurred, handwritten or hard to read)
+${safeText ? `\nText of the bill (account numbers masked):\n${safeText}` : ""}`;
+}
+
 export async function extractBillWithGemini(params: {
+  /** Who we are, so the two sides of the bill can be told apart. */
+  ourBusiness?: { name: string; gstin?: string | null; stateCode?: string | null } | null;
+  /** What the owner said about the business (Settings > About my business). */
+  aboutBusiness?: string | null;
   mimeType: string;
   buffer: Buffer;
   extractedText?: string | null;
@@ -202,19 +236,7 @@ export async function extractBillWithGemini(params: {
   modelOverride?: string | null;
 }): Promise<{ data: ExtractedBill; meta: GeminiCallMeta }> {
   const safeText = params.extractedText ? maskSensitiveNumbers(params.extractedText) : null;
-  const prompt = `You are extracting structured Indian GST invoice fields. Return ONLY JSON. Do NOT guess missing totals. Never perform accounting decisions.
-Required JSON keys:
-- documentKind: "purchase_bill" or "sales_bill"
-- partyName: string | null (supplier name for purchase bill)
-- partyGstin: string | null (15-char GSTIN if clearly visible)
-- billNumber: string | null
-- billDate: string | null (YYYY-MM-DD)
-- placeOfSupplyStateCode: string | null (2-digit Indian state code)
-- isReverseCharge: boolean
-- lines: array of { name, hsnSac, qty (number), unit, rate (number), discount (number), gstRatePercent (number), cessRatePercent (number), confidence (0..1) }
-- extractedTotal: number | null (printed grand total on bill)
-- confidence: { partyName, partyGstin, billNumber, billDate, extractedTotal } (each 0..1)
-${safeText ? `\nExtracted text (account numbers masked):\n${safeText.slice(0, 12000)}` : ""}`;
+  const prompt = buildBillPrompt(params.ourBusiness ?? null, params.aboutBusiness ?? null, safeText);
 
   return callGeminiStructured({
     prompt,

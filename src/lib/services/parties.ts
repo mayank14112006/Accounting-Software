@@ -397,6 +397,24 @@ export function getPartyById(
   };
 }
 
+/**
+ * One GSTIN is one party. A second party with a GSTIN that is already in the books is refused,
+ * naming the first, so the same business is never kept as two accounts.
+ */
+function assertGstinFree(db: AppDb, businessId: string, gstin: string | null | undefined, exceptPartyId: string | null): void {
+  const wanted = (gstin ?? "").replace(/\s+/g, "").toUpperCase();
+  if (!wanted) return;
+  const holder = db
+    .select({ id: parties.id, name: parties.name, gstin: parties.gstin })
+    .from(parties)
+    .where(eq(parties.businessId, businessId))
+    .all()
+    .find((p) => p.id !== exceptPartyId && (p.gstin ?? "").replace(/\s+/g, "").toUpperCase() === wanted);
+  if (holder) {
+    throw new ConflictError(`"${holder.name}" already has this GSTIN (${wanted}). One GSTIN is one party: open "${holder.name}" instead of adding it again.`);
+  }
+}
+
 export function createParty(
   db: AppDb,
   businessId: string,
@@ -419,6 +437,7 @@ export function createParty(
         );
       }
     }
+    assertGstinFree(tdb, businessId, input.gstin, null);
     const now = new Date().toISOString();
     const custom =
       input.customValues !== undefined
@@ -534,6 +553,7 @@ export function updateParty(
 
     const nextType = (input.type ?? existing.type) as "customer" | "supplier" | "both";
     const nextGstin = input.gstin !== undefined ? input.gstin : existing.gstin;
+    if (input.gstin !== undefined) assertGstinFree(tdb, businessId, input.gstin, partyId);
     const nextStateCode = input.stateCode ?? (nextGstin ? nextGstin.slice(0, 2) : existing.stateCode);
     const nextPan = input.pan !== undefined ? input.pan : existing.pan ?? (nextGstin ? nextGstin.slice(2, 12) : null);
     const now = new Date().toISOString();

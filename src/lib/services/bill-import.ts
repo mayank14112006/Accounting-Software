@@ -5,7 +5,7 @@ import { learnFromPostedBill, lookupLearnedLines, lookupLearnedSupplier } from "
 import fs from "node:fs";
 import path from "node:path";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { attachments, businesses } from "@/db/schema/core.ts";
 import { accounts, parties, vouchers } from "@/db/schema/accounting.ts";
 import { items } from "@/db/schema/inventory.ts";
@@ -28,7 +28,7 @@ import {
   parseRateToTenK,
   parseRupeesToPaise,
 } from "../accounting/money.ts";
-import { createItemVoucher } from "./vouchers.ts";
+import { createItemVoucher, createReceiptOrPayment } from "./vouchers.ts";
 import {
   computeRowFingerprint,
   parseBankAmountPaise,
@@ -45,7 +45,16 @@ import {
   getGeminiConfig,
 } from "../ai/gemini.ts";
 import { extractPdfText } from "../ai/pdf-text.ts";
-import { matchExtractedItem, matchExtractedParty } from "../ai/fuzzy.ts";
+import { matchExtractedItem } from "../ai/fuzzy.ts";
+import { categoryByKey } from "../understand/categories.ts";
+import { cleanBusinessName, cleanGstin } from "../understand/names.ts";
+import { categoryOfLedger, decideBillKind, ensureCategoryLedger, findPartyForBill, guessLineKind, proposedPartyFromBill, type LineKind, type ProposedParty } from "./bill-understanding.ts";
+import { aboutBusinessText } from "./about-business.ts";
+import { createParty } from "./parties.ts";
+import { itemInputSchema, partyInputSchema } from "../accounting/validators.ts";
+import { validateGstin } from "../accounting/gst.ts";
+import { createItem } from "./items.ts";
+import { units } from "@/db/schema/inventory.ts";
 import {
   extractedBillSchema,
   verifyAndRecomputeBill,
@@ -228,6 +237,8 @@ export async function processBillExtraction(
   const { apiKey, model } = getGeminiConfig(db, params.businessId);
   try {
     const { data, meta } = await extractBillWithGemini({
+      ourBusiness: { name: biz.name, gstin: biz.gstin, stateCode: biz.stateCode },
+      aboutBusiness: aboutBusinessText(db, params.businessId),
       mimeType: att.mimeType || "image/jpeg",
       buffer,
       extractedText,
@@ -248,21 +259,12 @@ export async function processBillExtraction(
     // Code ALWAYS recomputes every total and checks discrepancy
     const check = verifyAndRecomputeBill(data, biz.stateCode);
 
-    // Fuzzy match party
-    const allParties = db
-      .select({ id: parties.id, name: parties.name, gstin: parties.gstin })
-      .from(parties)
-      .where(and(eq(parties.businessId, params.businessId), eq(parties.isActive, 1)))
-      .all();
-    const partyMatch = matchExtractedParty(
-      { name: data.partyName, gstin: data.partyGstin },
-      allParties
-    );
-    // A supplier the user picked by hand on an earlier bill is recognised from then on.
-    if (!partyMatch.partyId) {
-      const learnedPartyId = lookupLearnedSupplier(db, params.businessId, data.partyName, data.partyGstin);
-      if (learnedPartyId) partyMatch.partyId = learnedPartyId;
-    }
+    // The code decides whose bill this is, and finds the other party by GSTIN, a name the user
+    // confirmed before, or the exact cleaned name. A name that is only close is never filled in.
+    const decided = decideBillKind(data, { name: biz.name, gstin: biz.gstin, stateCode: biz.stateCode });
+    data.documentKind = decided.kind === "sales" ? "sales_bill" : "purchase_bill";
+    const finding = findPartyForBill(db, params.businessId, decided.counterparty, decided.kind === "sales" ? "customer" : "supplier");
+    const partyMatch = { partyId: finding.partyId };
 
     // Duplicate check by (party + bill number)
     let duplicateOfVoucherId: string | null = null;
@@ -723,6 +725,48 @@ export async function suggestUnmatchedBankRowsWithAi(
   return { updated };
 }
 
+/** An item ready to be added with the bill. */
+export interface ProposedItem {
+  name: string;
+  hsnSac?: string | null;
+  unitId?: string | null;
+  unitCode: string;
+  gstRateBps: number;
+}
+
+const UNIT_WORDS: Record<string, string> = {
+  PC: "PCS", PCS: "PCS", PIECE: "PCS", PIECES: "PCS", NOS: "NOS", NO: "NOS", NUMBER: "NOS", UNIT: "NOS", UNITS: "NOS", EA: "NOS", EACH: "NOS",
+  KG: "KG", KGS: "KG", KILO: "KG", KILOGRAM: "KG", G: "GM", GM: "GM", GMS: "GM", GRAM: "GM", L: "LTR", LTR: "LTR", LITRE: "LTR", LITER: "LTR",
+  BOX: "BOX", BAG: "BAG", BAGS: "BAG", DOZ: "DOZ", DOZEN: "DOZ", MTR: "MTR", M: "MTR", METER: "MTR", METRE: "MTR", PKT: "PKT", PACK: "PKT", PAC: "PKT", PACKET: "PKT", SET: "SET", HR: "HR", HRS: "HR", HOUR: "HR",
+};
+
+/** The unit in the books for a unit as printed on a bill; pieces when the bill does not say. */
+function unitIdForCode(printed: string | null | undefined, unitRows: ReadonlyArray<{ id: string; code: string }>): string {
+  const raw = (printed ?? "").toUpperCase().replace(/[^A-Z]/g, "");
+  const wanted = [raw, UNIT_WORDS[raw], "PCS", "NOS"].filter(Boolean) as string[];
+  for (const code of wanted) {
+    const hit = unitRows.find((u) => u.code.toUpperCase() === code);
+    if (hit) return hit.id;
+  }
+  if (!unitRows[0]) throw new ValidationError("Add a unit (such as pieces) under Settings before adding items.");
+  return unitRows[0].id;
+}
+
+function proposedItemFromLine(
+  line: { name: string; hsnSac?: string | null; unit?: string | null; gstRatePercent: number },
+  unitRows: ReadonlyArray<{ id: string; code: string }>
+): ProposedItem {
+  const unitId = unitIdForCode(line.unit, unitRows);
+  const hsn = (line.hsnSac ?? "").replace(/\D/g, "");
+  return {
+    name: line.name.trim().slice(0, 160),
+    hsnSac: /^\d{4}(\d{2}(\d{2})?)?$/.test(hsn) ? hsn : null,
+    unitId,
+    unitCode: unitRows.find((u) => u.id === unitId)?.code ?? "PCS",
+    gstRateBps: Math.round((line.gstRatePercent ?? 0) * 100),
+  };
+}
+
 export function getBillBatchDetail(db: AppDb, businessId: string, batchId: string) {
   const batch = db
     .select()
@@ -755,34 +799,82 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
     }
   }
 
+  // An item is filled in only when its name is the same; a name that is merely similar is offered
+  // as "same as ...?" and the line is otherwise ready to become a new item.
   const fuzzyMatches = parsedBill
-    ? parsedBill.lines.map((l) => matchExtractedItem({ name: l.name, hsnSac: l.hsnSac }, allItems))
+    ? parsedBill.lines.map((l) => {
+        const m = matchExtractedItem({ name: l.name, hsnSac: l.hsnSac }, allItems);
+        return m.score >= 1 ? { ...m, suggestedItemId: null as string | null } : { itemId: null, score: m.score, suggestedItemId: m.itemId };
+      })
     : [];
 
-  // Stage 3: what was corrected on this supplier's earlier bills is filled in first.
-  const matchedPartyId =
-    doc.matchedPartyId ??
-    (parsedBill ? lookupLearnedSupplier(db, businessId, parsedBill.partyName, parsedBill.partyGstin) : null);
+  // Whose bill it is and who the other party is, worked out afresh so it reflects the books as they are now.
+  const decided = parsedBill ? decideBillKind(parsedBill, { name: biz.name, gstin: biz.gstin, stateCode: biz.stateCode }) : null;
+  const partyRole = decided?.kind === "sales" ? ("customer" as const) : ("supplier" as const);
+  const finding = decided ? findPartyForBill(db, businessId, decided.counterparty, partyRole) : null;
+  const matchedPartyId = finding ? finding.partyId : doc.matchedPartyId;
   const learned =
     parsedBill && matchedPartyId
       ? lookupLearnedLines(db, businessId, matchedPartyId, parsedBill.lines.map((l) => l.name))
       : [];
   const lineMatches = fuzzyMatches.map((m, i) => {
     const known = learned[i];
-    if (known?.itemId) return { itemId: known.itemId, score: 1, accountId: null as string | null, learned: true };
-    if (known?.accountId) return { itemId: null, score: 1, accountId: known.accountId as string | null, learned: true };
+    if (known?.itemId) return { itemId: known.itemId, score: 1, accountId: null as string | null, learned: true, suggestedItemId: null as string | null };
+    if (known?.accountId) return { itemId: null, score: 1, accountId: known.accountId as string | null, learned: true, suggestedItemId: null as string | null };
     return { ...m, accountId: null as string | null, learned: false };
   });
 
+  const unitRows = db.select({ id: units.id, code: units.code }).from(units).where(eq(units.businessId, businessId)).all();
+  const counterName = decided?.counterparty?.name ?? null;
+  const understood =
+    parsedBill && decided && finding
+      ? {
+          kind: decided.kind,
+          madeOutTo: decided.madeOutTo,
+          party: finding,
+          role: partyRole,
+          // Ready to be added with the bill when nobody in the books is this party.
+          newParty:
+            !finding.partyId && decided.counterparty && (decided.counterparty.name ?? "").trim()
+              ? proposedPartyFromBill(decided.counterparty, partyRole, biz.stateCode)
+              : null,
+          paymentMode: parsedBill.paymentMode ?? "unknown",
+          amountPaidPaise: parsedBill.amountPaid ? Math.round(parsedBill.amountPaid * 100) : 0,
+          lines: parsedBill.lines.map((l, i) => {
+            const m = lineMatches[i]!;
+            if (m.itemId) return { kind: "goods" as LineKind, categoryKey: null as string | null, categoryLabel: null as string | null, itemId: m.itemId as string | null, accountId: null as string | null, suggestedItemId: null as string | null, newItem: null as ProposedItem | null, learned: m.learned };
+            if (m.accountId) {
+              const cat = categoryOfLedger(db, businessId, m.accountId);
+              return { kind: (cat?.kind ?? "expense") as LineKind, categoryKey: cat?.categoryKey ?? null, categoryLabel: cat?.label ?? null, itemId: null, accountId: m.accountId as string | null, suggestedItemId: null, newItem: null, learned: m.learned };
+            }
+            // A sales bill of our own always lists things we sell.
+            const guess = decided.kind === "sales" ? { kind: "goods" as LineKind, categoryKey: null } : guessLineKind(l.name, counterName);
+            if (guess.kind !== "goods") {
+              return { kind: guess.kind, categoryKey: guess.categoryKey, categoryLabel: categoryByKey(guess.categoryKey ?? "")?.label ?? null, itemId: null, accountId: null, suggestedItemId: null, newItem: null, learned: false };
+            }
+            return {
+              kind: "goods" as LineKind,
+              categoryKey: null,
+              categoryLabel: null,
+              itemId: null,
+              accountId: null,
+              suggestedItemId: m.suggestedItemId,
+              newItem: proposedItemFromLine(l, unitRows),
+              learned: false,
+            };
+          }),
+        }
+      : null;
+
   // Names for anything pre-filled, so the screen can show them without another search.
-  const refItemIds = [...new Set(lineMatches.map((m) => m.itemId).filter((x): x is string => Boolean(x)))];
+  const refItemIds = [...new Set(lineMatches.flatMap((m) => [m.itemId, m.suggestedItemId]).filter((x): x is string => Boolean(x)))];
   const refAccountIds = [...new Set(lineMatches.map((m) => m.accountId).filter((x): x is string => Boolean(x)))];
   const refs = {
-    parties: matchedPartyId
+    parties: [matchedPartyId, finding?.ask?.partyId].some(Boolean)
       ? db
           .select({ id: parties.id, name: parties.name, stateCode: parties.stateCode })
           .from(parties)
-          .where(eq(parties.id, matchedPartyId))
+          .where(inArray(parties.id, [matchedPartyId, finding?.ask?.partyId].filter((x): x is string => Boolean(x))))
           .all()
       : [],
     items: refItemIds.length
@@ -819,6 +911,7 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
       parsedBill,
       lineMatches,
       learnedLineCount: lineMatches.filter((m) => m.learned).length,
+      understood,
       refs,
     },
     businessStateCode: biz.stateCode,
@@ -831,7 +924,14 @@ export function confirmAndPostExtractedBill(
   batchId: string,
   payload: {
     voucherType: "purchase" | "sales";
-    partyId: string;
+    /** A party already in the books, or ... */
+    partyId?: string | null;
+    /** ... a party to add together with the bill. Nothing is left behind if the bill is not saved. */
+    newParty?: (Pick<ProposedParty, "name" | "type" | "stateCode"> & Partial<ProposedParty>) | null;
+    /** The user chose to enter a bill that is made out to someone else. */
+    confirmNotOurs?: boolean;
+    /** "Did you pay this bill already?" Cash or bank saves the payment against this bill in the same step. */
+    payment?: { mode: "credit" | "cash" | "bank"; bankAccountId?: string | null; amountPaise?: number | null } | null;
     voucherDate: string;
     partyBillNo?: string | null;
     placeOfSupplyStateCode?: string;
@@ -839,6 +939,11 @@ export function confirmAndPostExtractedBill(
     confirmUnusualDate?: boolean;
     lines: Array<{
       itemId?: string | null;
+      /** An item to add together with the bill. */
+      newItem?: ProposedItem | null;
+      /** Something used up (an expense) or equipment kept: the app picks the account from the plain category. */
+      kind?: LineKind | null;
+      categoryKey?: string | null;
       accountId?: string | null;
       description?: string | null;
       hsnSac?: string | null;
@@ -857,88 +962,204 @@ export function confirmAndPostExtractedBill(
     customValues?: Record<string, unknown> | null;
   }
 ) {
-  const doc = db
-    .select()
-    .from(extractedDocuments)
-    .where(and(eq(extractedDocuments.batchId, batchId), eq(extractedDocuments.businessId, businessId)))
-    .get();
-  if (!doc) throw new NotFoundError("Extracted document not found");
-  if (doc.reviewStatus === "posted") {
-    throw new ValidationError("This bill has already been posted.");
-  }
-
-  // N6: Refuse repeated supplier bill number for the same party (live posted vouchers only)
-  const cleanBillNo = payload.partyBillNo?.trim();
-  if (cleanBillNo) {
-    const existing = db
-      .select({ id: vouchers.id, voucherNumber: vouchers.voucherNumber, partyBillNo: vouchers.partyBillNo })
-      .from(vouchers)
-      .where(
-        and(
-          eq(vouchers.businessId, businessId),
-          eq(vouchers.partyId, payload.partyId),
-          eq(vouchers.voucherType, payload.voucherType),
-          eq(vouchers.status, "posted")
-        )
-      )
-      .all()
-      .find((v) => (v.partyBillNo ?? "").trim().toLowerCase() === cleanBillNo.toLowerCase());
-    if (existing) {
-      throw new ValidationError(
-        `A bill with number "${cleanBillNo}" already exists for this party (${existing.voucherNumber}). Duplicate supplier bill numbers are not allowed.`
-      );
+  // One save: the party, the items, the bill and its payment are written together or not at all.
+  const { result, partyId: postedPartyId, doc, lines: postedLines } = db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const doc = tdb
+      .select()
+      .from(extractedDocuments)
+      .where(and(eq(extractedDocuments.batchId, batchId), eq(extractedDocuments.businessId, businessId)))
+      .get();
+    if (!doc) throw new NotFoundError("This uploaded bill could not be found.");
+    if (doc.reviewStatus === "posted") {
+      throw new ValidationError("This bill has already been posted.");
     }
-  }
 
-  // The same Customise settings as the entry form: required fields are checked, own fields are
-  // saved, and the bill remembers the layout it was entered under.
-  const customisation = resolveVoucherCustomisation(db, businessId, payload.voucherType, {
-    customValues: payload.customValues ?? {},
-    lineCustomValues: payload.lines.map((l) => l.customValues ?? {}),
-    builtinHeader: { partyBillNo: payload.partyBillNo ?? null },
-  });
-  const result = createItemVoucher(db, {
-    businessId,
-    customisation,
-    voucherType: payload.voucherType,
-    voucherDate: payload.voucherDate,
-    partyId: payload.partyId,
-    partyBillNo: payload.partyBillNo ?? null,
-    placeOfSupplyStateCode: payload.placeOfSupplyStateCode,
-    isReverseCharge: payload.isReverseCharge,
-    enforceDateGuard: true,
-    confirmUnusualDate: payload.confirmUnusualDate,
-    idempotencyKey: `billdoc_${doc.id}`,
-    lines: payload.lines,
-  });
+    const readForKind = doc.aiRawJson ? extractedBillSchema.safeParse(JSON.parse(doc.aiRawJson)) : null;
+    if (readForKind?.success && !payload.confirmNotOurs) {
+      const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
+      const decided = decideBillKind(readForKind.data, { name: biz.name, gstin: biz.gstin, stateCode: biz.stateCode });
+      if (decided.kind === "not_ours") {
+        throw new ValidationError(`This bill is made out to ${decided.madeOutTo}, not to you. Confirm that you still want to enter it.`);
+      }
+    }
 
-  const now = new Date().toISOString();
-  db.update(extractedDocuments)
-    .set({
-      reviewStatus: "posted",
-      postedVoucherId: result.voucher.id,
-      reviewedBy: "Owner",
-      reviewedAt: now,
-      updatedAt: now,
-    })
-    .where(eq(extractedDocuments.id, doc.id))
-    .run();
+    // The party: one already in the books, or a new one added in this same save.
+    let partyId = payload.partyId ?? null;
+    if (!partyId) {
+      const np = payload.newParty;
+      if (!np || !np.name.trim()) throw new ValidationError(payload.voucherType === "sales" ? "Choose the customer for this bill." : "Choose the supplier for this bill.");
+      // A name that is already in the books is never added a second time from here.
+      const clash = (sqliteOf(tdb).prepare("SELECT id, name, gstin FROM parties WHERE business_id = ? AND is_active = 1").all(businessId) as Array<{ id: string; name: string; gstin: string | null }>).find(
+        (p) => cleanBusinessName(p.name) === cleanBusinessName(np.name) && !(cleanGstin(np.gstin) && cleanGstin(p.gstin) && cleanGstin(p.gstin) !== cleanGstin(np.gstin))
+      );
+      if (clash) throw new ValidationError(`"${clash.name}" is already in your books. Choose it for this bill, or change the new name if this is a different business.`);
+      const typedGstin = (np.gstin ?? "").replace(/\s+/g, "").toUpperCase();
+      if (typedGstin && !validateGstin(typedGstin).valid) {
+        throw new ValidationError("The GSTIN does not look right. Check it against the bill, or leave it empty.");
+      }
+      const pin = (np.pincode ?? "").replace(/\D/g, "");
+      const mail = (np.email ?? "").trim();
+      const panTyped = (np.pan ?? "").trim().toUpperCase();
+      partyId = createParty(
+        tdb,
+        businessId,
+        partyInputSchema.parse({
+          name: np.name.trim(),
+          type: np.type,
+          gstin: typedGstin || undefined,
+          gstRegistrationType: typedGstin ? "regular" : "unregistered",
+          pan: /^[A-Z]{5}\d{4}[A-Z]$/.test(panTyped) ? panTyped : undefined,
+          stateCode: typedGstin ? typedGstin.slice(0, 2) : np.stateCode,
+          billingAddress: np.billingAddress || undefined,
+          city: np.city || undefined,
+          pincode: /^\d{6}$/.test(pin) ? pin : undefined,
+          phone: np.phone || undefined,
+          email: /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail) ? mail : undefined,
+          notes: np.notes || undefined,
+        }),
+        { allowDuplicateName: true }
+      ).id;
+    }
 
-  db.update(uploadBatches)
-    .set({
-      status: "posted",
-      postedRows: 1,
-      updatedAt: now,
-    })
-    .where(eq(uploadBatches.id, batchId))
-    .run();
+    // New items, and lines that are an expense or equipment rather than goods.
+    const unitRows = tdb.select({ id: units.id, code: units.code }).from(units).where(eq(units.businessId, businessId)).all();
+    const madeItems = new Map<string, string>();
+    const lines = payload.lines.map((l) => {
+      const { newItem, kind, categoryKey, ...rest } = l;
+      if (!rest.itemId && newItem && (kind ?? "goods") === "goods") {
+        const key = newItem.name.trim().toLowerCase();
+        let itemId = madeItems.get(key);
+        if (!itemId) {
+          const same = (sqliteOf(tdb).prepare("SELECT id FROM items WHERE business_id = ? AND is_active = 1 AND LOWER(TRIM(name)) = ?").get(businessId, key) as { id: string } | undefined)?.id;
+          itemId =
+            same ??
+            createItem(tdb, businessId, itemInputSchema.parse({
+              name: newItem.name.trim(),
+              hsnSac: /^\d{4}(\d{2}(\d{2})?)?$/.test(newItem.hsnSac ?? "") ? newItem.hsnSac : null,
+              itemType: "goods",
+              taxability: "taxable",
+              gstRateBps: newItem.gstRateBps,
+              cessRateBps: 0,
+              baseUnitId: unitRows.find((u) => u.id === newItem.unitId)?.id ?? unitIdForCode(newItem.unitCode, unitRows),
+              saleRateTenK: 0,
+              purchaseRateTenK: payload.voucherType === "purchase" ? rest.rateTenK : 0,
+              isTaxInclusiveSale: false,
+              isTaxInclusivePurchase: false,
+              openingQtyMilli: 0,
+              openingRateTenK: 0,
+              lowStockMilli: 0,
+              isActive: true,
+            })).id;
+          madeItems.set(key, itemId);
+        }
+        return { ...rest, itemId, accountId: null };
+      }
+      if (!rest.itemId && !rest.accountId && kind && kind !== "goods") {
+        const ledger = ensureCategoryLedger(tdb, businessId, kind === "equipment" ? (categoryKey && categoryKey !== "equipment" ? categoryKey : "equipment") : (categoryKey ?? "other_expense"));
+        return { ...rest, accountId: ledger.id };
+      }
+        // A line with neither goes to the usual purchase or sales account with its description, as on the entry form.
+      return rest;
+    });
 
-  writeAuditLog(db, {
-    businessId,
-    entityType: "extracted_document",
-    entityId: doc.id,
-    action: "import",
-    newValue: { voucherId: result.voucher.id, voucherNumber: result.voucher.voucherNumber },
+    // N6: Refuse repeated supplier bill number for the same party (live posted vouchers only)
+    const cleanBillNo = payload.partyBillNo?.trim();
+    if (cleanBillNo) {
+      const existing = tdb
+        .select({ id: vouchers.id, voucherNumber: vouchers.voucherNumber, partyBillNo: vouchers.partyBillNo })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.businessId, businessId),
+            eq(vouchers.partyId, partyId),
+            eq(vouchers.voucherType, payload.voucherType),
+            eq(vouchers.status, "posted")
+          )
+        )
+        .all()
+        .find((v) => (v.partyBillNo ?? "").trim().toLowerCase() === cleanBillNo.toLowerCase());
+      if (existing) {
+        throw new ValidationError(
+          `A bill with number "${cleanBillNo}" already exists for this party (${existing.voucherNumber}). Duplicate supplier bill numbers are not allowed.`
+        );
+      }
+    }
+
+    // The same Customise settings as the entry form: required fields are checked, own fields are
+    // saved, and the bill remembers the layout it was entered under.
+    const customisation = resolveVoucherCustomisation(tdb, businessId, payload.voucherType, {
+      customValues: payload.customValues ?? {},
+      lineCustomValues: payload.lines.map((l) => l.customValues ?? {}),
+      builtinHeader: { partyBillNo: payload.partyBillNo ?? null },
+    });
+    const result = createItemVoucher(tdb, {
+      businessId,
+      customisation,
+      voucherType: payload.voucherType,
+      voucherDate: payload.voucherDate,
+      partyId,
+      partyBillNo: payload.partyBillNo ?? null,
+      placeOfSupplyStateCode: payload.placeOfSupplyStateCode,
+      isReverseCharge: payload.isReverseCharge,
+      enforceDateGuard: true,
+      confirmUnusualDate: payload.confirmUnusualDate,
+      idempotencyKey: `billdoc_${doc.id}`,
+      lines,
+    });
+
+    // "Did you pay this bill already?" The payment is saved against this very bill.
+    const pay = payload.payment;
+    if (pay && pay.mode !== "credit") {
+      const amountPaise = Math.min(result.voucher.grandTotalPaise, pay.amountPaise && pay.amountPaise > 0 ? pay.amountPaise : result.voucher.grandTotalPaise);
+      const cashBankAccountId = pay.mode === "cash" ? getAccountByCode(tdb, businessId, "CASH").id : pay.bankAccountId;
+      if (!cashBankAccountId) throw new ValidationError("Choose the bank account the bill was paid from.");
+      const billRef = sqliteOf(tdb).prepare("SELECT id FROM bill_references WHERE voucher_id = ? LIMIT 1").get(result.voucher.id) as { id: string } | undefined;
+      createReceiptOrPayment(tdb, {
+        businessId,
+        voucherType: payload.voucherType === "sales" ? "receipt" : "payment",
+        voucherDate: payload.voucherDate,
+        cashBankAccountId,
+        partyId,
+        amountPaise,
+        narration: `${payload.voucherType === "sales" ? "Received" : "Paid"} against bill ${payload.partyBillNo?.trim() || result.voucher.voucherNumber}`,
+        allocations: billRef ? [{ allocationType: "against_ref", billReferenceId: billRef.id, amountPaise }] : undefined,
+        sourceType: "bill_import",
+        idempotencyKey: `billpay_${doc.id}`,
+        enforceDateGuard: true,
+        confirmUnusualDate: payload.confirmUnusualDate,
+      });
+    }
+
+    const now = new Date().toISOString();
+    tdb.update(extractedDocuments)
+      .set({
+        reviewStatus: "posted",
+        postedVoucherId: result.voucher.id,
+        reviewedBy: "Owner",
+        reviewedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(extractedDocuments.id, doc.id))
+      .run();
+
+    tdb.update(uploadBatches)
+      .set({
+        status: "posted",
+        postedRows: 1,
+        updatedAt: now,
+      })
+      .where(eq(uploadBatches.id, batchId))
+      .run();
+
+    writeAuditLog(tdb, {
+      businessId,
+      entityType: "extracted_document",
+      entityId: doc.id,
+      action: "import",
+      newValue: { voucherId: result.voucher.id, voucherNumber: result.voucher.voucherNumber },
+    });
+    return { result, partyId, doc, lines };
   });
 
   // Stage 3: remember the supplier, item and ledger choices for this supplier's next bill.
@@ -946,10 +1167,10 @@ export function confirmAndPostExtractedBill(
     const read = doc.aiRawJson ? extractedBillSchema.safeParse(JSON.parse(doc.aiRawJson)) : null;
     const readBill = read?.success ? read.data : null;
     learnFromPostedBill(db, businessId, {
-      partyId: payload.partyId,
-      printedPartyName: readBill?.partyName,
-      printedGstin: readBill?.partyGstin,
-      lines: payload.lines
+      partyId: postedPartyId,
+      printedPartyName: readBill?.seller?.name ?? readBill?.partyName,
+      printedGstin: readBill?.seller?.gstin ?? readBill?.partyGstin,
+      lines: postedLines
         .filter((l) => typeof l.sourceLineIndex === "number" && readBill?.lines[l.sourceLineIndex!])
         .map((l) => ({
           printedName: readBill!.lines[l.sourceLineIndex!]!.name,
