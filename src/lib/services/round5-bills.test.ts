@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractedBillSchema, type ExtractedBill } from "../ai/schemas.ts";
+import { plainAiError } from "../ai/gemini.ts";
 import { getAccountByCode } from "../accounting/engine.ts";
 import { decideBillKind, findPartyForBill, guessLineKind, proposedPartyFromBill } from "./bill-understanding.ts";
 import { confirmAndPostExtractedBill, getBillBatchDetail } from "./bill-import.ts";
@@ -92,6 +93,11 @@ describe("Round 5: understanding an uploaded bill", () => {
     expect(p).toMatchObject({ name: "M/s Deccan Agro Pvt Ltd", type: "supplier", gstin: G("27AABCD4321E1Z"), stateCode: "27", billingAddress: "Plot 4, MIDC", city: "Pune", pincode: "411001", phone: "020-2567890", email: null });
     // No GSTIN: the state printed on the bill is used, and a bad pincode is dropped rather than refused.
     expect(proposedPartyFromBill({ name: "Local Kirana", stateCode: "9", pincode: "4110" }, "supplier")).toMatchObject({ gstin: null, stateCode: "09", pincode: null });
+    // A name printed in capitals is offered with ordinary capital letters.
+    expect(proposedPartyFromBill({ name: "SHREE BALAJI AGENCIES" }, "supplier").name).toBe("Shree Balaji Agencies");
+    expect(proposedPartyFromBill({ name: "RATHI STEEL LLP" }, "supplier").name).toBe("Rathi Steel LLP");
+    expect(plainAiError(new Error('Gemini API returned HTTP 503: { "status": "UNAVAILABLE" }'))).toBe("The AI helper is busy right now. Try again in a minute, or enter this by hand.");
+    expect(plainAiError(new Error("Gemini API returned HTTP 403: API key not valid"))).toMatch(/key was not accepted/);
   });
 
   it("a line is goods to sell, something used up, or equipment kept", () => {
@@ -99,6 +105,11 @@ describe("Round 5: understanding an uploaded bill", () => {
     expect(guessLineKind("Electricity charges for November", null)).toEqual({ kind: "expense", categoryKey: "electricity" });
     expect(guessLineKind("Courier charges", null)).toEqual({ kind: "expense", categoryKey: "freight" });
     expect(guessLineKind("Dell Laptop Inspiron 15", null)).toEqual({ kind: "equipment", categoryKey: "equipment" });
+    // Seen with the real AI: "Toor Dal Premium" is dal, not an insurance premium. A goods HSN code settles it.
+    expect(guessLineKind("Toor Dal Premium 30kg", "Shree Balaji Agencies", "0713")).toEqual({ kind: "goods", categoryKey: null });
+    expect(guessLineKind("Premium Basmati", null)).toEqual({ kind: "goods", categoryKey: null });
+    expect(guessLineKind("Repair of weighing machine", null, "9987")).toEqual({ kind: "equipment", categoryKey: "equipment" });
+    expect(guessLineKind("Annual maintenance charges", null, "9987")).toEqual({ kind: "expense", categoryKey: "repairs" });
     // The supplier says it all: everything on a power company's bill is electricity.
     expect(guessLineKind("Fixed charges", "Tata Power Delhi Distribution")).toEqual({ kind: "expense", categoryKey: "electricity" });
   });

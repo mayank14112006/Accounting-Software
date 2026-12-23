@@ -495,7 +495,8 @@ export function BillReviewClient({
   const selectedParty = partyCacheRef.current.get(partyId) ?? partyList.find((p) => p.id === partyId);
   const isInterstate = isInterstateSupply(
     businessStateCode,
-    placeOfSupply || selectedParty?.stateCode || businessStateCode
+    // The same state the bill will be saved with, so the tax shown here (IGST for another state) is what is posted.
+    (partyChoice === "new" && newParty && !showAccounting ? newParty.stateCode : placeOfSupply) || selectedParty?.stateCode || businessStateCode
   );
 
   const lineComputations = React.useMemo(() => {

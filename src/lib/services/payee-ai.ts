@@ -73,7 +73,12 @@ export function acceptAiAnswer(
   if (raw.answer === "not_sure") return null;
   if (raw.answer === "existing_party") {
     const party = parties.find((p) => sameBusinessName(p.name, raw.partyName));
-    return party ? { kind: "party", partyId: party.id } : null;
+    if (party) return { kind: "party", partyId: party.id };
+    // Seen with the real helper: a party the owner's note mentions ("Orbit Trading Co buys from us")
+    // is called "existing" although it is not in the books yet. It is offered as a new party, the
+    // kind decided by which way the money went.
+    const named = (raw.partyName ?? raw.cleanName ?? "").trim().slice(0, 160);
+    return named ? { kind: "new_party", role: moneyIn ? "customer" : "supplier", name: named } : null;
   }
   const clean = (raw.cleanName ?? "").trim().slice(0, 160);
   if (raw.answer === "new_customer" || raw.answer === "new_supplier") {

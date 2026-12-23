@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getAccountByCode } from "../accounting/engine.ts";
 import { matchBankRow } from "../bank/matcher.ts";
 import { saveAboutBusiness } from "./about-business.ts";
-import { suggestPayeeGroupsWithAi } from "./payee-ai.ts";
+import { acceptAiAnswer, suggestPayeeGroupsWithAi } from "./payee-ai.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { autoPostKnownPayees, createBankAccount, uploadAndProcessBankStatement } from "./bank-import.ts";
@@ -247,6 +247,9 @@ describe("Round 5: the AI helper proposes, in groups, and never decides", () => 
       expect(groupOf(kit, batch, "sharma roadlines")).toMatchObject({ status: "suggested", suggestionText: "Freight and courier", reason: "Suggested by the AI helper" });
       expect(groupOf(kit, batch, "v k store")).toMatchObject({ status: "suggested", suggestion: { kind: "party", partyId: verma.id } });
       expect(groupOf(kit, batch, "orbit")).toMatchObject({ status: "suggested", suggestionText: "New customer: Orbit Trading Co" });
+      // A party the helper calls "existing" but that is not in the books is offered as a new one, by the way the money went.
+      expect(acceptAiAnswer({ key: "p1", answer: "existing_party", partyName: "Kaveri Retail Store" }, { payeeName: "KAVERI RETAIL STORE", inPaise: 100, outPaise: 0, channel: "upi" }, [])).toEqual({ kind: "new_party", role: "customer", name: "Kaveri Retail Store" });
+      expect(acceptAiAnswer({ key: "p1", answer: "existing_party", partyName: "Deccan Packaging" }, { payeeName: "DECCAN PACKAGING", inPaise: 0, outPaise: 100, channel: "imps" }, [])).toEqual({ kind: "new_party", role: "supplier", name: "Deccan Packaging" });
       // A suggestion approves nothing and is never part of a bulk approve.
       expect(approveSamePayees(kit.db, BIZ, batch.batchId)).toEqual({ approvedPayees: 0, approvedLines: 0 });
       expect(approveHighConfidenceRows(kit.db, BIZ, batch.batchId).approvedCount).toBe(0);

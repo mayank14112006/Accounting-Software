@@ -139,8 +139,14 @@ export function proposedPartyFromBill(side: BillSide, role: "supplier" | "custom
   const bank = [side.bankName, side.bankAccountLast4 ? `account ending ${String(side.bankAccountLast4).replace(/\D/g, "").slice(-4)}` : null, side.ifsc ? `IFSC ${side.ifsc}` : null]
     .filter(Boolean)
     .join(", ");
+  // Bills print names in capitals; the party is offered with ordinary capital letters.
+  const printed = (side.name ?? "").trim().replace(/\s+/g, " ");
+  const name =
+    printed && printed === printed.toUpperCase()
+      ? printed.toLowerCase().replace(/(^|[\s.&/(-])([a-z])/g, (_m, pre: string, ch: string) => pre + ch.toUpperCase()).replace(/\b(Llp|Huf|Opc)\b/g, (w) => w.toUpperCase()).replace(/\s(Of|And|The)\s/g, (w) => w.toLowerCase())
+      : printed;
   return {
-    name: (side.name ?? "").trim().slice(0, 160),
+    name: name.slice(0, 160),
     type: role,
     gstin,
     stateCode,
@@ -188,13 +194,17 @@ export type LineKind = "goods" | "expense" | "equipment";
  * The supplier's own name can settle it (everything on an electricity company's bill is
  * electricity); otherwise the words of the line do. Goods to sell is the default.
  */
-export function guessLineKind(lineName: string, supplierName: string | null): { kind: LineKind; categoryKey: string | null } {
+export function guessLineKind(lineName: string, supplierName: string | null, hsnSac?: string | null): { kind: LineKind; categoryKey: string | null } {
   const equipment = categoryFromKeywords(lineName, "out", DEFAULT_CATEGORIES, ["equipment"]);
   if (equipment) return { kind: "equipment", categoryKey: "equipment" };
+  // A line with a goods HSN code is goods, whatever words its name holds ("Toor Dal Premium" is
+  // dal, not an insurance premium). Codes that start with 99 are services.
+  const hsn = (hsnSac ?? "").replace(/\D/g, "");
+  if (hsn.length >= 4 && !hsn.startsWith("99")) return { kind: "goods", categoryKey: null };
   // Only utilities and services decide by the supplier's name; a shop called "Hotel Supplies" still sells goods.
   const bySupplier = supplierName ? categoryFromKeywords(supplierName, "out", DEFAULT_CATEGORIES, ["electricity", "phone", "insurance", "freight", "professional"]) : null;
   if (bySupplier) return { kind: "expense", categoryKey: bySupplier.key };
-  const byLine = categoryFromKeywords(lineName, "out", DEFAULT_CATEGORIES, EXPENSE_CATEGORY_KEYS.filter((k) => k !== "food" && k !== "shopping" && k !== "bank_charges"));
+  const byLine = categoryFromKeywords(lineName, "out", DEFAULT_CATEGORIES, EXPENSE_CATEGORY_KEYS.filter((k) => !["food", "shopping", "bank_charges", "insurance", "salary", "office"].includes(k)));
   if (byLine) return { kind: "expense", categoryKey: byLine.key };
   return { kind: "goods", categoryKey: null };
 }

@@ -1,3 +1,4 @@
+import { plainAiError } from "@/lib/ai/gemini.ts";
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AccountingError, ForbiddenError } from "./accounting/errors.ts";
@@ -117,7 +118,7 @@ export function apiErrorResponse(error: unknown) {
   }
   console.error("API error:", error);
   return NextResponse.json(
-    { error: "Something went wrong. Please retry." },
+    { error: error instanceof Error && /^Gemini/.test(error.name) ? plainAiError(error) : "Something went wrong. Please retry." },
     { status: 500 }
   );
 }

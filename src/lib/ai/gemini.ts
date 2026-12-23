@@ -27,6 +27,17 @@ export class GeminiUnavailableError extends Error {
   }
 }
 
+/** What to tell the user when the AI could not be used, in plain words. Technical detail stays in the server log. */
+export function plainAiError(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  if (/HTTP 503|HTTP 429|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|quota/i.test(text)) return "The AI helper is busy right now. Try again in a minute, or enter this by hand.";
+  if (/HTTP 40[13]|API key|PERMISSION_DENIED|UNAUTHENTICATED/i.test(text)) return "The AI helper is not set up correctly: its key was not accepted. Check the key in Settings, or enter this by hand.";
+  if (/not configured|no api key|missing.*key/i.test(text)) return "The AI helper is not set up. Add a key in Settings, or enter this by hand.";
+  if (/fetch failed|ENOTFOUND|ECONN|network|timed? ?out/i.test(text)) return "The AI helper could not be reached. Check your internet connection and try again, or enter this by hand.";
+  if (err instanceof Error && err.name === "GeminiValidationError") return "The AI helper could not read this clearly. Try again, or enter it by hand.";
+  return "The AI helper could not do this just now. Try again, or enter it by hand.";
+}
+
 export class GeminiValidationError extends Error {
   constructor(message: string) {
     super(message);

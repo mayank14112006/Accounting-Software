@@ -1,3 +1,4 @@
+import { plainAiError } from "../ai/gemini.ts";
 import { resolveVoucherCustomisation } from "./customisation.ts";
 import crypto from "node:crypto";
 import { extractPdfLines, parsePdfStatementLines } from "../bank/pdf-statement.ts";
@@ -329,7 +330,7 @@ export async function processBillExtraction(
       db.update(uploadBatches)
         .set({
           status: "needs_manual_entry",
-          errorMessage: err.message,
+          errorMessage: plainAiError(err),
           updatedAt: now,
         })
         .where(eq(uploadBatches.id, batch.id))
@@ -337,12 +338,9 @@ export async function processBillExtraction(
       return;
     }
 
-    const msg =
-      err instanceof GeminiUnavailableError
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : "AI extraction failed";
+    // The screen gets plain words; the technical reason is kept with the AI usage record.
+    const rawMsg = err instanceof Error ? err.message : "AI reading failed";
+    const msg = plainAiError(err);
     logAiUsage(db, {
       businessId: params.businessId,
       model,
@@ -350,7 +348,7 @@ export async function processBillExtraction(
       inputTokens: 0,
       outputTokens: 0,
       status: "failed",
-      errorMessage: msg,
+      errorMessage: rawMsg,
     });
     db.update(uploadBatches)
       .set({
@@ -639,7 +637,7 @@ export async function processBankPdfUpload(
     recheckBatchBalance(db, params.businessId, batchId, pdfRes.text);
     return { batchId, status: "ready_to_review" as const };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to extract bank PDF";
+    const msg = err instanceof Error && /^Gemini/.test(err.name) ? plainAiError(err) : err instanceof Error ? err.message : "This statement could not be read.";
     db.update(uploadBatches)
       .set({
         status: err instanceof GeminiValidationError ? "needs_manual_entry" : "failed_retry",
@@ -856,7 +854,7 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
               return { kind: (cat?.kind ?? "expense") as LineKind, categoryKey: cat?.categoryKey ?? null, categoryLabel: cat?.label ?? null, itemId: null, accountId: m.accountId as string | null, suggestedItemId: null, newItem: null, learned: m.learned };
             }
             // A sales bill of our own always lists things we sell.
-            const guess = decided.kind === "sales" ? { kind: "goods" as LineKind, categoryKey: null } : guessLineKind(l.name, counterName);
+            const guess = decided.kind === "sales" ? { kind: "goods" as LineKind, categoryKey: null } : guessLineKind(l.name, counterName, l.hsnSac);
             if (guess.kind !== "goods") {
               return { kind: guess.kind, categoryKey: guess.categoryKey, categoryLabel: categoryByKey(guess.categoryKey ?? "")?.label ?? null, itemId: null, accountId: null, suggestedItemId: null, newItem: null, learned: false };
             }
