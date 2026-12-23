@@ -36,7 +36,8 @@ export async function PATCH(req: NextRequest,
     const { businessId } = ensureDefaultWorkspace(db);
     const body = patchRowSchema.parse(await req.json());
     const row = updateBankRow(db, businessId, batchId, rowId, body);
-    return NextResponse.json({ row });
+    const ruleAppliedCount = (row as { ruleAppliedCount?: number }).ruleAppliedCount;
+    return NextResponse.json(typeof ruleAppliedCount === "number" ? { row, ruleAppliedCount } : { row });
   } catch (error) {
     return apiErrorResponse(error);
   }

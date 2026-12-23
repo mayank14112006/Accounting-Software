@@ -1045,8 +1045,9 @@ export function updateBankRow(
     .run();
 
   // Learn rule from user correction when requested
+  let ruleAppliedCount: number | null = null;
   if (patch.saveRulePattern && patch.saveRulePattern.trim() && nextAccountId) {
-    createBankRule(db, businessId, {
+    ruleAppliedCount = createBankRule(db, businessId, {
       bankAccountId: row.bankAccountId,
       priority: 50,
       matchField: "narration",
@@ -1055,10 +1056,12 @@ export function updateBankRow(
       targetAccountId: nextAccountId,
       targetPartyId: nextPartyId ?? null,
       voucherType: nextVoucherType,
-    });
+    }).appliedCount;
   }
 
-  return db.select().from(bankRows).where(eq(bankRows.id, rowId)).get()!;
+  const saved = db.select().from(bankRows).where(eq(bankRows.id, rowId)).get()!;
+  // How many other waiting lines the new rule was applied to, when a rule was saved.
+  return ruleAppliedCount === null ? saved : Object.assign(saved, { ruleAppliedCount });
 }
 
 export function approveHighConfidenceRows(

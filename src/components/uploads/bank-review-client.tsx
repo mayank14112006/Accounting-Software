@@ -1,5 +1,7 @@
 "use client";
 
+import { PayeeCards } from "./payee-cards";
+import { extractPayee } from "@/lib/bank/payee";
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -105,6 +107,12 @@ export function BankReviewClient({
   const [filter, setFilter] = React.useState<"all" | "pending" | "matched" | "duplicates" | "suspense">("all");
   const [busy, setBusy] = React.useState(false);
   const [confirmUndoOpen, setConfirmUndoOpen] = React.useState(false);
+  // Round 5: one card per payee is the usual way in; the line-by-line table holds the accounting details.
+  const [view, setView] = React.useState<"payees" | "lines">("payees");
+  const [payeeRefresh, setPayeeRefresh] = React.useState(0);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const [partiesLeft, setPartiesLeft] = React.useState<Array<{ id: string; name: string; unused: boolean }>>([]);
+  const [removingParties, setRemovingParties] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [splitRow, setSplitRow] = React.useState<BankRowItem | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
@@ -135,12 +143,25 @@ export function BankReviewClient({
   const [balanceCol, setBalanceCol] = React.useState("");
   const [saveMapping, setSaveMapping] = React.useState(true);
 
+  const reloadRowsOnly = async () => {
+    try {
+      const res = await fetch(`/api/uploads/${batch.id}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.batch) setBatch(data.batch);
+      if (Array.isArray(data.rows)) setRows(data.rows);
+    } catch {
+      // the cards themselves already show the answer; the counts follow on the next reload
+    }
+  };
+
   const reloadDetail = async () => {
     const res = await fetch(`/api/uploads/${batch.id}`, { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       setBatch(data.batch);
       setRows(data.rows);
+      setPayeeRefresh((n) => n + 1);
     }
     router.refresh();
   };
@@ -174,6 +195,7 @@ export function BankReviewClient({
       }
       setBatch(data.batch);
       setRows(data.rows);
+      setPayeeRefresh((n) => n + 1);
       if (Array.isArray(data.unreadableRows)) setUnreadableRows(data.unreadableRows);
       router.refresh();
     } catch {
@@ -202,8 +224,13 @@ export function BankReviewClient({
     setRows((prev) =>
       prev.map((r) => (r.id === rowId ? { ...r, ...data.row, isDuplicate: r.isDuplicate } : r))
     );
+    if (typeof data.ruleAppliedCount === "number") {
+      setNotice(data.ruleAppliedCount > 0 ? `Rule saved. Applied to ${data.ruleAppliedCount} more line${data.ruleAppliedCount === 1 ? "" : "s"}.` : "Rule saved. No other waiting line matches it.");
+      await reloadDetail();
+    }
     if (promptPattern) {
-      setRulePromptRow({ rowId, pattern: promptPattern.slice(0, 32) });
+      const payee = extractPayee(promptPattern);
+      setRulePromptRow({ rowId, pattern: payee.payeeName ?? payee.remark ?? promptPattern.replace(/[0-9]{5,}/g, " ").replace(/\s+/g, " ").trim().slice(0, 40) });
     }
   };
 
@@ -233,9 +260,13 @@ export function BankReviewClient({
       const res = await fetch(`/api/uploads/${batch.id}/post`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error ?? "Failed to post entries");
+        setError(data.error ?? "The entries could not be posted.");
         return;
       }
+      setNotice(
+        `Posted ${data.postedCount} entr${data.postedCount === 1 ? "y" : "ies"}.` +
+          (data.alreadyEnteredCount > 0 ? ` ${data.alreadyEnteredCount} transfer${data.alreadyEnteredCount === 1 ? " was" : "s were"} already entered from your other account's statement and ${data.alreadyEnteredCount === 1 ? "was" : "were"} not entered again.` : "")
+      );
       if (Array.isArray(data.skipped) && data.skipped.length > 0) {
         setSkippedPostRows(data.skipped);
       }
@@ -259,9 +290,11 @@ export function BankReviewClient({
       const res = await fetch(`/api/uploads/${batch.id}/undo`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error ?? "Undo failed");
+        setError(data.error ?? "The import could not be undone.");
         return;
       }
+      setPartiesLeft(Array.isArray(data.partiesLeft) ? data.partiesLeft : []);
+      setNotice(`Undone: ${data.cancelledCount} entr${data.cancelledCount === 1 ? "y was" : "ies were"} removed from your books.`);
       await reloadDetail();
     } catch {
       setError("That could not be done. Check that the app is running and try again.");
@@ -549,6 +582,90 @@ export function BankReviewClient({
         </div>
       )}
 
+      {notice && (
+        <div role="status" className="rounded-[6px] border border-[#bbf7d0] bg-[var(--color-success-soft)] px-3 py-2 text-xs text-[var(--color-success)]">
+          {notice}
+        </div>
+      )}
+      {partiesLeft.length > 0 && (
+        <div className="rounded-[6px] border border-[var(--color-border)] px-3 py-2 text-xs space-y-1.5">
+          <div>
+            This statement had added {partiesLeft.length} part{partiesLeft.length === 1 ? "y" : "ies"} to your books: {partiesLeft.map((p) => p.name).join(", ")}. They are kept.
+          </div>
+          {partiesLeft.some((p) => p.unused) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                {partiesLeft.filter((p) => p.unused).length} of them {partiesLeft.filter((p) => p.unused).length === 1 ? "has" : "have"} nothing else in your books ({partiesLeft.filter((p) => p.unused).map((p) => p.name).join(", ")}).
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                disabled={removingParties}
+                onClick={async () => {
+                  setRemovingParties(true);
+                  try {
+                    const res = await fetch(`/api/uploads/${batch.id}/payees`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "removeParties", partyIds: partiesLeft.filter((p) => p.unused).map((p) => p.id) }) });
+                    const data = await res.json();
+                    if (!res.ok) setError(data.error ?? "The unused parties could not be removed.");
+                    else {
+                      setNotice(`Removed ${data.result.removed} unused part${data.result.removed === 1 ? "y" : "ies"}.`);
+                      setPartiesLeft([]);
+                    }
+                  } catch {
+                    setError("The unused parties could not be removed. Check that the app is running and try again.");
+                  } finally {
+                    setRemovingParties(false);
+                  }
+                }}
+              >
+                {removingParties ? "Removing…" : "Remove the unused ones"}
+              </Button>
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setPartiesLeft([])}>
+                Keep them all
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* By payee (the usual way) or line by line (with the accounting details) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-[6px] border border-[var(--color-border)] p-0.5 text-xs" role="tablist" aria-label="How to review this statement">
+          {(
+            [
+              ["payees", "By payee"],
+              ["lines", "Line by line (accounting details)"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={view === key}
+              onClick={() => setView(key)}
+              className={`rounded-[4px] px-3 py-1 ${view === key ? "bg-[var(--color-primary)] text-white" : "text-[var(--color-muted-foreground)]"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {view === "payees" &&
+          (!postNote ? (
+            <Button size="sm" onClick={() => void handlePost()} disabled={busy || counts.confirmed === 0}>
+              {busy ? "Posting…" : `Post the answered lines (${counts.confirmed})`}
+            </Button>
+          ) : (
+            <span className="text-xs text-[var(--color-muted-foreground)]">{postNote}</span>
+          ))}
+      </div>
+
+      {view === "payees" && (
+        <PayeeCards batchId={batch.id} canAnswer={batch.status !== "undone"} refreshKey={payeeRefresh} onChanged={() => void reloadRowsOnly()} />
+      )}
+
+      {view === "lines" && (
+      <>
       {/* Optional Save Rule Prompt */}
       {rulePromptRow && (
         <div className="rounded-[6px] border border-[#bfd9df] bg-[var(--color-primary-soft)] px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
@@ -843,6 +960,8 @@ export function BankReviewClient({
           </TableBody>
         </Table>
       </Card>
+      </>
+      )}
 
       {splitRow && (
         <SplitDialog

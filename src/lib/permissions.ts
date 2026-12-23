@@ -217,9 +217,11 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
   if (startsWith(p, "/api/vouchers")) return [...VOUCHER_PERMISSIONS];
   if (startsWith(p, "/api/trade-docs")) return ["sales", "purchases"];
   if (p === "/api/counter") return ["sales"];
-  if (startsWith(p, "/api/uploads") || startsWith(p, "/api/bank-accounts") || startsWith(p, "/api/bank-rules") || startsWith(p, "/api/ai")) {
+  if (startsWith(p, "/api/uploads") || startsWith(p, "/api/bank-accounts") || startsWith(p, "/api/bank-rules") || startsWith(p, "/api/ai") || startsWith(p, "/api/payees")) {
     return ["uploads"];
   }
+  // "About my business" is read by the upload screens and changed by those who upload or look after settings.
+  if (p === "/api/about-business") return read ? "any" : ["uploads", "settings"];
   if (p === "/api/collect") return ["collect"];
   if (p === "/api/compliance") {
     const file = params.get("file");
