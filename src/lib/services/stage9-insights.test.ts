@@ -537,7 +537,7 @@ describe("Stage 9 gate", () => {
             voucherDate: date,
             partyId: pick(ctx.customers).id,
             costCentreId: pick(centres).id,
-            lines: [{ itemId: pick(ctx.goods).id, qtyMilli: 1_000 + Math.floor(rnd() * 2_000), rateTenK: 1_100_000, gstRateBps: 1800 }],
+            lines: [{ itemId: pick(ctx.goods).id, qtyMilli: 1_000 * (1 + Math.floor(rnd() * 2)), rateTenK: 1_100_000, gstRateBps: 1800 }],
           });
           try {
             postVoucherBody(db, BIZ, body);

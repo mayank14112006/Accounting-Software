@@ -529,6 +529,7 @@ describe("Stage 0 repairs (P1-P12, N6)", () => {
         partyId: cust.id,
         applyRoundOff: false,
         lines: [{ description: "Free sample", qtyMilli: 1000, rateTenK: 0, gstRateBps: 0 }],
+        confirmFreeOfCharge: true,
       });
 
       const openBills = listOpenBillsForParty(db, DEFAULT_BUSINESS_ID, cust.id, "2026-12-21");

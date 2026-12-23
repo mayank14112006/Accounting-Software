@@ -32,6 +32,8 @@ const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 interface SourceLockState {
   failedAttempts: number;
   lockedUntil: number | null;
+  /** When the last wrong password was tried (round 6). */
+  lastAt?: number;
 }
 
 interface OwnerAuthRecord {
@@ -233,6 +235,64 @@ export function recordFailedLoginAttempt(
     attempts,
     retryAfterSeconds: locked ? Math.ceil(LOCKOUT_DURATION_MS / 1000) : 0,
   };
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Round 6 B1: wrong passwords slow down the sign-in name they were tried on, and nobody else.
+ *
+ * The app usually runs directly on the shop's computer, where every device looks like the same
+ * source, and a forwarded-address header can be made up by anyone. So the brake is per sign-in
+ * name: after 5 wrong passwords for a name, the next try for that name must wait, and the wait
+ * doubles with each further wrong password up to one minute. The right password works as soon
+ * as the wait is over; no one is shut out for a quarter of an hour. The owner always has a way
+ * in: `npm run reset-password` on the computer that holds the data.
+ * -------------------------------------------------------------------------------------------- */
+const FREE_TRIES = 5;
+const MAX_WAIT_SECONDS = 60;
+const FORGET_AFTER_MS = 15 * 60 * 1000;
+
+/** How long the next try must wait after this many wrong passwords in a row. */
+export function waitSecondsAfter(failures: number): number {
+  return failures < FREE_TRIES ? 0 : Math.min(MAX_WAIT_SECONDS, 2 ** (failures - FREE_TRIES));
+}
+
+const whoKey = (username: string) => `who:${username.trim().toLowerCase().slice(0, 60) || "owner"}`;
+
+/** Seconds a sign-in name must still wait before its next try (0 when it may try now). */
+export function signInWaitSeconds(db: AppDb, businessId: string, username: string, now = Date.now()): number {
+  const slot = readAuthRecord(db, businessId)?.locksBySource?.[whoKey(username)];
+  if (!slot?.lockedUntil || now >= slot.lockedUntil) return 0;
+  return Math.max(1, Math.ceil((slot.lockedUntil - now) / 1000));
+}
+
+/** Notes a wrong password for a sign-in name and returns how long its next try must wait. */
+export function recordWrongPassword(db: AppDb, businessId: string, username: string, now = Date.now()): { failures: number; waitSeconds: number } {
+  const rec = readAuthRecord(db, businessId);
+  if (!rec) return { failures: 0, waitSeconds: 0 };
+  const key = whoKey(username);
+  // Counters that have been quiet for a quarter of an hour are forgotten, and the list is kept short.
+  let entries = Object.entries(rec.locksBySource ?? {}).filter(([k, v]) => k === key || !k.startsWith("who:") || now - (v.lastAt ?? 0) < FORGET_AFTER_MS);
+  const who = entries.filter(([k]) => k.startsWith("who:") && k !== key);
+  if (who.length >= MAX_LOCK_SLOTS) {
+    const oldest = new Set(who.sort((a, b) => (a[1].lastAt ?? 0) - (b[1].lastAt ?? 0)).slice(0, who.length - MAX_LOCK_SLOTS + 1).map(([k]) => k));
+    entries = entries.filter(([k]) => !oldest.has(k));
+  }
+  const map: Record<string, SourceLockState> = Object.fromEntries(entries);
+  const prev = map[key];
+  const failures = (prev && now - (prev.lastAt ?? 0) < FORGET_AFTER_MS ? (prev.failedAttempts ?? 0) : 0) + 1;
+  const waitSeconds = waitSecondsAfter(failures);
+  map[key] = { failedAttempts: failures, lockedUntil: waitSeconds > 0 ? now + waitSeconds * 1000 : null, lastAt: now };
+  writeAuthRecord(db, businessId, { ...rec, locksBySource: map });
+  return { failures, waitSeconds };
+}
+
+export function clearWrongPasswords(db: AppDb, businessId: string, username: string): void {
+  const rec = readAuthRecord(db, businessId);
+  const key = whoKey(username);
+  if (!rec?.locksBySource?.[key]) return;
+  const map = { ...rec.locksBySource };
+  delete map[key];
+  writeAuthRecord(db, businessId, { ...rec, locksBySource: map });
 }
 
 export function resetLoginAttempts(db: AppDb, businessId: string, sourceKey = "local"): void {

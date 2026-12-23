@@ -166,8 +166,8 @@ export function computeLineGst(input: LineGstInput): LineGstResult {
 
   if (input.isTaxInclusive) {
     const denom = BigInt(BPS_SCALE + effectiveGstBps + effectiveCessBps);
-    const taxableValuePaise = roundHalfUpDiv(BigInt(netAmountPaise) * BigInt(BPS_SCALE), denom);
-    const totalTaxPaise = netAmountPaise - taxableValuePaise;
+    let taxableValuePaise = roundHalfUpDiv(BigInt(netAmountPaise) * BigInt(BPS_SCALE), denom);
+    let totalTaxPaise = netAmountPaise - taxableValuePaise;
 
     let cessPaise = 0;
     let gstPaise = totalTaxPaise;
@@ -186,8 +186,15 @@ export function computeLineGst(input: LineGstInput): LineGstResult {
     if (input.isInterstate) {
       igstPaise = gstPaise;
     } else {
-      cgstPaise = roundHalfUpDiv(gstPaise, 2);
-      sgstPaise = gstPaise - cgstPaise;
+      // B6: CGST and SGST are always the same amount. Half the tax is worked out once and used for
+      // both; when the tax is an odd number of paise, the taxable value takes the paisa.
+      const half = Math.floor(gstPaise / 2);
+      cgstPaise = half;
+      sgstPaise = half;
+      if (half * 2 !== gstPaise) {
+        taxableValuePaise += gstPaise - half * 2;
+        totalTaxPaise = netAmountPaise - taxableValuePaise;
+      }
     }
 
     return {
@@ -228,8 +235,9 @@ export function computeLineGst(input: LineGstInput): LineGstResult {
         BigInt(taxableValuePaise) * BigInt(effectiveGstBps),
         BigInt(BPS_SCALE)
       );
-      cgstPaise = roundHalfUpDiv(totalGst, 2);
-      sgstPaise = totalGst - cgstPaise;
+      // B6: the same half for both, so CGST and SGST never differ by a paisa.
+      cgstPaise = Math.floor(totalGst / 2);
+      sgstPaise = cgstPaise;
     }
   }
 

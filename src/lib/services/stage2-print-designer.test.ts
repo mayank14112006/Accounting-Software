@@ -218,7 +218,7 @@ describe("Stage 2 print designer", () => {
       const v = createItemVoucher(db, {
         businessId: DEFAULT_BUSINESS_ID, voucherType: "sales", voucherDate: "2026-12-10", partyId: cust.id,
         lines: Array.from({ length: 40 }, (_, i) => ({
-          itemId: items[i % 4]!.id, hsnSac: i % 2 === 0 ? "7308" : "7214", qtyMilli: 1000 + i * 250,
+          itemId: items[i % 4]!.id, hsnSac: i % 2 === 0 ? "7308" : "7214", qtyMilli: 1000 + i * 1000,
           rateTenK: 1_000_000 + i * 12_500, gstRateBps: i % 3 === 0 ? 500 : 1800, discountPaise: i % 5 === 0 ? 1000 : 0,
         })),
       }).voucher;

@@ -1,3 +1,4 @@
+import { clearWrongPasswords, recordWrongPassword, signInWaitSeconds } from "@/lib/auth.ts";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getControlDb } from "@/db/index.ts";
@@ -34,50 +35,38 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const forwarded = req.headers.get("x-forwarded-for");
-    // The address is whatever the caller claims, so it is kept apart from the per-name counters ("src:" against "name:").
-    const sourceKey = `src:${(forwarded ? forwarded.split(",")[0] : req.headers.get("x-real-ip"))?.trim() || "local"}`;
-
-    const lock = getLoginLockStatus(db, businessId, sourceKey);
-    if (lock.locked) {
-      const mins = Math.max(1, Math.ceil(lock.retryAfterSeconds / 60));
+    const body = loginSchema.parse(await req.json());
+    const username = (body.username ?? "").trim().toLowerCase();
+    // B1: the brake is on the sign-in name, never on "everyone from this source". A forwarded-address
+    // header is not trusted (anyone can make one up), and on a shop's own computer every device looks
+    // like the same source. Made-up names are counted the same way as real ones, so no answer tells
+    // whether a name exists.
+    const mustWait = signInWaitSeconds(db, businessId, username);
+    if (mustWait > 0) {
       return NextResponse.json(
-        { error: `Too many wrong passwords from this device. Sign-in is locked for ${mins} minute(s).` },
+        {
+          error: `Too many wrong passwords for this sign-in. Wait ${mustWait} second${mustWait === 1 ? "" : "s"} and try again. If the owner's password is lost, it can be set again on this computer with the command "npm run reset-password".`,
+          retryAfterSeconds: mustWait,
+        },
         { status: 429 }
       );
     }
-
-    const body = loginSchema.parse(await req.json());
-    const username = (body.username ?? "").trim().toLowerCase();
-    // A second brake that does not depend on where the request says it comes from.
-    // Only real sign-in names have a counter (a made-up name can never succeed, so there is nothing to slow down, and
-    // the list cannot be filled with them). A locked name is refused with the same "incorrect" answer a wrong password
-    // or a made-up name gets, even for the right password, so no answer ever tells whether a name exists.
-    const realName = !username || username === "owner" || teamUsernameExists(username, db);
-    const nameKey = nameLockKey(username);
-    const nameLock = realName ? getLoginLockStatus(db, businessId, nameKey) : { locked: false, retryAfterSeconds: 0, attempts: 0 };
-    const member = !nameLock.locked && username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
-    const passwordOk = nameLock.locked ? false : username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
+    const member = username && username !== "owner" ? checkTeamLogin(username, body.password, db) : null;
+    const passwordOk = username && username !== "owner" ? Boolean(member) : checkOwnerPassword(db, businessId, body.password);
     if (!passwordOk) {
-      const failed = recordFailedLoginAttempt(db, businessId, sourceKey);
-      if (realName) recordFailedLoginAttempt(db, businessId, nameKey, NAME_MAX_FAILED_ATTEMPTS);
-      const delayMs = failed.attempts >= 3 ? Math.min(2000, (failed.attempts - 2) * 500) : 250;
-      await new Promise((r) => setTimeout(r, delayMs));
-      if (failed.locked) {
-        return NextResponse.json(
-          { error: "Too many wrong passwords from this device. Sign-in is locked for 15 minutes." },
-          { status: 429 }
-        );
-      }
-      const left = 5 - failed.attempts;
+      const failed = recordWrongPassword(db, businessId, username);
+      await new Promise((r) => setTimeout(r, 250));
       return NextResponse.json(
-        { error: `Incorrect ${username ? "sign-in name or password" : "password"}. ${left} attempt(s) left before a 15-minute lock.` },
+        {
+          error:
+            `Incorrect ${username ? "sign-in name or password" : "password"}.` +
+            (failed.waitSeconds > 0 ? ` After several wrong tries, the next one must wait ${failed.waitSeconds} second${failed.waitSeconds === 1 ? "" : "s"}.` : ""),
+        },
         { status: 401 }
       );
     }
 
-    resetLoginAttempts(db, businessId, sourceKey);
-    resetLoginAttempts(db, businessId, nameKey);
+    clearWrongPasswords(db, businessId, username);
     const token = member ? createSessionToken(db, businessId, member.name, member.id) : createSessionToken(db, businessId, "Owner");
     writeAuditLog(db, { businessId, entityType: "session", entityId: member?.id ?? "owner", action: "create", actorName: member?.name ?? "Owner", reason: "Signed in" });
     const res = NextResponse.json({ ok: true, home: member ? homePathFor(actorOf(member)) : "/" });

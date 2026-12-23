@@ -312,9 +312,22 @@ export function runMixedOperations(opts: {
         postConfirmedBankRows(db, BIZ, ctx.bankBatch.batchId);
         stats.bankRows++;
       } else if (op < 0.82) {
-        const it = pick(ctx.goods);
+        // Round 6: a return is of goods that were actually sold, against the bill they were sold on.
+        const sold = sqlite
+          .prepare(
+            `SELECT v.id AS billId, v.party_id AS partyId, l.item_id AS itemId FROM vouchers v JOIN voucher_lines l ON l.voucher_id = v.id
+             WHERE v.business_id = ? AND v.voucher_type = 'sales' AND v.status = 'posted' AND v.voucher_date <= ? AND l.item_id IS NOT NULL
+             ORDER BY v.created_at DESC LIMIT 20`
+          )
+          .all(BIZ, date) as Array<{ billId: string; partyId: string; itemId: string }>;
+        // (Two random draws, as before round 6, so the rest of the mix keeps its sequence.)
+        const anyItem = pick(ctx.goods);
+        const anyCustomer = pick(ctx.customers);
+        const from = sold.length ? sold[i % sold.length]! : null;
+        const it = from ? ctx.goods.find((g) => g.id === from.itemId) ?? anyItem : anyItem;
         createItemVoucher(db, {
-          businessId: BIZ, voucherType: "credit_note", voucherDate: date, partyId: pick(ctx.customers).id,
+          businessId: BIZ, voucherType: "credit_note", voucherDate: date, partyId: from?.partyId ?? anyCustomer.id,
+          referenceVoucherId: from?.billId ?? null, narration: "Goods returned",
           lines: [{ itemId: it.id, qtyMilli: 1000, rateTenK: it.saleRateTenK, gstRateBps: it.gstRateBps }],
         });
       } else if (op < 0.92 && ctx.live.length > 0) {
@@ -332,8 +345,9 @@ export function runMixedOperations(opts: {
         cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: target.id, reason: "Random cancel" });
         stats.cancelled++;
       }
-    } catch {
+    } catch (err) {
       // Guards (settled bills, not enough stock and so on) are expected now and then.
+      if (process.env.KIT_DEBUG) console.log("[kit refused]", err instanceof Error ? err.message.slice(0, 90) : err);
       stats.refused++;
     }
   }

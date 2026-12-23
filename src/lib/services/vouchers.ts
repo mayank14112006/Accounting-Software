@@ -1,5 +1,6 @@
 import { assertBillLineLedger } from "./line-ledger.ts";
 import { assertReturnAllowed } from "./returns-guard.ts";
+import { assertBillHeader, assertBillLine, assertBillTotal } from "./bill-sanity.ts";
 import { assertNotStockLedger, checkManualJournalLines, recordJournalPartyChoices } from "./journals.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
@@ -121,6 +122,8 @@ export interface CreateItemVoucherInput {
   confirmUnusualDate?: boolean;
   /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
   confirmNegativeStock?: boolean;
+  /** "Yes, this bill is free of charge": for a bill whose total is zero. */
+  confirmFreeOfCharge?: boolean;
   /** Numbering series to use; the default series of the voucher type when left out. */
   seriesId?: string | null;
   /** Custom fields, charges, calculated quantity and the column layout this bill is entered with. */
@@ -151,6 +154,8 @@ export interface CreatePaymentReceiptInput {
   confirmUnusualDate?: boolean;
   /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
   confirmNegativeStock?: boolean;
+  /** "Yes, this bill is free of charge": for a bill whose total is zero. */
+  confirmFreeOfCharge?: boolean;
 }
 
 export interface VoucherWarning {
@@ -294,12 +299,14 @@ export function createItemVoucher(
       .from(parties)
       .where(and(eq(parties.id, input.partyId), eq(parties.businessId, input.businessId)))
       .get();
-    if (!party) throw new NotFoundError("Party not found");
+    if (!party) throw new NotFoundError("Choose the party from the list.");
+    assertBillHeader(tdb, input.businessId, { voucherType: input.voucherType, voucherDate: input.voucherDate, dueDate: input.dueDate, voucherNumber: input.voucherNumber, placeOfSupplyStateCode: input.placeOfSupplyStateCode, lineCount: input.lines.length }, party);
 
     const placeOfSupply = input.placeOfSupplyStateCode ?? party.stateCode ?? biz.stateCode;
     const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
+    // B11: on a sale under reverse charge the customer pays the tax to the government, so none is charged on the bill.
     const isTaxExemptDoc =
-      input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition";
+      input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition" || ((input.voucherType === "sales" || input.voucherType === "credit_note") && Boolean(input.isReverseCharge));
     const isReverseCharge =
       (input.voucherType === "purchase" || input.voucherType === "debit_note") &&
       Boolean(input.isReverseCharge);
@@ -370,6 +377,7 @@ export function createItemVoucher(
             .where(and(eq(items.id, line.itemId), eq(items.businessId, input.businessId)))
             .get()
         : undefined;
+      assertBillLine(tdb, line, itemRow, idx + 1);
 
       const taxability: Taxability = isTaxExemptDoc
         ? "exempt"
@@ -402,6 +410,7 @@ export function createItemVoucher(
       input.applyRoundOff ?? true
     );
     assertAmountInRange(totals.grandTotalPaise, "Voucher total");
+    assertBillTotal(totals.grandTotalPaise, input.confirmFreeOfCharge);
 
     const warnings = collectPartyAndLineWarnings(tdb, input.businessId, {
       voucherType: input.voucherType,
@@ -2053,6 +2062,8 @@ export function editPostedVoucher(
     confirmUnusualDate?: boolean;
   /** "Yes, go negative": for a business whose negative-stock policy is Warn. */
   confirmNegativeStock?: boolean;
+  /** "Yes, this bill is free of charge": for a bill whose total is zero. */
+  confirmFreeOfCharge?: boolean;
     lines?: readonly VoucherLineInput[];
     cashBankAccountId?: string;
     counterAccountId?: string | null;
@@ -2240,6 +2251,7 @@ export function editPostedVoucher(
         const itemRow = line.itemId
           ? tdb.select().from(items).where(and(eq(items.id, line.itemId), eq(items.businessId, businessId))).get()
           : undefined;
+        assertBillLine(tdb, line, itemRow, idx + 1, { alreadyOnBill: oldLines.some((o) => o.itemId === line.itemId) });
         const taxability: Taxability = isTaxExemptDoc
           ? "exempt"
           : (line.taxability ?? (itemRow?.taxability as Taxability | undefined) ?? "taxable");

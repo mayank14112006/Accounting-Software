@@ -574,7 +574,7 @@ describe("Stage 8 gate", () => {
         const r = rnd();
         if (r < 0.45) {
           // A billing user's sale: checked, then filed for approval.
-          const body = saleBody(pick(ctx.customers).id, pick(ctx.goods).id, date, { lines: [{ itemId: pick(ctx.goods).id, qtyMilli: 1_000 + Math.floor(rnd() * 3_000), rateTenK: 1_200_000, gstRateBps: 1800 }] });
+          const body = saleBody(pick(ctx.customers).id, pick(ctx.goods).id, date, { lines: [{ itemId: pick(ctx.goods).id, qtyMilli: 1_000 * (1 + Math.floor(rnd() * 3)), rateTenK: 1_200_000, gstRateBps: 1800 }] });
           try {
             dryRunVoucher(db, BIZ, body);
           } catch {
