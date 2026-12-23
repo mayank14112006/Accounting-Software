@@ -112,6 +112,10 @@ interface Understood {
   paymentMode: string;
   amountPaidPaise: number;
   doubtful?: string[];
+  printedTotalPaise?: number | null;
+  dueDate?: string | null;
+  partyDetailsToAdd?: Record<string, string> | null;
+  onAccount?: Array<{ allocationId: string; amountPaise: number; date: string; voucherNumber: string }>;
   billsInFile?: number;
   isReverseCharge?: boolean;
   lines: Array<{ kind: LineKind; categoryKey: string | null; categoryLabel: string | null; itemId: string | null; accountId: string | null; suggestedItemId: string | null; newItem: NewItemDraft | null; learned: boolean }>;
@@ -287,6 +291,16 @@ export function BillReviewClient({
   const [confirmNotOurs, setConfirmNotOurs] = React.useState(false);
   const doubtful = understood?.doubtful ?? [];
   const [checkedDoubtful, setCheckedDoubtful] = React.useState(false);
+  // D1: the total printed on the bill against the total about to be posted.
+  const printedTotal = understood?.printedTotalPaise ?? null;
+  const [confirmTotalDiffers, setConfirmTotalDiffers] = React.useState(false);
+  // D4: when the bill is due, from its own terms or the party's usual credit days.
+  const [dueDate, setDueDate] = React.useState(understood?.dueDate ?? "");
+  // D5 and D6: offered ticked, so the usual case needs no extra step.
+  const detailsToAdd = understood?.partyDetailsToAdd ?? null;
+  const [addPartyDetails, setAddPartyDetails] = React.useState(true);
+  const onAccount = understood?.onAccount ?? [];
+  const [applyOnAccount, setApplyOnAccount] = React.useState(true);
   const [reverseCharge, setReverseCharge] = React.useState(understood?.isReverseCharge ?? false);
   const [addNewItems, setAddNewItems] = React.useState(true);
   // "Did you pay this bill already?"
@@ -696,8 +710,10 @@ export function BillReviewClient({
           itemId: it.id,
           name: l.name.trim() || it.name,
           hsnSac: l.hsnSac.trim() || (it.hsnSac ?? ""),
-          gstRateBps: String(it.gstRateBps),
-          rate: l.rate && l.rate !== "0" ? l.rate : suggestedRate ? String(suggestedRate / 10000) : "0",
+          // D1: a line read from the bill keeps the tax and rate printed on the bill. Only a line
+          // added by hand takes them from the item.
+          gstRateBps: typeof l.sourceIndex === "number" ? l.gstRateBps : String(it.gstRateBps),
+          rate: l.rate && l.rate !== "0" ? l.rate : typeof l.sourceIndex === "number" ? l.rate : suggestedRate ? String(suggestedRate / 10000) : "0",
         };
       })
     );
@@ -715,6 +731,10 @@ export function BillReviewClient({
           ...(partyChoice === "new" && newParty ? { newParty: { ...newParty, type: voucherType === "sales" ? "customer" : "supplier" } } : { partyId }),
           ...(confirmNotOurs ? { confirmNotOurs: true } : {}),
           ...(checkedDoubtful ? { checkedDoubtful: true } : {}),
+          ...(confirmTotalDiffers ? { confirmTotalDiffers: true } : {}),
+          ...(dueDate && dueDate >= billDate ? { dueDate } : {}),
+          ...(partyChoice === "existing" && detailsToAdd && addPartyDetails && partyId === understood?.party.partyId ? { addPartyDetails: true } : {}),
+          ...(partyChoice === "existing" && onAccount.length > 0 && applyOnAccount && partyId === understood?.party.partyId ? { applyOnAccount: true } : {}),
           isReverseCharge: reverseCharge,
           payment:
             payMode === "credit"
@@ -1177,6 +1197,10 @@ export function BillReviewClient({
                 />
               </div>
               <div className="space-y-1">
+                <Label htmlFor="bill-due">{voucherType === "purchase" ? "Pay by" : "Due on"}</Label>
+                <Input id="bill-due" type="date" min={billDate} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              </div>
+              <div className="space-y-1">
                 <Label>Bill number</Label>
                 <Input
                   className={isLowBillNoConf ? "border-[#f59e0b]" : undefined}
@@ -1253,8 +1277,8 @@ What is on the bill ({lines.length})
                       <th className="py-1.5 px-2 min-w-[170px]">Item in my books</th>
                       <th className="py-1.5 px-2 min-w-[120px]">As written on the bill</th>
                       <th className="py-1.5 px-2 w-20">HSN/SAC</th>
-                      <th className="py-1.5 px-2 w-16 text-right">Qty</th>
-                      <th className="py-1.5 px-2 w-20 text-right">Rate</th>
+                      <th className="py-1.5 px-2 min-w-[72px] text-right">Qty</th>
+                      <th className="py-1.5 px-2 min-w-[96px] text-right">Rate</th>
                       <th className="py-1.5 px-2 w-16 text-right">Disc</th>
                       <th className="py-1.5 px-2 w-20">GST %</th>
                       {showAccounting && <th className="py-1.5 px-2 min-w-[130px]">Ledger</th>}
@@ -1512,6 +1536,37 @@ What is on the bill ({lines.length})
               </div>
             </div>
 
+            {doc.reviewStatus !== "posted" && printedTotal !== null && Math.abs(computedTotals.grandTotalPaise - printedTotal) > 100 && (
+              <div role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs space-y-1.5">
+                <div>
+                  The bill says <strong className="tabular-nums">{formatINR(printedTotal)}</strong>, but the lines above come to{" "}
+                  <strong className="tabular-nums">{formatINR(computedTotals.grandTotalPaise)}</strong>, a difference of{" "}
+                  <strong className="tabular-nums">{formatINR(Math.abs(computedTotals.grandTotalPaise - printedTotal))}</strong>. Check the rate and GST % on each line against the bill.
+                </div>
+                <label className="inline-flex items-center gap-1.5 font-medium">
+                  <input type="checkbox" checked={confirmTotalDiffers} onChange={(e) => setConfirmTotalDiffers(e.target.checked)} />
+                  <span>I have checked; post it at {formatINR(computedTotals.grandTotalPaise)}</span>
+                </label>
+              </div>
+            )}
+            {doc.reviewStatus !== "posted" && partyChoice === "existing" && partyId === understood?.party.partyId && detailsToAdd && (
+              <label className="flex items-start gap-1.5 text-xs">
+                <input type="checkbox" className="mt-0.5" checked={addPartyDetails} onChange={(e) => setAddPartyDetails(e.target.checked)} />
+                <span>
+                  Add these details from the bill to {selectedParty?.name ?? "this party"}:{" "}
+                  {[detailsToAdd.gstin ? `GSTIN ${detailsToAdd.gstin}` : "", detailsToAdd.billingAddress, detailsToAdd.city, detailsToAdd.pincode, detailsToAdd.phone, detailsToAdd.email].filter(Boolean).join(", ") || "state"}
+                </span>
+              </label>
+            )}
+            {doc.reviewStatus !== "posted" && partyChoice === "existing" && partyId === understood?.party.partyId && onAccount.length > 0 && (
+              <label className="flex items-start gap-1.5 text-xs">
+                <input type="checkbox" className="mt-0.5" checked={applyOnAccount} onChange={(e) => setApplyOnAccount(e.target.checked)} />
+                <span>
+                  {voucherType === "purchase" ? "You already paid" : "You already received"}{" "}
+                  {onAccount.map((a) => `${formatINR(a.amountPaise)} on ${a.date.slice(8, 10)}/${a.date.slice(5, 7)}/${a.date.slice(0, 4)}`).join(" and ")} that is not set against any bill. Set it against this bill?
+                </span>
+              </label>
+            )}
             {doc.reviewStatus !== "posted" && (
               <fieldset className="rounded-[6px] border border-[var(--color-border)] p-3 text-xs space-y-2">
                 <legend className="px-1 font-semibold text-[var(--color-foreground)]">
@@ -1571,6 +1626,7 @@ What is on the bill ({lines.length})
                       (partyChoice === "new" ? !newParty?.name.trim() : !partyId) ||
                       (understood?.kind === "not_ours" && !confirmNotOurs) ||
                       (doubtful.length > 0 && !checkedDoubtful) ||
+                      (printedTotal !== null && Math.abs(computedTotals.grandTotalPaise - printedTotal) > 100 && !confirmTotalDiffers) ||
                       (payMode === "bank" && !payBankId)
                     }
                   >
