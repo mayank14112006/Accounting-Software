@@ -1,3 +1,4 @@
+import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import { checkStatement, detectStatementBank, isDifferentBank, type CheckRow, type StatementBreak } from "../bank/statement-check.ts";
 import crypto from "node:crypto";
 import { formatINR } from "../accounting/money.ts";
@@ -151,7 +152,9 @@ export function createBankAccount(
       })
       .run();
 
-    writeAuditLog(tdb, {
+// A1: a bank account's opening balance is entered against Opening Balance Equity in the same save.
+    if ((input.openingBalancePaise ?? 0) !== 0) syncOpeningBalanceEquity(tdb, businessId);
+        writeAuditLog(tdb, {
       businessId,
       entityType: "bank_account",
       entityId: bankId,

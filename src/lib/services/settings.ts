@@ -1,3 +1,4 @@
+import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import Papa from "papaparse";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -422,6 +423,9 @@ export function importOpeningBalancesCsv(
       }
       updated += 1;
     }
+
+    // A1: ledger openings set by the import have their other side in Opening Balance Equity.
+    syncOpeningBalanceEquity(tdb, businessId);
 
     writeAuditLog(tdb, {
       businessId,

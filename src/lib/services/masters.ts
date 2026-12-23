@@ -1,3 +1,4 @@
+import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import { and, asc, eq } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
 import { accountGroups, accounts } from "@/db/schema/accounting.ts";
@@ -170,6 +171,7 @@ export function createLedgerAccount(
       updatedAt: now,
     })
     .run();
+  if ((input.openingBalancePaise ?? 0) !== 0) syncOpeningBalanceEquity(db, businessId);
 
   writeAuditLog(db, {
     businessId,
@@ -224,6 +226,8 @@ export function updateLedgerAccount(
     updatedAt: new Date().toISOString(),
   };
   db.update(accounts).set(nextValues).where(eq(accounts.id, accountId)).run();
+  // A1: the other side of a changed opening balance is Opening Balance Equity, in the same save.
+  if (nextValues.openingBalancePaise !== existing.openingBalancePaise || nextValues.openingBalanceSide !== existing.openingBalanceSide) syncOpeningBalanceEquity(db, businessId);
   writeAuditLog(db, {
     businessId,
     entityType: "account",

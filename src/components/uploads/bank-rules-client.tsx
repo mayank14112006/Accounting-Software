@@ -1,5 +1,6 @@
 "use client";
 
+import { parseRupeesToPaise } from "@/lib/accounting/money";
 import * as React from "react";
 import Link from "next/link";
 import { ArrowLeft, Trash2 } from "lucide-react";
@@ -64,6 +65,7 @@ export function BankRulesClient({
   const [acctNo, setAcctNo] = React.useState("");
   const [ifsc, setIfsc] = React.useState("");
   const [branch, setBranch] = React.useState("");
+  const [openingBal, setOpeningBal] = React.useState("");
 
   const [pattern, setPattern] = React.useState("");
   const [priority, setPriority] = React.useState("50");
@@ -92,7 +94,7 @@ export function BankRulesClient({
       const res = await fetch("/api/bank-accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bankName, accountNumber: acctNo || null, ifsc: ifsc || null, branch: branch || null }),
+        body: JSON.stringify({ bankName, accountNumber: acctNo || null, ifsc: ifsc || null, branch: branch || null, ...(openingBal.trim() ? { openingBalancePaise: parseRupeesToPaise(openingBal) } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -104,6 +106,7 @@ export function BankRulesClient({
       setAcctNo("");
       setIfsc("");
       setBranch("");
+      setOpeningBal("");
     } catch {
       setError("The bank account could not be added. Check that the app is running and try again.");
     } finally {
@@ -199,11 +202,12 @@ export function BankRulesClient({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <form onSubmit={addBank} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+          <form onSubmit={addBank} className="grid grid-cols-1 sm:grid-cols-6 gap-2">
             <Input required placeholder={en.uploads.rules.bankName} value={bankName} onChange={(e) => setBankName(e.target.value)} />
             <Input placeholder={en.uploads.rules.accountNo} value={acctNo} onChange={(e) => setAcctNo(e.target.value)} />
             <Input placeholder={en.uploads.rules.ifsc} value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase())} />
             <Input placeholder={en.uploads.rules.branch} value={branch} onChange={(e) => setBranch(e.target.value)} />
+            <Input aria-label="Opening balance in rupees" inputMode="decimal" className="tabular-nums-money" placeholder="Opening balance (₹)" value={openingBal} onChange={(e) => setOpeningBal(e.target.value)} />
             <Button type="submit" size="sm" disabled={busy !== null}>{busy === "bank" ? en.common.saving : en.common.save}</Button>
           </form>
           {banks.length > 0 && (
