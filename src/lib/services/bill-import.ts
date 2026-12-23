@@ -35,7 +35,7 @@ import {
   parseBankDate,
 } from "../bank/parser.ts";
 import { matchBankRow } from "../bank/matcher.ts";
-import { resolveAttachmentPath, resolveUploadsDir } from "./bank-import.ts";
+import { recheckBatchBalance, resolveAttachmentPath, resolveUploadsDir } from "./bank-import.ts";
 import {
   classifyUnmatchedBankRowsWithGemini,
   extractBankPdfWithGemini,
@@ -480,6 +480,7 @@ export async function processBankPdfUpload(
     } else {
       const aiCfg = getGeminiConfig(db, params.businessId);
       const res = await extractBankPdfWithGemini({
+        aboutBusiness: aboutBusinessText(db, params.businessId),
         buffer: params.buffer,
         extractedText: pdfRes.isScanned ? null : pdfRes.text,
         fetchImpl: params.fetchImpl,
@@ -633,6 +634,9 @@ export async function processBankPdfUpload(
       .where(eq(uploadBatches.id, batchId))
       .run();
 
+    // Round 5: the closing balance from the last line when the summary was not read (or read as
+    // zero), the first line that stops agreeing, and the bank named at the top of the statement.
+    recheckBatchBalance(db, params.businessId, batchId, pdfRes.text);
     return { batchId, status: "ready_to_review" as const };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to extract bank PDF";

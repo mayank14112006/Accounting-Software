@@ -64,6 +64,11 @@ interface BatchInfo {
   totalCreditPaise: number;
   totalRows: number;
   postedRows: number;
+  statementInfo?: {
+    balance: { firstBreak: { lineNumber: number; txnDate: string; narration: string; expectedBalancePaise: number; statedBalancePaise: number } | null; closingFrom: string | null } | null;
+    detectedBank: string | null;
+    differentBank: boolean;
+  };
 }
 
 interface BankReviewClientProps {
@@ -113,6 +118,11 @@ export function BankReviewClient({
   const [notice, setNotice] = React.useState<string | null>(null);
   const [partiesLeft, setPartiesLeft] = React.useState<Array<{ id: string; name: string; unused: boolean }>>([]);
   const [removingParties, setRemovingParties] = React.useState(false);
+  // "I have checked the statement; post anyway" for a statement that does not add up.
+  const [mismatchChecked, setMismatchChecked] = React.useState(false);
+  const [movingBank, setMovingBank] = React.useState(false);
+  const mismatch = batch.balanceCheckPassed === 0;
+  const postBlocked = mismatch && !mismatchChecked;
   const [error, setError] = React.useState<string | null>(null);
   const [splitRow, setSplitRow] = React.useState<BankRowItem | null>(null);
   const [rulePromptRow, setRulePromptRow] = React.useState<{ rowId: string; pattern: string } | null>(null);
@@ -257,7 +267,11 @@ export function BankReviewClient({
     setError(null);
     setSkippedPostRows([]);
     try {
-      const res = await fetch(`/api/uploads/${batch.id}/post`, { method: "POST" });
+      const res = await fetch(`/api/uploads/${batch.id}/post`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(mismatch && mismatchChecked ? { confirmBalanceMismatch: true } : {}),
+      });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error ?? "The entries could not be posted.");
@@ -533,6 +547,72 @@ export function BankReviewClient({
         </div>
       </Card>
 
+      {batch.statementInfo?.balance?.closingFrom === "last_line" && batch.balanceCheckPassed === 1 && (
+        <div className="text-xs text-[var(--color-muted-foreground)]">The statement&apos;s own closing balance was not found, so it was taken from the balance shown on the last line.</div>
+      )}
+
+      {mismatch && batch.status !== "posted" && batch.status !== "undone" && (
+        <div role="alert" className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs space-y-1.5">
+          <div className="font-semibold text-[var(--color-danger)]">This statement does not add up, so it cannot be posted yet.</div>
+          {batch.statementInfo?.balance?.firstBreak ? (
+            <div>
+              The balance first stops agreeing at <strong>line {batch.statementInfo.balance.firstBreak.lineNumber}</strong> ({formatDateDDMMYYYY(batch.statementInfo.balance.firstBreak.txnDate)}, &quot;
+              {batch.statementInfo.balance.firstBreak.narration}&quot;). Going by the line before it, the balance should be{" "}
+              <strong className="tabular-nums">{formatINR(batch.statementInfo.balance.firstBreak.expectedBalancePaise)}</strong>, but the statement shows{" "}
+              <strong className="tabular-nums">{formatINR(batch.statementInfo.balance.firstBreak.statedBalancePaise)}</strong>, a difference of{" "}
+              <strong className="tabular-nums">{formatINR(Math.abs(batch.statementInfo.balance.firstBreak.expectedBalancePaise - batch.statementInfo.balance.firstBreak.statedBalancePaise))}</strong>. A line just
+              before it may be missing, or this line&apos;s amount may have been read wrongly.
+            </div>
+          ) : (
+            <div>
+              Opening balance plus money in, less money out, comes to{" "}
+              <strong className="tabular-nums">{batch.computedClosingPaise !== null ? formatINR(batch.computedClosingPaise) : "an unknown amount"}</strong>, but the statement closes at{" "}
+              <strong className="tabular-nums">{batch.closingBalancePaise !== null ? formatINR(batch.closingBalancePaise) : "an unknown amount"}</strong>. A line may be missing or read wrongly.
+            </div>
+          )}
+          <label className="inline-flex items-center gap-1.5 font-medium">
+            <input type="checkbox" checked={mismatchChecked} onChange={(e) => setMismatchChecked(e.target.checked)} />
+            <span>I have checked the statement; post anyway</span>
+          </label>
+        </div>
+      )}
+
+      {batch.statementInfo?.differentBank && batch.statementInfo.detectedBank && batch.status !== "posted" && batch.status !== "undone" && (
+        <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
+          <div>
+            This looks like a <strong>{batch.statementInfo.detectedBank}</strong> statement, but it was uploaded into the account &quot;{bankAccount?.bankName}&quot;. Entries would go into the wrong bank account.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              className="h-7 text-xs"
+              disabled={movingBank || rows.some((r) => r.reviewStatus === "posted")}
+              onClick={async () => {
+                setMovingBank(true);
+                setError(null);
+                try {
+                  const res = await fetch(`/api/uploads/${batch.id}/payees`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "moveToBank", newBankName: batch.statementInfo!.detectedBank }) });
+                  const data = await res.json();
+                  if (!res.ok) setError(data.error ?? "The statement could not be moved.");
+                  else {
+                    setNotice(`This statement is now in the account "${data.result.bankName}".`);
+                    router.refresh();
+                    await reloadDetail();
+                  }
+                } catch {
+                  setError("The statement could not be moved. Check that the app is running and try again.");
+                } finally {
+                  setMovingBank(false);
+                }
+              }}
+            >
+              {movingBank ? "Moving…" : `Create a ${batch.statementInfo.detectedBank} account and move this statement there`}
+            </Button>
+            <span className="text-[var(--color-muted-foreground)]">If the account name is simply your own name for it, you can leave it as it is.</span>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-[6px] border border-[#fecaca] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           {error}
@@ -652,7 +732,7 @@ export function BankReviewClient({
         </div>
         {view === "payees" &&
           (!postNote ? (
-            <Button size="sm" onClick={() => void handlePost()} disabled={busy || counts.confirmed === 0}>
+            <Button size="sm" onClick={() => void handlePost()} disabled={busy || counts.confirmed === 0 || postBlocked}>
               {busy ? "Posting…" : `Post the answered lines (${counts.confirmed})`}
             </Button>
           ) : (
@@ -762,7 +842,7 @@ export function BankReviewClient({
             <Button
               size="sm"
               onClick={() => void handlePost()}
-              disabled={busy || counts.confirmed === 0}
+              disabled={busy || counts.confirmed === 0 || postBlocked}
             >
               {en.uploads.review.postConfirmed} ({counts.confirmed})
             </Button>

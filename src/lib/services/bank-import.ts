@@ -1,3 +1,4 @@
+import { checkStatement, detectStatementBank, isDifferentBank, type CheckRow, type StatementBreak } from "../bank/statement-check.ts";
 import crypto from "node:crypto";
 import { formatINR } from "../accounting/money.ts";
 import fs from "node:fs";
@@ -490,6 +491,9 @@ function populateBatchRows(
     })
     .where(eq(uploadBatches.id, batchId))
     .run();
+  // Round 5: the closing balance from the last line when the summary was not read, the first line
+  // that stops agreeing, and the bank named at the top of the sheet.
+  recheckBatchBalance(db, businessId, batchId, grid.slice(0, 12).map((r) => r.join(" ")).join("\n"));
 }
 
 export async function uploadAndProcessBankStatement(
@@ -878,6 +882,7 @@ export async function getUploadBatchDetail(
       fileName: att.originalName,
       totalDebitPaise,
       totalCreditPaise,
+      statementInfo: getStatementInfo(db, businessId, batchId),
     },
     bankAccount: bank,
     rows,
@@ -1121,6 +1126,15 @@ function oldestBillsFirst(
   return out;
 }
 
+/** Raised when a statement that does not add up is posted without the user's confirmation. */
+export class BalanceMismatchError extends ValidationError {
+  constructor(message: string) {
+    super(message);
+    (this as unknown as { code: string }).code = "BALANCE_CONFIRM_REQUIRED";
+    (this as unknown as { statusCode: number }).statusCode = 409;
+  }
+}
+
 export interface SkippedBankRow {
   rowId: string;
   rowIndex: number;
@@ -1132,7 +1146,7 @@ export function postConfirmedBankRows(
   db: AppDb,
   businessId: string,
   batchId: string,
-  options?: { actorName?: string }
+  options?: { actorName?: string; confirmBalanceMismatch?: boolean }
 ): { postedCount: number; skippedCount: number; skipped: SkippedBankRow[]; alreadyEnteredCount: number } {
   const batch = db
     .select()
@@ -1140,6 +1154,15 @@ export function postConfirmedBankRows(
     .where(and(eq(uploadBatches.id, batchId), eq(uploadBatches.businessId, businessId)))
     .get();
   if (!batch || !batch.bankAccountId) throw new NotFoundError("Upload batch not found");
+  // A statement that does not add up is posted only after the user has seen where and chosen to go on.
+  if (batch.balanceCheckPassed === 0 && !options?.confirmBalanceMismatch) {
+    const brk = getStatementInfo(db, businessId, batchId).balance?.firstBreak;
+    throw new BalanceMismatchError(
+      brk
+        ? `This statement does not add up. The balance first stops agreeing at line ${brk.lineNumber} (${brk.txnDate.slice(8, 10)}/${brk.txnDate.slice(5, 7)}/${brk.txnDate.slice(0, 4)}, "${brk.narration.slice(0, 60)}"). A line may be missing or read wrongly. Check the statement, then confirm to post anyway.`
+        : "This statement does not add up: its opening balance, lines and closing balance do not agree. A line may be missing or read wrongly. Check the statement, then confirm to post anyway."
+    );
+  }
 
   const bank = db
     .select()
@@ -1432,6 +1455,82 @@ export function postConfirmedBankRows(
   });
 
   return { postedCount, skippedCount: skipped.length, skipped, alreadyEnteredCount };
+}
+
+/**
+ * Round 5: checks that a statement adds up, once its lines are in. The closing balance is taken
+ * from the last line's running balance when the statement's own summary was not read, and the
+ * first line whose running balance stops agreeing is kept, so the screen can point at it. The
+ * bank named in the statement's heading is kept too, to warn when it was uploaded into an
+ * account of a different bank.
+ */
+export function recheckBatchBalance(db: AppDb, businessId: string, batchId: string, headingText?: string | null): void {
+  const sqlite = sqliteOf(db);
+  const batch = sqlite
+    .prepare(
+      `SELECT b.opening_balance_paise AS opening, b.closing_balance_paise AS closing, b.statement_info_json AS info, k.bank_name AS bankName
+       FROM upload_batches b LEFT JOIN bank_accounts k ON k.id = b.bank_account_id WHERE b.id = ? AND b.business_id = ?`
+    )
+    .get(batchId, businessId) as { opening: number | null; closing: number | null; info: string | null; bankName: string | null } | undefined;
+  if (!batch) return;
+  const rows = sqlite
+    .prepare("SELECT txn_date AS txnDate, narration, debit_paise AS debitPaise, credit_paise AS creditPaise, balance_paise AS balancePaise FROM bank_rows WHERE batch_id = ? ORDER BY row_index")
+    .all(batchId) as CheckRow[];
+  const check = checkStatement(rows, batch.opening, batch.closing);
+  let info: Record<string, unknown> = {};
+  try {
+    info = JSON.parse(batch.info ?? "{}") as Record<string, unknown>;
+  } catch {
+    info = {};
+  }
+  const detectedBank = headingText ? detectStatementBank(headingText) : ((info.detectedBank as string | null | undefined) ?? null);
+  const next = {
+    ...info,
+    balance: { firstBreak: check.firstBreak, closingFrom: check.closingFrom },
+    detectedBank,
+    differentBank: isDifferentBank(detectedBank, batch.bankName ?? ""),
+  };
+  sqlite
+    .prepare("UPDATE upload_batches SET opening_balance_paise = ?, closing_balance_paise = ?, computed_closing_paise = ?, balance_check_passed = ?, statement_info_json = ? WHERE id = ?")
+    .run(check.openingPaise, check.closingPaise, check.computedClosingPaise, check.passed === null ? null : check.passed ? 1 : 0, JSON.stringify(next), batchId);
+}
+
+/** What the statement check found, for the screen. */
+export function getStatementInfo(db: AppDb, businessId: string, batchId: string): { balance: { firstBreak: StatementBreak | null; closingFrom: string | null } | null; detectedBank: string | null; differentBank: boolean } {
+  const row = sqliteOf(db).prepare("SELECT statement_info_json AS info FROM upload_batches WHERE id = ? AND business_id = ?").get(batchId, businessId) as { info: string | null } | undefined;
+  try {
+    const info = JSON.parse(row?.info ?? "{}") as Record<string, unknown>;
+    return { balance: (info.balance as { firstBreak: StatementBreak | null; closingFrom: string | null } | undefined) ?? null, detectedBank: (info.detectedBank as string | undefined) ?? null, differentBank: Boolean(info.differentBank) };
+  } catch {
+    return { balance: null, detectedBank: null, differentBank: false };
+  }
+}
+
+/**
+ * Moves a statement that was uploaded into the wrong bank account to the right one. Only while
+ * nothing from it has been posted. The other account is created when a name is given instead.
+ */
+export function moveBatchToBank(db: AppDb, businessId: string, batchId: string, target: { bankAccountId?: string | null; newBankName?: string | null }): { bankAccountId: string; bankName: string } {
+  return db.transaction((tx) => {
+    const tdb = tx as unknown as AppDb;
+    const sqlite = sqliteOf(tdb);
+    const posted = (sqlite.prepare("SELECT COUNT(*) AS n FROM bank_rows WHERE batch_id = ? AND business_id = ? AND review_status = 'posted'").get(batchId, businessId) as { n: number }).n;
+    if (posted > 0) throw new ValidationError("Some lines of this statement are already posted. Undo the import first, then move the statement.");
+    let bankId = target.bankAccountId ?? null;
+    if (!bankId) {
+      const name = (target.newBankName ?? "").trim();
+      if (!name) throw new ValidationError("Choose the bank account this statement belongs to.");
+      const same = listBankAccounts(tdb, businessId).find((b) => b.bankName.trim().toLowerCase() === name.toLowerCase());
+      bankId = same ? same.id : createBankAccount(tdb, businessId, { bankName: name }).id;
+    }
+    const bank = sqlite.prepare("SELECT id, bank_name AS bankName FROM bank_accounts WHERE id = ? AND business_id = ? AND is_active = 1").get(bankId, businessId) as { id: string; bankName: string } | undefined;
+    if (!bank) throw new ValidationError("Choose the bank account this statement belongs to.");
+    sqlite.prepare("UPDATE upload_batches SET bank_account_id = ?, updated_at = ? WHERE id = ? AND business_id = ?").run(bank.id, new Date().toISOString(), batchId, businessId);
+    sqlite.prepare("UPDATE bank_rows SET bank_account_id = ? WHERE batch_id = ? AND business_id = ?").run(bank.id, batchId, businessId);
+    recheckBatchBalance(tdb, businessId, batchId);
+    writeAuditLog(tdb, { businessId, entityType: "upload_batch", entityId: batchId, action: "alter", newValue: { movedToBank: bank.bankName } });
+    return { bankAccountId: bank.id, bankName: bank.bankName };
+  });
 }
 
 /**

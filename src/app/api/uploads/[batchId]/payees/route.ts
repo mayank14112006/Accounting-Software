@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getDb, sqliteOf } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
-import { removeUnusedParties } from "@/lib/services/bank-import.ts";
+import { moveBatchToBank, removeUnusedParties } from "@/lib/services/bank-import.ts";
 import { answerPayeeGroup, approveSamePayees, getAutoPostKnownPayees, getBatchPayeeGroups, payeeCategoryChoices } from "@/lib/services/payees.ts";
 
 const answerSchema = z.discriminatedUnion("kind", [
@@ -19,6 +19,7 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("answer"), key: z.string().min(1), answer: answerSchema }),
   z.object({ action: z.literal("approveSame") }),
   z.object({ action: z.literal("removeParties"), partyIds: z.array(z.string()).max(200) }),
+  z.object({ action: z.literal("moveToBank"), bankAccountId: z.string().optional().nullable(), newBankName: z.string().max(80).optional().nullable() }),
 ]);
 
 /** The payees of one statement, as cards with one question each. */
@@ -59,6 +60,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ batchI
       const result = approveSamePayees(db, businessId, batchId);
       return NextResponse.json({ result, ...getBatchPayeeGroups(db, businessId, batchId) });
     }
+    if (body.action === "moveToBank") return NextResponse.json({ result: moveBatchToBank(db, businessId, batchId, body) });
     return NextResponse.json({ result: removeUnusedParties(db, businessId, body.partyIds) });
   } catch (error) {
     return apiErrorResponse(error);

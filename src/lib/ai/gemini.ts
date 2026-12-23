@@ -1,3 +1,4 @@
+import { splitStatementText } from "../bank/statement-check.ts";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import type { AppDb } from "@/db/index.ts";
@@ -254,6 +255,8 @@ export async function extractBillWithGemini(params: {
 }
 
 export async function extractBankPdfWithGemini(params: {
+  /** What the owner said about the business (Settings > About my business). */
+  aboutBusiness?: string | null;
   buffer: Buffer;
   extractedText?: string | null;
   fetchImpl?: typeof fetch;
@@ -261,27 +264,40 @@ export async function extractBankPdfWithGemini(params: {
   modelOverride?: string | null;
 }): Promise<{ data: ExtractedBankPdf; meta: GeminiCallMeta }> {
   const safeText = params.extractedText ? maskSensitiveNumbers(params.extractedText) : null;
-  const prompt = `Extract bank statement transactions into structured JSON. Mask any account numbers. Return ONLY JSON:
+  const ask = (text: string | null, part: number, parts: number) =>
+    callGeminiStructured({
+      prompt: `Extract bank statement transactions into structured JSON. Mask any account numbers. Return ONLY JSON:
 {
   "openingBalance": number | null,
   "closingBalance": number | null,
   "rows": [{ "date": "YYYY-MM-DD", "narration": string, "referenceNo": string | null, "debit": number, "credit": number, "balance": number | null }]
 }
-${safeText ? `\nStatement text:\n${safeText.slice(0, 20000)}` : ""}`;
+Give every transaction line, in the order printed, with its running balance when one is printed. Do not skip, merge or summarise lines.
+${parts > 1 ? `This is part ${part} of ${parts} of one statement. Return only the lines in this part. Give "openingBalance" only if this part prints it, and "closingBalance" only if this part prints it.` : ""}
+${params.aboutBusiness ? `What the owner told us about the business:\n${params.aboutBusiness}\n` : ""}${text ? `\nStatement text:\n${text}` : ""}`,
+      schema: extractedBankPdfSchema,
+      inlineData: text ? undefined : { mimeType: "application/pdf", base64: params.buffer.toString("base64") },
+      fetchImpl: params.fetchImpl,
+      apiKeyOverride: params.apiKeyOverride,
+      modelOverride: params.modelOverride,
+    });
 
-  return callGeminiStructured({
-    prompt,
-    schema: extractedBankPdfSchema,
-    inlineData: safeText
-      ? undefined
-      : {
-          mimeType: "application/pdf",
-          base64: params.buffer.toString("base64"),
-        },
-    fetchImpl: params.fetchImpl,
-    apiKeyOverride: params.apiKeyOverride,
-    modelOverride: params.modelOverride,
-  });
+  // A scanned statement goes as the file itself. A statement with text goes in parts cut on line
+  // ends, so its later pages are read too; the answers are joined in order. Nothing is cut off.
+  if (!safeText) return ask(null, 1, 1);
+  const parts = splitStatementText(safeText);
+  const merged: ExtractedBankPdf = { openingBalance: null, closingBalance: null, rows: [] };
+  let meta: GeminiCallMeta | null = null;
+  for (let i = 0; i < parts.length; i++) {
+    const res = await ask(parts[i]!, i + 1, parts.length);
+    if (merged.openingBalance === null || merged.openingBalance === undefined) merged.openingBalance = res.data.openingBalance ?? null;
+    if (res.data.closingBalance !== null && res.data.closingBalance !== undefined) merged.closingBalance = res.data.closingBalance;
+    merged.rows.push(...res.data.rows);
+    meta = meta
+      ? { ...res.meta, inputTokens: meta.inputTokens + res.meta.inputTokens, outputTokens: meta.outputTokens + res.meta.outputTokens, retried: meta.retried || res.meta.retried }
+      : res.meta;
+  }
+  return { data: merged, meta: meta! };
 }
 
 export async function classifyUnmatchedBankRowsWithGemini(params: {

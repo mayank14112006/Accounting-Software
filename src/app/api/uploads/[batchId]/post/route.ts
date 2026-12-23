@@ -17,7 +17,9 @@ export async function POST(req: NextRequest,
     const kinds = listBatchVoucherTypesToPost(db, businessId, batchId);
     for (const kind of kinds) assertCan(permissionForVoucherType(kind));
     assertMayPostWithoutApproval(db, businessId, kinds);
-    return NextResponse.json(postConfirmedBankRows(db, businessId, batchId));
+    // "I have checked the statement; post anyway" for a statement that does not add up.
+    const body = (await req.json().catch(() => ({}))) as { confirmBalanceMismatch?: boolean };
+    return NextResponse.json(postConfirmedBankRows(db, businessId, batchId, { confirmBalanceMismatch: body?.confirmBalanceMismatch === true }));
   } catch (error) {
     return apiErrorResponse(error);
   }
