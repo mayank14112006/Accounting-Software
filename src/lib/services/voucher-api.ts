@@ -108,6 +108,10 @@ export const createVoucherSchema = z.object({
   /** "Yes, go negative", for a business whose negative-stock policy is Warn. */
   confirmNegativeStock: z.boolean().optional(),
   confirmCashBelowZero: z.boolean().optional(),
+  /** B7: an approver's yes to a bill over the customer's credit limit. */
+  confirmCreditLimit: z.boolean().optional(),
+  /** B7: a bill stopped by a limit, sent to an approver instead of being posted. */
+  sendForApproval: z.boolean().optional(),
   confirmFreeOfCharge: z.boolean().optional(),
   allowExpiredBatch: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
@@ -154,7 +158,12 @@ export function withoutLineCosts<T extends { cogsPaise?: number | null }>(lines:
 }
 
 /** Posts a voucher from a checked request body. Returns what the address answers with. */
-export function postVoucherBody(db: AppDb, businessId: string, input: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+export interface PostVoucherOptions {
+  /** Someone who may approve has let the bill go over the customer's credit limit (B7). */
+  allowOverCreditLimit?: boolean;
+}
+
+export function postVoucherBody(db: AppDb, businessId: string, input: CreateVoucherBody, options: PostVoucherOptions = {}): { status: number; json: Record<string, unknown> } {
   // A key sent by a person is kept apart from the keys the app makes for its own postings (uploads,
   // bank lines, recurring invoices), so it can never name one of those vouchers.
   const body: CreateVoucherBody = input.idempotencyKey ? { ...input, idempotencyKey: userIdempotencyKey(input.idempotencyKey) } : input;
@@ -163,13 +172,13 @@ export function postVoucherBody(db: AppDb, businessId: string, input: CreateVouc
     if (earlier) {
       // The same save sent twice: answer with the voucher already made and change nothing about it.
       if (earlier.t !== body.voucherType) throw new ValidationError("This entry was already saved. Open it from the list instead of saving it again.");
-      return postVoucherBodyInner(db, businessId, { ...body, sourceDocId: null });
+      return postVoucherBodyInner(db, businessId, { ...body, sourceDocId: null }, options);
     }
   }
-  if (!body.costCentreId || body.previewWarnings) return postVoucherBodyInner(db, businessId, body);
+  if (!body.costCentreId || body.previewWarnings) return postVoucherBodyInner(db, businessId, body, options);
   let result: { status: number; json: Record<string, unknown> } | null = null;
   withVoucherCostCentre(db, businessId, body.costCentreId, (t) => {
-    result = postVoucherBodyInner(t, businessId, body);
+    result = postVoucherBodyInner(t, businessId, body, options);
     return ((result.json.voucher as { id?: string } | undefined)?.id) ?? null;
   });
   return result!;
@@ -189,7 +198,7 @@ export function withVoucherCostCentre(db: AppDb, businessId: string, costCentreI
   });
 }
 
-function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucherBody): { status: number; json: Record<string, unknown> } {
+function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucherBody, options: PostVoucherOptions = {}): { status: number; json: Record<string, unknown> } {
   const isItemVoucher =
     body.voucherType === "sales" ||
     body.voucherType === "bill_of_supply" ||
@@ -258,6 +267,7 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
       confirmUnusualDate: body.confirmUnusualDate,
       confirmNegativeStock: body.confirmNegativeStock,
       confirmFreeOfCharge: body.confirmFreeOfCharge,
+      allowOverCreditLimit: options.allowOverCreditLimit,
       lines: body.lines ?? [],
     });
     if (body.sourceDocId) linkVoucherToTradeDoc(db, businessId, result.voucher.id, body.sourceDocId);

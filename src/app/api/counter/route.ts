@@ -12,8 +12,9 @@ import {
   removeHeldBill,
   saveCounterSettings,
 } from "@/lib/services/counter.ts";
-import { apiErrorResponse, assertCan, assertMayPostWithoutApproval, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
+import { apiErrorResponse, assertCan, assertMayPostWithoutApproval, requestActor, requireApiAuth, logApiAction } from "@/lib/api-utils.ts";
 import { counterActionPermission } from "@/lib/permissions.ts";
+import { assertRoleLimits } from "@/lib/services/role-limits.ts";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, "That is not a valid date.");
 
@@ -79,6 +80,7 @@ async function handlePost(req: NextRequest) {
     assertCan(counterActionPermission(body.action));
     if (body.action === "sale") {
       assertMayPostWithoutApproval(db, businessId, ["sales", "receipt"]);
+      assertRoleLimits(db, businessId, requestActor(), { voucherType: "sales", voucherDate: body.saleDate, lines: body.lines }, getTodayIST());
       return NextResponse.json({ sale: postCounterSale(db, businessId, body) }, { status: 201 });
     }
     if (body.action === "hold") holdCounterBill(db, businessId, { ...body, payload: body.payload ?? {} });

@@ -105,3 +105,75 @@ describe("Round 6 B11: a business with no GSTIN does not charge GST", () => {
     }
   });
 });
+
+describe("Round 6 B7: what a billing clerk can do", () => {
+  it("limits set for a role refuse an old date, a price under cost or far under the item's price, and too large a discount; the owner is never limited", async () => {
+    const { roleLimitRefusal, saveRoleLimits, getRoleLimits } = await import("./role-limits.ts");
+    const { makeGoods } = await import("./test-kit.ts");
+    const { OWNER_ACTOR } = await import("../permissions.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const soap = makeGoods(db, "Limit Soap", 1800, 100_000);
+      sqlite.prepare("UPDATE items SET sale_rate_ten_k = 1000000, purchase_rate_ten_k = 600000, avg_cost_ten_k = 600000, is_tax_inclusive_sale = 0 WHERE id = ?").run(soap.id);
+      const clerk = { userId: "u1", name: "Clerk", role: "billing" as const, permissions: ["sales" as const] };
+      const bill = (over: Record<string, unknown> = {}, line: Record<string, unknown> = {}) => ({
+        voucherType: "sales", voucherDate: "2026-12-22", lines: [{ itemId: soap.id, qtyMilli: 1_000, rateTenK: 1_000_000, gstRateBps: 1800, ...line }], ...over,
+      });
+      const today = "2026-12-22";
+      // Nothing is limited until the owner sets a limit.
+      expect(getRoleLimits(db, BIZ).billing).toEqual({ earliestDaysBack: null, minPrice: "none", underPricePct: 0, maxDiscountPct: null });
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({ voucherDate: "2026-11-01" }, { rateTenK: 100 }), today)).toBeNull();
+
+      saveRoleLimits(db, BIZ, { billing: { earliestDaysBack: 0, minPrice: "cost", underPricePct: 0, maxDiscountPct: 10 } });
+      expect(roleLimitRefusal(db, BIZ, clerk, bill(), today)).toBeNull();
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({ voucherDate: "2026-12-01" }), today)).toMatch(/dated today/);
+      // ₹0.01 a piece is under the cost of ₹60.00.
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { rateTenK: 100 }), today)).toMatch(/Limit Soap.*below what it cost/);
+      // ₹100 less a discount of ₹15 is 15% off: over the 10% allowed.
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { discountPaise: 1_500 }), today)).toMatch(/discount of 15%.*10%/);
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { discountPaise: 1_000 }), today)).toBeNull();
+      // A purchase bill is not a sale: price and discount limits do not apply, the date limit does.
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({ voucherType: "purchase" }, { rateTenK: 100 }), today)).toBeNull();
+
+      saveRoleLimits(db, BIZ, { billing: { earliestDaysBack: 3, minPrice: "under_price", underPricePct: 20, maxDiscountPct: null } });
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({ voucherDate: "2026-12-19" }), today)).toBeNull();
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({ voucherDate: "2026-12-18" }), today)).toMatch(/3 days back/);
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { rateTenK: 800_000 }), today)).toBeNull();
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { rateTenK: 790_000 }), today)).toMatch(/more than 20% under its price of ₹100\.00/);
+      // The same price reached through a discount is the same thing.
+      expect(roleLimitRefusal(db, BIZ, clerk, bill({}, { discountPaise: 2_100 }), today)).toMatch(/more than 20% under/);
+
+      expect(roleLimitRefusal(db, BIZ, OWNER_ACTOR, bill({ voucherDate: "2026-01-01" }, { rateTenK: 100 }), today)).toBeNull();
+      expect(() => saveRoleLimits(db, BIZ, { billing: { earliestDaysBack: -1, minPrice: "none", underPricePct: 0, maxDiscountPct: 500 } })).toThrow();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("with the credit limit set to Block a bill over the limit is refused, an approver can let it through, and Warn saves as before", async () => {
+    const { createItemVoucher } = await import("./vouchers.ts");
+    const { setCreditLimitPolicy } = await import("./role-limits.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Limited Customer", "customer");
+      sqlite.prepare("UPDATE parties SET credit_limit_paise = 1000000 WHERE id = ?").run(cust.id);
+      const soap = makeGoods(db, "Credit Soap", 1800, 1_000_000);
+      const sell = (qty: number, extra: Record<string, unknown> = {}) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-22", partyId: cust.id, lines: [{ itemId: soap.id, qtyMilli: qty, rateTenK: 1_000_000, gstRateBps: 1800 }], ...extra });
+      // Warn (as before): ₹11,800 against a limit of ₹10,000 is saved with a warning.
+      expect(sell(100_000).warnings.some((w) => w.code === "CREDIT_LIMIT")).toBe(true);
+      setCreditLimitPolicy(db, BIZ, "block");
+      let thrown: unknown;
+      try { sell(10_000); } catch (e) { thrown = e; }
+      expect((thrown as { code?: string }).code).toBe("CREDIT_LIMIT_BLOCK");
+      expect((thrown as Error).message).toMatch(/Limited Customer.*credit limit of ₹10,000\.00/);
+      const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n;
+      sell(10_000, { allowOverCreditLimit: true });
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBe(before + 1);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});

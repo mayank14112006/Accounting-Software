@@ -40,6 +40,7 @@ import {
   type Taxability,
 } from "../accounting/gst.ts";
 import {
+  formatINR,
   qtyTimesRateToPaise,
   roundHalfUpDiv,
   splitDrCr,
@@ -74,6 +75,7 @@ import { assertNoExpiredBatchSold, assertStockDepth } from "./batch-guard.ts";
 import { getFeatureSwitches } from "./customisation.ts";
 import { assertCashNotBelowZero } from "./cash-guard.ts";
 import { chargesNoGstOnSales } from "../print/roles.ts";
+import { LimitError, getCreditLimitPolicy } from "./role-limits.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -131,6 +133,8 @@ export interface CreateItemVoucherInput {
   /** Custom fields, charges, calculated quantity and the column layout this bill is entered with. */
   customisation?: VoucherCustomisationInput | null;
   /** Stage 5: set when the user has confirmed selling a batch that is past its expiry date. */
+  /** Someone who may approve has let this bill go over the customer's credit limit. */
+  allowOverCreditLimit?: boolean;
   allowExpiredBatch?: boolean;
   lines: readonly VoucherLineInput[];
 }
@@ -431,6 +435,12 @@ export function createItemVoucher(
           rateTenK: c.line.rateTenK,
         })),
     });
+
+    // B7: where the owner chose Block, a bill that takes a customer over their credit limit is
+    // refused unless someone who may approve let it through.
+    if (!input.allowOverCreditLimit && warnings.some((w) => w.code === "CREDIT_LIMIT") && getCreditLimitPolicy(tdb, input.businessId) === "block") {
+      throw new LimitError("CREDIT_LIMIT_BLOCK", `This bill would take ${party.name} over their credit limit of ${formatINR(party.creditLimitPaise)}. Bills over the limit are blocked in Settings.`);
+    }
 
     const now = new Date().toISOString();
     const voucherId = newId("vch");

@@ -50,6 +50,7 @@ interface BusinessData {
   invoiceWatermark: string | null;
   negativeStockPolicy: string;
   cashBelowZeroPolicy?: string;
+  creditLimitPolicy?: string;
   booksBeginFrom?: string | null;
 }
 
@@ -259,6 +260,7 @@ export function SettingsClient({
           invoiceWatermark: biz.invoiceWatermark || null,
           negativeStockPolicy: biz.negativeStockPolicy,
           cashBelowZeroPolicy: biz.cashBelowZeroPolicy ?? "ask",
+          creditLimitPolicy: biz.creditLimitPolicy ?? "warn",
           booksBeginFrom: biz.booksBeginFrom || null,
         }),
       });
@@ -554,6 +556,13 @@ export function SettingsClient({
                     <option value="ask">Ask first</option>
                     <option value="block">Block</option>
                     <option value="allow">Allow without asking</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>When a bill takes a customer over their credit limit</Label>
+                  <Select value={biz.creditLimitPolicy ?? "warn"} onChange={(e) => setBiz({ ...biz, creditLimitPolicy: e.target.value })}>
+                    <option value="warn">Warn</option>
+                    <option value="block">Block (it can be sent for approval)</option>
                   </Select>
                 </div>
                 <div className="space-y-1">

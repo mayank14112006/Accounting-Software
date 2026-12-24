@@ -37,7 +37,18 @@ interface TeamData {
   roles: RoleInfo[];
   permissions: Array<{ key: string; label: string }>;
   addresses: string[];
+  limits: Record<string, RoleLimits>;
 }
+interface RoleLimits {
+  earliestDaysBack: number | null;
+  minPrice: "none" | "cost" | "under_price";
+  underPricePct: number;
+  maxDiscountPct: number | null;
+}
+const LIMITED = [
+  { key: "billing", label: "Billing" },
+  { key: "accountant", label: "Accountant" },
+];
 
 interface UserDraft {
   id: string | null;
@@ -106,6 +117,44 @@ export function TeamClient() {
   };
 
   const roleOf = (key: string) => data?.roles.find((r) => r.key === key);
+
+  // What each role may do when making a bill. Kept as typed text until saved.
+  const [limitDraft, setLimitDraft] = React.useState<Record<string, { date: string; days: string; price: string; pct: string; disc: string }> | null>(null);
+  React.useEffect(() => {
+    if (!data || limitDraft) return;
+    const d: Record<string, { date: string; days: string; price: string; pct: string; disc: string }> = {};
+    for (const r of LIMITED) {
+      const l = data.limits?.[r.key] ?? { earliestDaysBack: null, minPrice: "none", underPricePct: 0, maxDiscountPct: null };
+      d[r.key] = {
+        date: l.earliestDaysBack === null ? "any" : l.earliestDaysBack === 0 ? "today" : "days",
+        days: l.earliestDaysBack && l.earliestDaysBack > 0 ? String(l.earliestDaysBack) : "7",
+        price: l.minPrice,
+        pct: String(l.underPricePct || 10),
+        disc: l.maxDiscountPct === null ? "" : String(l.maxDiscountPct),
+      };
+    }
+    setLimitDraft(d);
+  }, [data, limitDraft]);
+  const saveLimits = async () => {
+    if (!limitDraft) return;
+    const limits: Record<string, RoleLimits> = {};
+    for (const r of LIMITED) {
+      const d = limitDraft[r.key]!;
+      const days = Number.parseInt(d.days, 10);
+      const pct = Number.parseInt(d.pct, 10);
+      const disc = d.disc.trim() === "" ? null : Number(d.disc);
+      if (d.date === "days" && !(days >= 1 && days <= 365)) return setErr(`${r.label}: days back must be a whole number from 1 to 365.`);
+      if (d.price === "under_price" && !(pct >= 0 && pct <= 100)) return setErr(`${r.label}: the percentage under the item's price must be from 0 to 100.`);
+      if (disc !== null && !(Number.isInteger(disc) && disc >= 0 && disc <= 100)) return setErr(`${r.label}: the highest discount must be a whole number from 0 to 100, or empty for no limit.`);
+      limits[r.key] = {
+        earliestDaysBack: d.date === "any" ? null : d.date === "today" ? 0 : days,
+        minPrice: d.price as RoleLimits["minPrice"],
+        underPricePct: d.price === "under_price" ? pct : 0,
+        maxDiscountPct: disc,
+      };
+    }
+    await post("limits", { action: "saveLimits", limits }, "The limits were saved.");
+  };
 
   const startNew = () => {
     const role = data?.roles.find((r) => r.key === "billing") ?? data?.roles[0];
@@ -320,6 +369,57 @@ export function TeamClient() {
               <Button onClick={() => void saveDraft()} disabled={busy === "user"}>{busy === "user" ? "Saving…" : draft.id ? "Save changes" : "Add user"}</Button>
               <Button variant="outline" onClick={() => setDraft(null)} disabled={busy === "user"}>Cancel</Button>
             </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {limitDraft && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-semibold">Limits when making a bill</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <p className="text-[var(--color-muted-foreground)]">
+              These apply to everyone with that role in this company. A bill beyond a limit is refused, and the person can send it to an approver instead. The owner is never limited.
+            </p>
+            <div className="grid gap-4 md:grid-cols-2">
+              {LIMITED.map((r) => {
+                const d = limitDraft[r.key]!;
+                const set = (patch: Partial<typeof d>) => setLimitDraft({ ...limitDraft, [r.key]: { ...d, ...patch } });
+                return (
+                  <div key={r.key} className="space-y-3 rounded-[6px] border border-[var(--color-border)] p-3">
+                    <div className="font-medium">{r.label}</div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`lim-date-${r.key}`}>Earliest date of a new entry</Label>
+                      <div className="flex gap-2">
+                        <select id={`lim-date-${r.key}`} className={selectClass} value={d.date} onChange={(e) => set({ date: e.target.value })}>
+                          <option value="any">Any date</option>
+                          <option value="today">Today only</option>
+                          <option value="days">Up to some days back</option>
+                        </select>
+                        {d.date === "days" && <Input aria-label="Days back" className="w-24" inputMode="numeric" value={d.days} onChange={(e) => set({ days: e.target.value })} />}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`lim-price-${r.key}`}>Lowest selling price</Label>
+                      <div className="flex gap-2">
+                        <select id={`lim-price-${r.key}`} className={selectClass} value={d.price} onChange={(e) => set({ price: e.target.value })}>
+                          <option value="none">No limit</option>
+                          <option value="cost">Not below cost</option>
+                          <option value="under_price">Not more than a percentage under the item&apos;s price</option>
+                        </select>
+                        {d.price === "under_price" && <Input aria-label="Percentage under the item's price" className="w-24" inputMode="numeric" value={d.pct} onChange={(e) => set({ pct: e.target.value })} />}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`lim-disc-${r.key}`}>Highest discount on a line (%)</Label>
+                      <Input id={`lim-disc-${r.key}`} className="w-32" inputMode="numeric" placeholder="No limit" value={d.disc} onChange={(e) => set({ disc: e.target.value })} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <Button onClick={() => void saveLimits()} disabled={busy === "limits"}>{busy === "limits" ? "Saving…" : "Save limits"}</Button>
           </CardContent>
         </Card>
       )}

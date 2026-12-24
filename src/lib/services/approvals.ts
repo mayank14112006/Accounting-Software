@@ -88,7 +88,7 @@ export function dryRunVoucher(db: AppDb, businessId: string, body: CreateVoucher
   let amountPaise: number | null = null;
   try {
     db.transaction((tx) => {
-      const result = postVoucherBody(tx as unknown as AppDb, businessId, { ...body, idempotencyKey: undefined });
+      const result = postVoucherBody(tx as unknown as AppDb, businessId, { ...body, idempotencyKey: undefined }, { allowOverCreditLimit: true });
       const voucher = result.json.voucher as { grandTotalPaise?: number } | undefined;
       // What the voucher would come to, exactly as it would be posted (tax, charges and rounding included).
       if (typeof voucher?.grandTotalPaise === "number") amountPaise = voucher.grandTotalPaise;
@@ -282,7 +282,8 @@ export function decideApproval(
   const body = createVoucherSchema.parse(JSON.parse(row.payload_json));
   db.transaction((tx) => {
     const t = tx as unknown as AppDb;
-    const result = postVoucherBody(t, businessId, { ...body, previewWarnings: false });
+    // The approver's yes covers a credit limit set to Block: that is what the request was sent for.
+    const result = postVoucherBody(t, businessId, { ...body, previewWarnings: false }, { allowOverCreditLimit: true });
     const voucher = result.json.voucher as { id: string } | undefined;
     if (!voucher?.id) throw new ValidationError("This request could not be posted. Ask the person to enter it again.");
     sqliteOf(t)

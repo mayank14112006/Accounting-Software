@@ -7,6 +7,8 @@ import { listVouchersPaged } from "@/lib/services/vouchers.ts";
 import { createVoucherSchema, estimateVoucherAmountPaise, postVoucherBody } from "@/lib/services/voucher-api.ts";
 import { dryRunVoucher, requestApproval, voucherNeedsApproval } from "@/lib/services/approvals.ts";
 import { can, permissionForVoucherType } from "@/lib/permissions.ts";
+import { assertRoleLimits } from "@/lib/services/role-limits.ts";
+import { getTodayIST } from "@/lib/accounting/dates.ts";
 import { apiErrorResponse, requestActor, requireApiAuth } from "@/lib/api-utils.ts";
 
 export async function GET(req: NextRequest) {
@@ -83,7 +85,10 @@ export async function POST(req: NextRequest) {
     const actor = requestActor();
     if (!can(actor, permissionForVoucherType(body.voucherType))) throw new ForbiddenError();
 
-    if (!body.previewWarnings && voucherNeedsApproval(db, businessId, body.voucherType) && !can(actor, "approve")) {
+    // B7: a bill stopped by one of this person's limits, or by a credit limit set to Block, goes to an approver when they ask.
+    const askedApproval = Boolean(body.sendForApproval) && !can(actor, "approve");
+    if (!body.previewWarnings && !askedApproval) assertRoleLimits(db, businessId, actor, body, getTodayIST());
+    if (!body.previewWarnings && (askedApproval || voucherNeedsApproval(db, businessId, body.voucherType)) && !can(actor, "approve")) {
       // Checked exactly as if it were being posted, then undone: nothing reaches the books until it is approved.
       const checked = dryRunVoucher(db, businessId, body);
       const request = requestApproval(db, businessId, {
@@ -101,7 +106,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const result = postVoucherBody(db, businessId, body);
+    const result = postVoucherBody(db, businessId, body, { allowOverCreditLimit: Boolean(body.confirmCreditLimit) && can(actor, "approve") });
     return NextResponse.json(result.json, { status: result.status });
   } catch (error) {
     return apiErrorResponse(error);

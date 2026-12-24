@@ -112,7 +112,7 @@ export function apiErrorResponse(error: unknown) {
   }
   if (error instanceof AccountingError) {
     return NextResponse.json(
-      { error: error.message, code: error.code },
+      { error: error.message, code: error.code, ...((error as { canSendForApproval?: boolean }).canSendForApproval ? { canSendForApproval: true } : {}) },
       { status: error.statusCode }
     );
   }

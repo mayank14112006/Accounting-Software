@@ -114,6 +114,7 @@ export default async function NewVoucherPage({
       godowns={listGodowns(db, businessId).map((g) => g.name)}
       businessStateCode={stateCode}
       noGstOnSales={chargesNoGstOnSales(getBusinessProfile(db, businessId))}
+      mayApprove={can(actor, "approve")}
       parties={parties}
       items={shownItems}
       accounts={accounts}

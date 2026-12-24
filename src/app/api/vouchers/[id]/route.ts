@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
-import { isValidIsoDate } from "@/lib/accounting/dates.ts";
+import { getTodayIST, isValidIsoDate } from "@/lib/accounting/dates.ts";
+import { assertRoleLimits } from "@/lib/services/role-limits.ts";
 import { editPostedVoucher, getVoucherDetail } from "@/lib/services/vouchers.ts";
 import { resolveVoucherCustomisation } from "@/lib/services/customisation.ts";
 import type { VoucherType } from "@/lib/accounting/engine.ts";
@@ -145,6 +146,7 @@ export async function PUT(req: NextRequest,
     const current = getVoucherDetail(db, businessId, id).voucher;
     assertMayChangeVoucher(current, voucherNeedsApproval(db, businessId, current.voucherType));
     assertNotTdsVoucher(db, id);
+    assertRoleLimits(db, businessId, requestActor(), { voucherType: current.voucherType, voucherDate: rest.voucherDate ?? current.voucherDate, lines: rest.lines }, getTodayIST());
     const customisation = ITEM_TYPES.has(current.voucherType)
       ? resolveVoucherCustomisation(db, businessId, current.voucherType as VoucherType, {
           customValues,

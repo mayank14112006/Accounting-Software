@@ -194,6 +194,8 @@ interface VoucherEntryClientProps {
   businessStateCode: string;
   /** The business has no GSTIN or is under composition, so its sales carry no GST. */
   noGstOnSales?: boolean;
+  /** This person may approve entries, so may let a bill over a credit limit through. */
+  mayApprove?: boolean;
   parties: PartyOption[];
   items: ItemOption[];
   accounts: AccountOption[];
@@ -388,6 +390,7 @@ export function VoucherEntryClient({
   initialType,
   businessStateCode,
   noGstOnSales,
+  mayApprove,
   parties,
   items,
   accounts,
@@ -511,6 +514,9 @@ export function VoucherEntryClient({
   const [confirmExpiredMsg, setConfirmExpiredMsg] = React.useState<string | null>(null);
   const [confirmCashMsg, setConfirmCashMsg] = React.useState<string | null>(null);
   const cashOkRef = React.useRef(false);
+  // A bill stopped by a limit: an approver may let a credit limit through; anyone else may send it for approval.
+  const [limitMsg, setLimitMsg] = React.useState<{ text: string; credit: boolean } | null>(null);
+  const limitChoiceRef = React.useRef<"approval" | "confirm" | null>(null);
   const dateOkRef = React.useRef(false);
   const allowExpiredRef = React.useRef(false);
   const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? prefill?.party.id ?? "");
@@ -1046,6 +1052,8 @@ export function VoucherEntryClient({
         ...(confirmUnusualDate || dateOkRef.current ? { confirmUnusualDate: true } : {}),
         ...(allowExpiredRef.current ? { allowExpiredBatch: true } : {}),
         ...(cashOkRef.current ? { confirmCashBelowZero: true } : {}),
+        ...(limitChoiceRef.current === "approval" ? { sendForApproval: true } : {}),
+        ...(limitChoiceRef.current === "confirm" ? { confirmCreditLimit: true } : {}),
       };
 
       if (isItemMode) {
@@ -1182,6 +1190,13 @@ export function VoucherEntryClient({
         }
         if (res.status === 409 && data.code === "DATE_CONFIRM_REQUIRED") {
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
+          return;
+        }
+        // A choice made for an earlier try does not carry over to a changed bill.
+        limitChoiceRef.current = null;
+        if (res.status === 409 && data.canSendForApproval && !isEditing) {
+          setConfirmWarningsOpen(false);
+          setLimitMsg({ text: data.error ?? "This bill is beyond a limit.", credit: data.code === "CREDIT_LIMIT_BLOCK" });
           return;
         }
         if (res.status === 409 && data.code === "CASH_BELOW_ZERO_CONFIRM") {
@@ -2406,6 +2421,20 @@ export function VoucherEntryClient({
           dateOkRef.current = false;
           setConfirmDateMsg(null);
         }}
+      />
+      <ConfirmDialog
+        open={Boolean(limitMsg)}
+        title={limitMsg?.credit ? "Over the credit limit" : "Beyond your limit"}
+        description={limitMsg ? `${limitMsg.text} ${limitMsg.credit && mayApprove ? "You can approve entries, so you may save it anyway." : "You can send it to an approver, who can post it."}` : ""}
+        confirmLabel={limitMsg?.credit && mayApprove ? "Save anyway" : "Send for approval"}
+        cancelLabel="Go back"
+        busy={saving}
+        onConfirm={() => {
+          limitChoiceRef.current = limitMsg?.credit && mayApprove ? "confirm" : "approval";
+          setLimitMsg(null);
+          void submitVoucher(true);
+        }}
+        onCancel={() => setLimitMsg(null)}
       />
       <ConfirmDialog
         open={Boolean(confirmCashMsg)}

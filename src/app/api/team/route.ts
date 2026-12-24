@@ -1,7 +1,8 @@
 import os from "node:os";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getControlDb } from "@/db/index.ts";
+import { getControlDb, getDb } from "@/db/index.ts";
+import { getRoleLimits, saveRoleLimits } from "@/lib/services/role-limits.ts";
 import { ensureDefaultWorkspace, writeAuditLog } from "@/lib/accounting/engine.ts";
 import { ValidationError } from "@/lib/accounting/errors.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
@@ -31,6 +32,7 @@ const postSchema = z.discriminatedUnion("action", [
     companyIds: z.array(z.string().max(40)).max(50).nullable().optional(),
     isActive: z.boolean().optional(),
   }),
+  z.object({ action: z.literal("saveLimits"), limits: z.record(z.unknown()) }),
   z.object({ action: z.literal("createCompany"), name: z.string().max(80) }),
   z.object({ action: z.literal("renameCompany"), id: z.string().max(40), name: z.string().max(80) }),
   z.object({ action: z.literal("setCompanyActive"), id: z.string().max(40), isActive: z.boolean() }),
@@ -64,6 +66,8 @@ export async function GET(req: NextRequest) {
       roles: (["accountant", "billing", "viewer"] as const).map((r) => ({ key: r, label: ROLE_LABELS[r], defaults: ROLE_DEFAULTS[r] })),
       permissions: PERMISSIONS.filter((p) => p.key !== "team"),
       addresses: deviceAddresses(req),
+      // Limits are kept with the company that is open, like its other settings.
+      limits: getRoleLimits(getDb(), ensureDefaultWorkspace(getDb()).businessId),
     });
   } catch (error) {
     return apiErrorResponse(error);
@@ -100,6 +104,12 @@ export async function POST(req: NextRequest) {
         ].filter(Boolean);
         log("team_user", user.id, "alter", `Changed ${user.name}: ${what.join(", ") || "details"}`);
         return NextResponse.json({ user });
+      }
+      case "saveLimits": {
+        const db = getDb();
+        const limits = saveRoleLimits(db, ensureDefaultWorkspace(db).businessId, body.limits);
+        writeAuditLog(db, { businessId: ensureDefaultWorkspace(db).businessId, entityType: "settings", entityId: "role_limits", action: "alter", reason: "Limits for accountant and billing users changed" });
+        return NextResponse.json({ limits });
       }
       case "createCompany": {
         const company = createCompany(body.name);
