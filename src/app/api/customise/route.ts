@@ -1,3 +1,4 @@
+import { setFieldJob } from "@/lib/services/tracked-fields.ts";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db/index.ts";
@@ -43,6 +44,18 @@ const fieldBody = z.object({
   sortOrder: z.number().int().optional(),
 });
 
+/** What a bill-line field does, and which items use it (tracked fields). */
+const jobBody = z.object({
+  job: z.enum(["info", "qty", "piece", "lot", "kind", "place", "measure", "once", "issued"]),
+  options: z.array(z.string().trim().min(1).max(80)).max(200).optional(),
+  applies: z
+    .object({ mode: z.enum(["all", "groups", "items"]), groups: z.array(z.string().max(60)).max(100).optional(), itemIds: z.array(z.string().max(60)).max(2000).optional() })
+    .optional(),
+  uniqueAcrossItems: z.boolean().optional(),
+  hasExpiry: z.boolean().optional(),
+  formula: z.string().max(200).nullable().optional(),
+});
+
 const chargeBody = z.object({
   name: z.string().trim().min(1, "Enter a name for the charge.").max(60),
   accountId: z.string().min(1, "Choose a ledger for the charge."),
@@ -77,8 +90,9 @@ const actionSchema = z.discriminatedUnion("action", [
     level: z.enum(CUSTOM_FIELD_LEVELS),
     fieldType: z.enum(CUSTOM_FIELD_TYPES),
     field: fieldBody,
+    job: jobBody.optional(),
   }),
-  z.object({ action: z.literal("updateField"), id: z.string().min(1), field: fieldBody.partial() }),
+  z.object({ action: z.literal("updateField"), id: z.string().min(1), field: fieldBody.partial(), job: jobBody.optional() }),
   z.object({ action: z.literal("deleteField"), id: z.string().min(1) }),
   z.object({
     action: z.literal("saveColumns"),
@@ -139,14 +153,19 @@ export async function POST(req: NextRequest) {
         saveFeatureSwitches(db, businessId, body.features);
         break;
       case "createField":
-        createCustomField(db, businessId, {
-          level: body.level,
-          fieldType: body.fieldType,
-          ...body.field,
+        // The field and its job are saved together or not at all.
+        db.transaction((tx) => {
+          const t = tx as unknown as typeof db;
+          const made = createCustomField(t, businessId, { level: body.level, fieldType: body.fieldType, ...body.field });
+          if (body.job && body.level === "voucher_line" && body.job.job !== "info") setFieldJob(t, businessId, made.id, body.job);
         });
         break;
       case "updateField":
-        updateCustomField(db, businessId, body.id, body.field);
+        db.transaction((tx) => {
+          const t = tx as unknown as typeof db;
+          updateCustomField(t, businessId, body.id, body.field);
+          if (body.job) setFieldJob(t, businessId, body.id, body.job);
+        });
         break;
       case "deleteField":
         deleteCustomField(db, businessId, body.id);

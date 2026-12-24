@@ -28,6 +28,8 @@ import {
   parseRateToTenK,
 } from "@/lib/accounting/money";
 import type { ItemWithUnit } from "@/lib/services/items";
+import { TrackedInputs, countNumbers, useTrackedFields } from "./tracked-inputs";
+import { TrackedItemPanel } from "./tracked-item-panel";
 
 interface MovementRow {
   id: string;
@@ -62,6 +64,12 @@ export function ItemLedgerClient({
     String((initialItem.avgCostTenK || initialItem.purchaseRateTenK || 0) / 10000)
   );
   const [adjReason, setAdjReason] = React.useState("");
+  // What this item is tracked by (lot, numbers, kind, place), and the values typed for this adjustment.
+  const tracked = useTrackedFields(item.itemType === "goods" ? item.id : null);
+  const [adjTracked, setAdjTracked] = React.useState<Record<string, string>>({});
+  const [trackedTick, setTrackedTick] = React.useState(0);
+  const pieceField = tracked.fields.find((f) => f.job === "piece" && !f.whenTyped) ?? tracked.fields.find((f) => f.job === "piece" && (adjTracked[f.key] ?? "").trim());
+  const pieceCount = pieceField ? countNumbers(adjTracked[pieceField.key] ?? "") : 0;
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [negWarnMsg, setNegWarnMsg] = React.useState<string | null>(null);
@@ -73,9 +81,11 @@ export function ItemLedgerClient({
       const payload = {
         adjustmentDate: adjDate,
         adjustmentType: adjType,
-        qtyMilli: parseQtyToMilli(adjQty || "0"),
+        // With numbers typed, the quantity is their count.
+        qtyMilli: pieceCount > 0 ? pieceCount * 1000 : parseQtyToMilli(adjQty || "0"),
         rateTenK: parseRateToTenK(adjRate || "0"),
         reason: adjReason,
+        tracked: adjTracked,
         confirmNegativeStock,
         // One "Yes, go ahead" answers whichever question the server asked (stock below zero, an unusual date, no cost given).
         confirmUnusualDate: confirmNegativeStock,
@@ -105,6 +115,8 @@ export function ItemLedgerClient({
       }
       setAdjQty("");
       setAdjReason("");
+      setAdjTracked({});
+      setTrackedTick((t) => t + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to record adjustment");
     } finally {
@@ -216,9 +228,10 @@ export function ItemLedgerClient({
                   </Label>
                   <Input
                     id="adj-qty"
-                    required
+                    required={pieceCount === 0}
+                    disabled={pieceCount > 0}
                     className="tabular-nums-money"
-                    value={adjQty}
+                    value={pieceCount > 0 ? String(pieceCount) : adjQty}
                     onChange={(e) => setAdjQty(e.target.value)}
                   />
                 </div>
@@ -242,6 +255,7 @@ export function ItemLedgerClient({
                   />
                 </div>
               </div>
+              <TrackedInputs fields={tracked.fields} values={adjTracked} onChange={setAdjTracked} itemId={item.id} incoming={adjType === "increase"} />
               <div className="flex justify-end">
                 <Button type="submit" size="sm" disabled={saving}>
                   {saving ? en.common.saving : en.items.adjustStockButton}
@@ -250,6 +264,10 @@ export function ItemLedgerClient({
             </form>
           </CardContent>
         </Card>
+      )}
+
+      {item.itemType === "goods" && (
+        <TrackedItemPanel itemId={item.id} unitCode={item.unitCode} fields={tracked.fields} group={tracked.group} lotRule={tracked.lotRule} groups={tracked.groups} onSaved={tracked.reload} refreshKey={trackedTick} />
       )}
 
       {/* Stock Movement Ledger Table */}

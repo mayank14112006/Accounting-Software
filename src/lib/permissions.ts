@@ -201,6 +201,9 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
   // Lists that entry forms search. Costs are left out of item results for those who may not see them.
   if (p === "/api/accounts" || p === "/api/units" || p === "/api/groups") return read ? "any" : ["settings"];
   if (startsWith(p, "/api/accounts") || startsWith(p, "/api/units") || startsWith(p, "/api/groups")) return ["settings"];
+  // Tracked fields: anyone signed in may look a number up while billing; setting an item up or
+  // keeping a register needs items or sales.
+  if (p === "/api/tracked") return read ? "any" : ["items", "sales"];
   if (p === "/api/items") return read ? "any" : ["items"];
   if (startsWith(p, "/api/items")) return ["items"];
   if (p === "/api/parties") return read ? "any" : ["parties"];

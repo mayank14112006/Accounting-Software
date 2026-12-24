@@ -1,5 +1,6 @@
 import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../accounting/errors.ts";
+import { FIELD_JOBS } from "../customisation/field-jobs.ts";
 import { writeAuditLog } from "../accounting/engine.ts";
 import {
   NUMBER_JOBS,
@@ -20,17 +21,7 @@ import {
  * The rules themselves live in one place, `accounting/tracked.ts`.
  */
 
-export const FIELD_JOBS: ReadonlyArray<{ job: FieldJob; label: string; meaning: string; example: string }> = [
-  { job: "info", label: "Just information", meaning: "Printed and searchable. Nothing else.", example: "Vehicle number, remarks" },
-  { job: "qty", label: "Works out the quantity", meaning: "A number used in the quantity formula.", example: "Pieces, length" },
-  { job: "piece", label: "One number = one piece", meaning: "Each value is a single unit. In once, out once.", example: "IMEI, serial no., chassis no., tag no." },
-  { job: "lot", label: "Lot", meaning: "Each value is a lot with its own quantity, and an expiry date if you want one.", example: "Batch, roll, bale, heat no." },
-  { job: "kind", label: "Kind", meaning: "Stock is kept separately for each value. Values come from a list.", example: "Size, colour, grade, purity" },
-  { job: "place", label: "Place", meaning: "Where the stock is. Stock is kept for each place and can be moved between places.", example: "Godown, rack, branch, van" },
-  { job: "measure", label: "Second measure", meaning: "A second quantity carried with the stock and reduced with it.", example: "Weight with pieces, metres with rolls" },
-  { job: "once", label: "Use once", meaning: "Not stock. A document number that may be billed only once.", example: "GR no., LR no., challan no." },
-  { job: "issued", label: "Issue, then use", meaning: "Not stock. Numbers are entered in a register first; a bill may use only a number that is in the register and free.", example: "GR book, delivery order, job card" },
-];
+export { FIELD_JOBS };
 const JOB_KEYS = new Set(FIELD_JOBS.map((j) => j.job));
 
 export interface FieldJobDTO {
@@ -46,6 +37,13 @@ export interface FieldJobDTO {
   formula: string | null;
   /** True once a posted bill has used the field: its job can no longer be changed. */
   inUse: boolean;
+  /** The chosen items by name, when the field is limited to chosen items. */
+  appliesItems: Array<{ id: string; name: string }>;
+}
+
+/** The item groups in use, for the "chosen groups" list. */
+export function listItemGroups(db: AppDb, businessId: string): string[] {
+  return (sqliteOf(db).prepare("SELECT DISTINCT TRIM(item_group) AS g FROM items WHERE business_id = ? AND item_group IS NOT NULL AND TRIM(item_group) <> '' ORDER BY 1").all(businessId) as Array<{ g: string }>).map((r) => r.g);
 }
 
 interface Row {
@@ -104,6 +102,7 @@ export function listFieldJobs(db: AppDb, businessId: string): FieldJobDTO[] {
       hasExpiry: o.builtin === "batchNo" || o.hasExpiry === true,
       formula: o.formula ?? null,
       inUse: job !== "info" && job !== "qty" ? fieldInUse(db, businessId, r.key) : false,
+      appliesItems: (parse<FieldApplies>(r.applies, { mode: "all" }).itemIds ?? []).map((id) => ({ id, name: (sqliteOf(db).prepare("SELECT name FROM items WHERE id = ?").get(id) as { name: string } | undefined)?.name ?? "(removed item)" })),
     };
   });
 }
@@ -161,8 +160,8 @@ export function setFieldJob(db: AppDb, businessId: string, fieldId: string, inpu
     ...(formula ? { formula } : {}),
   };
   sqlite
-    .prepare("UPDATE custom_field_definitions SET job = ?, job_options_json = ?, applies_json = ?, options_json = ?, use_in_qty_formula = ?, updated_at = ? WHERE id = ?")
-    .run(input.job, JSON.stringify(jobOptions), JSON.stringify(applies), old.builtin ? row.options : JSON.stringify(options), input.job === "qty" ? 1 : 0, new Date().toISOString(), fieldId);
+    .prepare("UPDATE custom_field_definitions SET job = ?, job_options_json = ?, applies_json = ?, options_json = ?, updated_at = ? WHERE id = ?")
+    .run(input.job, JSON.stringify(jobOptions), JSON.stringify(applies), old.builtin ? row.options : JSON.stringify(options), new Date().toISOString(), fieldId);
   // Stock already in the books is sorted under the field's values (or left as "not sorted").
   rebuildTracked(sqlite, businessId);
   writeAuditLog(db, { businessId, entityType: "settings", entityId: fieldId, action: "alter", reason: `${row.label} now does: ${FIELD_JOBS.find((j) => j.job === input.job)?.label ?? input.job}` });

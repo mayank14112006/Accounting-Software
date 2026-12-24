@@ -22,6 +22,9 @@ export async function POST(req: NextRequest,
       confirmNegativeStock,
       confirmUnusualDate: Boolean(body?.confirmUnusualDate),
       valueAtUsualCost: Boolean(body?.valueAtUsualCost),
+      // The item's tracked values for this stock: its lot, numbers, kind, place.
+      tracked: body?.tracked && typeof body.tracked === "object" ? (body.tracked as Record<string, unknown>) : null,
+      allowExpired: Boolean(body?.allowExpired),
     });
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

@@ -1,3 +1,4 @@
+import { listFieldJobs, listItemGroups } from "./tracked-fields.ts";
 import { assertBillLineLedger, billLineLedgerRefusal } from "./line-ledger.ts";
 import { and, asc, eq } from "drizzle-orm";
 import { sqliteOf, type AppDb } from "@/db/index.ts";
@@ -1079,6 +1080,9 @@ export function getCustomiseSettings(db: AppDb, businessId: string) {
   return {
     features: getFeatureSwitches(db, businessId),
     fields: listCustomFields(db, businessId, { includeInactive: true }),
+    // What each bill-line field does (tracked fields), and the item groups a field can be limited to.
+    fieldJobs: listFieldJobs(db, businessId),
+    itemGroups: listItemGroups(db, businessId),
     charges: listChargeDefinitions(db, businessId, true),
     columnsByType: Object.fromEntries(
       VOUCHER_TYPES.map((t) => [t, getEntryColumns(db, businessId, t)])

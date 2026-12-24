@@ -20,6 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { en } from "@/lib/i18n/en";
+import { FIELD_JOBS, fieldTypeForJob, jobLabel, type FieldJobKey } from "@/lib/customisation/field-jobs";
 import { formatBps, formatINR } from "@/lib/accounting/money";
 import {
   BUILTIN_ENTRY_COLUMNS,
@@ -43,6 +44,13 @@ export interface CustomiseSettings {
   columnsByType: Record<string, EntryColumnConfig[]>;
   behaviours: VoucherBehaviourDTO[];
   series: VoucherSeriesDTO[];
+  /** What each bill-line field does, and the item groups in use. */
+  fieldJobs?: Array<{
+    fieldId: string; fieldKey: string; label: string; job: FieldJobKey; builtin: boolean; options: string[];
+    applies: { mode: "all" | "groups" | "items"; groups?: string[]; itemIds?: string[] };
+    uniqueAcrossItems: boolean; hasExpiry: boolean; formula: string | null; inUse: boolean; appliesItems: Array<{ id: string; name: string }>;
+  }>;
+  itemGroups?: string[];
 }
 
 type TabKey = "columns" | "fields" | "charges" | "vouchers" | "features";
@@ -81,6 +89,15 @@ interface FieldForm {
   min: string;
   max: string;
   pattern: string;
+  /** What the field does (bill line fields only). */
+  job: FieldJobKey;
+  jobLocked: boolean;
+  appliesMode: "all" | "groups" | "items";
+  appliesGroups: string;
+  appliesItems: Array<{ id: string; name: string }>;
+  uniqueAcrossItems: boolean;
+  hasExpiry: boolean;
+  formula: string;
 }
 
 const emptyFieldForm = (level: CustomFieldDefDTO["level"]): FieldForm => ({
@@ -96,6 +113,14 @@ const emptyFieldForm = (level: CustomFieldDefDTO["level"]): FieldForm => ({
   min: "",
   max: "",
   pattern: "",
+  job: "info",
+  jobLocked: false,
+  appliesMode: "all",
+  appliesGroups: "",
+  appliesItems: [],
+  uniqueAcrossItems: false,
+  hasExpiry: false,
+  formula: "",
 });
 
 interface ChargeForm {
@@ -261,8 +286,17 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
 
   /* ------------------------------- Your fields ------------------------------ */
 
-  const editField = (f: CustomFieldDefDTO) =>
+  const editField = (f: CustomFieldDefDTO) => {
+    const j = (data.fieldJobs ?? []).find((x) => x.fieldId === f.id);
     setFieldForm({
+      job: j?.job ?? "info",
+      jobLocked: Boolean(j?.inUse),
+      appliesMode: j?.applies.mode ?? "all",
+      appliesGroups: (j?.applies.groups ?? []).join(", "),
+      appliesItems: j?.appliesItems ?? [],
+      uniqueAcrossItems: Boolean(j?.uniqueAcrossItems),
+      hasExpiry: Boolean(j?.hasExpiry),
+      formula: j?.formula ?? "",
       id: f.id,
       level: f.level,
       label: f.label,
@@ -276,6 +310,14 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
       max: f.validation?.max !== undefined ? String(f.validation.max) : "",
       pattern: f.validation?.pattern ?? "",
     });
+  };
+
+  const searchItems = React.useCallback(async (q: string): Promise<ComboboxOption[]> => {
+    const res = await fetch(`/api/items?pageSize=20&search=${encodeURIComponent(q)}`);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { items?: Array<{ id: string; name: string }>; rows?: Array<{ id: string; name: string }> };
+    return (json.items ?? json.rows ?? []).map((i) => ({ value: i.id, label: i.name }));
+  }, []);
 
   const saveField = async () => {
     if (!fieldForm) return;
@@ -304,13 +346,34 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
       showInPrint: fieldForm.showInPrint,
       validation: Object.keys(validation).length > 0 ? validation : null,
     };
+    // What the field does, for a bill line field.
+    let job: Record<string, unknown> | undefined;
+    if (fieldForm.level === "voucher_line") {
+      const tracked = fieldForm.job !== "info" && fieldForm.job !== "qty";
+      if ((fieldForm.job === "kind" || fieldForm.job === "place") && options.length === 0) {
+        setErr(fieldForm.job === "kind" ? "Type the values of this kind, separated by commas, for example S, M, L." : "Type the places, separated by commas, for example Shop, Godown.");
+        return;
+      }
+      const groups = fieldForm.appliesGroups.split(",").map((g) => g.trim()).filter(Boolean);
+      if (tracked && fieldForm.appliesMode === "groups" && groups.length === 0) return setErr("Type at least one item group, or choose all items.");
+      if (tracked && fieldForm.appliesMode === "items" && fieldForm.appliesItems.length === 0) return setErr("Choose at least one item, or choose all items.");
+      job = {
+        job: fieldForm.job,
+        options,
+        applies: !tracked || fieldForm.appliesMode === "all" ? { mode: "all" } : fieldForm.appliesMode === "groups" ? { mode: "groups", groups } : { mode: "items", itemIds: fieldForm.appliesItems.map((i) => i.id) },
+        uniqueAcrossItems: fieldForm.uniqueAcrossItems,
+        hasExpiry: fieldForm.hasExpiry,
+        formula: fieldForm.formula.trim() || null,
+      };
+    }
     const saved = fieldForm.id
-      ? await post("field", { action: "updateField", id: fieldForm.id, field })
+      ? await post("field", { action: "updateField", id: fieldForm.id, field, ...(job ? { job } : {}) })
       : await post("field", {
           action: "createField",
           level: fieldForm.level,
           fieldType: fieldForm.fieldType,
           field,
+          ...(job ? { job } : {}),
         });
     if (saved) {
       setFieldForm(null);
@@ -640,6 +703,7 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
                       <TableRow>
                         <TableHead>Name</TableHead>
                         <TableHead>Type</TableHead>
+                        {lvl.key === "voucher_line" && <TableHead>What it does</TableHead>}
                         {lvl.key === "voucher_line" && <TableHead>Name in formula</TableHead>}
                         <TableHead>Required</TableHead>
                         <TableHead>Prints</TableHead>
@@ -653,6 +717,16 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
                         <TableRow key={f.id}>
                           <TableCell className="font-medium">{f.label}</TableCell>
                           <TableCell>{FIELD_TYPES.find((t) => t.key === f.fieldType)?.label}</TableCell>
+                          {lvl.key === "voucher_line" && (
+                            <TableCell className="text-xs">
+                              {jobLabel((data.fieldJobs ?? []).find((j) => j.fieldId === f.id)?.job)}
+                              {(() => {
+                                const j = (data.fieldJobs ?? []).find((x) => x.fieldId === f.id);
+                                if (!j || j.applies.mode === "all") return null;
+                                return <span className="block text-[var(--color-muted-foreground)]">{j.applies.mode === "groups" ? `Only for items in: ${(j.applies.groups ?? []).join(", ")}` : `Only for ${j.appliesItems.length} chosen item${j.appliesItems.length === 1 ? "" : "s"}`}</span>;
+                              })()}
+                            </TableCell>
+                          )}
                           {lvl.key === "voucher_line" && (
                             <TableCell className="font-mono text-xs">{f.fieldType === "number" ? f.fieldKey : ""}</TableCell>
                           )}
@@ -691,6 +765,12 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
                 )}
                 {rows.length === 0 && (
                   <CardContent className="p-4 pt-0 text-xs text-[var(--color-subtle-foreground)]">No fields added yet.</CardContent>
+                )}
+                {lvl.key === "voucher_line" && (data.fieldJobs ?? []).some((j) => j.builtin) && (
+                  <CardContent className="border-t border-[var(--color-border)] p-4 text-xs text-[var(--color-muted-foreground)]">
+                    Built in, with their own columns on the bill:{" "}
+                    {(data.fieldJobs ?? []).filter((j) => j.builtin).map((j) => `${j.label} (${jobLabel(j.job)})`).join(", ")}. They follow the same rules as your own fields and are switched on under Features.
+                  </CardContent>
                 )}
               </Card>
             );
@@ -1048,6 +1128,107 @@ export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSet
               </div>
             )}
           </div>
+          {fieldForm.level === "voucher_line" && (
+            <div className="space-y-2 rounded-[6px] border border-[var(--color-border)] p-3">
+              <div className="space-y-1">
+                <Label htmlFor="ff-job">What does this field do?</Label>
+                <Select
+                  id="ff-job"
+                  value={fieldForm.job}
+                  disabled={fieldForm.jobLocked}
+                  onChange={(e) => {
+                    const job = e.target.value as FieldJobKey;
+                    const type = fieldTypeForJob(job);
+                    setFieldForm({ ...fieldForm, job, ...(type && !fieldForm.id ? { fieldType: type } : {}) });
+                  }}
+                >
+                  {FIELD_JOBS.filter((j) => {
+                    // A saved field keeps its kind of box, so only the jobs that fit it are offered.
+                    const need = fieldTypeForJob(j.job);
+                    return !fieldForm.id || !need || need === fieldForm.fieldType || j.job === fieldForm.job;
+                  }).map((j) => (
+                    <option key={j.job} value={j.job}>
+                      {j.label}
+                    </option>
+                  ))}
+                </Select>
+                <p className="text-xs text-[var(--color-muted-foreground)]">
+                  {FIELD_JOBS.find((j) => j.job === fieldForm.job)?.meaning} For example: {FIELD_JOBS.find((j) => j.job === fieldForm.job)?.example}.
+                </p>
+                {fieldForm.jobLocked && (
+                  <p className="text-xs text-[var(--color-warning)]">
+                    This field has been used on posted bills, so what it does cannot be changed: the stock kept under it would no longer mean anything. Make a new field instead.
+                  </p>
+                )}
+              </div>
+              {(fieldForm.job === "kind" || fieldForm.job === "place") && fieldForm.fieldType !== "select" && (
+                <div className="space-y-1">
+                  <Label htmlFor="ff-job-values">{fieldForm.job === "kind" ? "Values, separated by commas" : "Places, separated by commas"}</Label>
+                  <Input id="ff-job-values" placeholder={fieldForm.job === "kind" ? "S, M, L, XL" : "Shop, Godown"} value={fieldForm.options} onChange={(e) => setFieldForm({ ...fieldForm, options: e.target.value })} />
+                </div>
+              )}
+              {fieldForm.job === "piece" && (
+                <label className="flex items-center gap-1.5 text-xs">
+                  <input type="checkbox" checked={fieldForm.uniqueAcrossItems} onChange={(e) => setFieldForm({ ...fieldForm, uniqueAcrossItems: e.target.checked })} />
+                  <span>The same number can never be on two different items</span>
+                </label>
+              )}
+              {fieldForm.job === "lot" && (
+                <label className="flex items-center gap-1.5 text-xs">
+                  <input type="checkbox" checked={fieldForm.hasExpiry} onChange={(e) => setFieldForm({ ...fieldForm, hasExpiry: e.target.checked })} />
+                  <span>Lots have an expiry date (an expired lot is not sold without a yes)</span>
+                </label>
+              )}
+              {fieldForm.job === "measure" && (
+                <div className="space-y-1">
+                  <Label htmlFor="ff-formula">Worked out by (optional)</Label>
+                  <Input id="ff-formula" className="font-mono" placeholder="qty * 2.5" value={fieldForm.formula} onChange={(e) => setFieldForm({ ...fieldForm, formula: e.target.value })} />
+                  <p className="text-xs text-[var(--color-muted-foreground)]">Leave empty to type it on each line. Use qty for the quantity and the formula names of your number fields.</p>
+                </div>
+              )}
+              {fieldForm.job !== "info" && fieldForm.job !== "qty" && (
+                <div className="space-y-1">
+                  <Label htmlFor="ff-applies">Which items use this field?</Label>
+                  <Select id="ff-applies" value={fieldForm.appliesMode} onChange={(e) => setFieldForm({ ...fieldForm, appliesMode: e.target.value as FieldForm["appliesMode"] })}>
+                    <option value="all">All items</option>
+                    <option value="groups">Items in chosen groups</option>
+                    <option value="items">Chosen items</option>
+                  </Select>
+                  {fieldForm.appliesMode === "groups" && (
+                    <>
+                      <Input aria-label="Item groups, separated by commas" placeholder="Mobiles, Tablets" list="ff-groups" value={fieldForm.appliesGroups} onChange={(e) => setFieldForm({ ...fieldForm, appliesGroups: e.target.value })} />
+                      <datalist id="ff-groups">{(data.itemGroups ?? []).map((g) => <option key={g} value={g} />)}</datalist>
+                      <p className="text-xs text-[var(--color-muted-foreground)]">
+                        An item&apos;s group is set on the item. {(data.itemGroups ?? []).length > 0 ? `Groups in use: ${(data.itemGroups ?? []).join(", ")}.` : "No item has a group yet."}
+                      </p>
+                    </>
+                  )}
+                  {fieldForm.appliesMode === "items" && (
+                    <>
+                      <SearchCombobox
+                        value=""
+                        selectedLabel=""
+                        placeholder="Type to search items, then pick one to add"
+                        inputClassName="h-8 text-xs"
+                        onSearch={searchItems}
+                        onSelect={(id, opt) => {
+                          if (!id || fieldForm.appliesItems.some((i) => i.id === id)) return;
+                          setFieldForm({ ...fieldForm, appliesItems: [...fieldForm.appliesItems, { id, name: opt?.label ?? id }] });
+                        }}
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {fieldForm.appliesItems.map((i) => (
+                          <button key={i.id} type="button" className="rounded-full border border-[var(--color-border)] px-2 py-0.5 text-xs hover:border-[var(--color-danger)]" aria-label={`Remove ${i.name}`} onClick={() => setFieldForm({ ...fieldForm, appliesItems: fieldForm.appliesItems.filter((x) => x.id !== i.id) })}>
+                            {i.name} ×
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
             <label className="inline-flex items-center gap-1.5">
               <input type="checkbox" checked={fieldForm.isRequired} onChange={(e) => setFieldForm({ ...fieldForm, isRequired: e.target.checked })} />

@@ -418,3 +418,33 @@ describe("Tracked fields: the random test", () => {
     }
   }, 240_000);
 });
+
+describe("Tracked fields: setting a field up", () => {
+  it("a job needs what it needs, cannot be changed once posted bills use the field, and opening stock is entered with its values", () => {
+    const kit = setupTempDb();
+    try {
+      const made = createCustomField(kit.db, BIZ, { level: "voucher_line", label: "Colour", fieldType: "select", options: [] });
+      expect(() => setFieldJob(kit.db, BIZ, made.id, { job: "kind" })).toThrow(/List the values of this kind/);
+      expect(() => setFieldJob(kit.db, BIZ, made.id, { job: "kind", options: ["Red", "red"] })).toThrow(/same value is in the list twice/);
+      expect(() => setFieldJob(kit.db, BIZ, made.id, { job: "kind", options: ["Red", "Blue"], applies: { mode: "groups", groups: [] } })).toThrow(/Choose at least one item group/);
+      setFieldJob(kit.db, BIZ, made.id, { job: "kind", options: ["Red", "Blue"] });
+      const imei = field(kit, "IMEI", { job: "piece" });
+      const phone = makeGoods(kit.db, "Setup Phone", 1800, 0);
+      // Opening stock, one row for each number, as the stock screens send it.
+      recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-01", adjustmentType: "increase", qtyMilli: 2_000, rateTenK: 5_000_000, reason: "Opening stock" }, { tracked: { [imei]: "A1\nA2", [made.fieldKey]: "Red" } });
+      expect(bal(kit, phone.id)).toEqual({ [`{"${made.fieldKey}":"Red","${imei}":"A1"}`]: 1000, [`{"${made.fieldKey}":"Red","${imei}":"A2"}`]: 1000 });
+      expect(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-02", adjustmentType: "decrease", qtyMilli: 1_000, rateTenK: 5_000_000, reason: "Lost" }, { tracked: { [imei]: "ZZ", [made.fieldKey]: "Red" } })).toThrow(/IMEI ZZ of Setup Phone was never bought/);
+      expect(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-02", adjustmentType: "increase", qtyMilli: 1_000, rateTenK: 5_000_000, reason: "Found" }, {})).toThrow(/enter the IMEI of each of the 1 Setup Phone/);
+      // Now used: what the fields do can no longer be changed.
+      const jobs = listFieldJobs(kit.db, BIZ);
+      expect(jobs.find((j) => j.fieldKey === imei)!.inUse).toBe(true);
+      expect(() => setFieldJob(kit.db, BIZ, jobs.find((j) => j.fieldKey === imei)!.fieldId, { job: "lot" })).toThrow(/already been used on posted bills.*Make a new field instead/);
+      // The same job may still be saved again (to change which items use it).
+      setFieldJob(kit.db, BIZ, jobs.find((j) => j.fieldKey === imei)!.fieldId, { job: "piece", applies: { mode: "items", itemIds: [phone.id] } });
+      expect(listFieldJobs(kit.db, BIZ).find((j) => j.fieldKey === imei)!.appliesItems).toEqual([{ id: phone.id, name: "Setup Phone" }]);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
