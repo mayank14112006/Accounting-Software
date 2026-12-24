@@ -17,6 +17,13 @@ export const extractedBillLineSchema = z.object({
   gstRatePercent: z.number().min(0).max(100).default(0),
   cessRatePercent: z.number().min(0).max(100).default(0),
   confidence: z.number().min(0).max(1).default(0.7),
+  // Tracked fields the bill prints for the line: batch and dates, serial or IMEI numbers, and
+  // anything else such as size or colour. Only what is printed; never guessed.
+  batchNo: z.string().max(60).optional().nullable(),
+  expiryDate: z.string().max(10).optional().nullable(),
+  mfgDate: z.string().max(10).optional().nullable(),
+  serialNumbers: z.array(z.string().max(60)).max(500).optional().nullable(),
+  details: z.record(z.string().max(120)).optional().nullable(),
 });
 
 const optText = z.string().optional().nullable();

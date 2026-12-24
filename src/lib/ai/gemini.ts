@@ -242,7 +242,7 @@ ${aboutBusiness ? `What the owner told us about the business:\n${aboutBusiness}\
 - billDate: string | null (YYYY-MM-DD)
 - placeOfSupplyStateCode: string | null (2-digit Indian state code)
 - isReverseCharge: boolean
-- lines: array of { name, hsnSac, qty (number), unit, rate (number), discount (number), gstRatePercent (number), cessRatePercent (number), confidence (0..1) }. Include freight, packing and other charge lines as their own lines.
+- lines: array of { name, hsnSac, qty (number), unit, rate (number), discount (number), gstRatePercent (number), cessRatePercent (number), confidence (0..1), batchNo, expiryDate (YYYY-MM-DD; for a month and year use its last day), mfgDate (YYYY-MM-DD), serialNumbers (array of the serial, IMEI, chassis or tag numbers printed for this line), details (object of any other printed particulars of the line, for example {"Size": "M", "Colour": "Black"}) }. Leave batchNo, the dates, serialNumbers and details out when the bill does not print them. Include freight, packing and other charge lines as their own lines.
 - extractedTotal: number | null (printed grand total on bill)
 - confidence: { partyName, partyGstin, billNumber, billDate, extractedTotal } (each 0..1; use a low value for anything blurred, handwritten or hard to read)
 ${safeText ? `\nText of the bill (account numbers masked):\n${safeText}` : ""}`;

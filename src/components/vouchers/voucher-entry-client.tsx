@@ -1,5 +1,6 @@
 "use client";
 
+import { TrackedLineInputs, loadItemTrackedFields } from "@/components/items/tracked-inputs";
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
@@ -434,6 +435,21 @@ export function VoucherEntryClient({
   );
   const lineDefByKey = React.useMemo(() => new Map(lineDefs.map((d) => [d.fieldKey, d])), [lineDefs]);
   const lineDefaults = React.useMemo(() => initialCustomValues(lineDefs), [lineDefs]);
+  // Tracked fields (a bill-line field with a job) are shown under each line whose item uses them,
+  // not as columns for every line.
+  const [trackedKeys, setTrackedKeys] = React.useState<ReadonlySet<string>>(new Set());
+  React.useEffect(() => {
+    let live = true;
+    void fetch("/api/tracked?view=fields", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { fields: [] }))
+      .then((j: { fields?: Array<{ fieldKey: string; job: string; builtin: boolean }> }) => {
+        if (live) setTrackedKeys(new Set((j.fields ?? []).filter((f) => !f.builtin && f.job !== "info" && f.job !== "qty").map((f) => f.fieldKey)));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
   const entryColumns = React.useMemo<ColumnSnapshot[]>(() => {
     let cols: ColumnSnapshot[];
     if (storedMeta) {
@@ -444,8 +460,8 @@ export function VoucherEntryClient({
       cols = typeConfig.columns.filter((c) => c.visible).map((c) => ({ key: c.key, label: c.label }));
     }
     if (isTaxExemptDoc) cols = cols.filter((c) => !GST_ONLY_COLUMN_KEYS.has(c.key));
-    return cols.filter((c) => !c.key.startsWith("cf:") || lineDefByKey.has(c.key.slice(3)));
-  }, [storedMeta, typeConfig, isTaxExemptDoc, lineDefByKey]);
+    return cols.filter((c) => !c.key.startsWith("cf:") || (lineDefByKey.has(c.key.slice(3)) && !trackedKeys.has(c.key.slice(3))));
+  }, [storedMeta, typeConfig, isTaxExemptDoc, lineDefByKey, trackedKeys]);
   /** Inputs that are not columns sit behind the expand control on each row. */
   const detailKeys = React.useMemo(() => {
     const shown = new Set(entryColumns.map((c) => c.key));
@@ -459,10 +475,10 @@ export function VoucherEntryClient({
     add("ledger");
     add("tax_type", gstOn && !isTaxExemptDoc);
     add("tax_inclusive", gstOn && !isTaxExemptDoc);
-    for (const d of lineDefs) add(`cf:${d.fieldKey}`);
+    for (const d of lineDefs) add(`cf:${d.fieldKey}`, !trackedKeys.has(d.fieldKey));
     add("alt_qty", pricingEnabled && !storedMeta);
     return keys;
-  }, [entryColumns, gstOn, discountsOn, isTaxExemptDoc, lineDefs, pricingEnabled, storedMeta]);
+  }, [entryColumns, gstOn, discountsOn, isTaxExemptDoc, lineDefs, pricingEnabled, storedMeta, trackedKeys]);
   const qtyFormula = storedMeta ? storedMeta.qtyFormula : typeConfig.behaviour.qtyFormula;
   const formulaVars = React.useMemo(() => {
     if (!qtyFormula) return [] as string[];
@@ -1100,7 +1116,8 @@ export function VoucherEntryClient({
               gstRateBps: p.gstRateBps,
               cessRateBps: p.cessRateBps,
               isTaxInclusive: l.isTaxInclusive,
-              customValues: valuesForDefs(lineDefs, l.custom),
+              // A lot's own expiry date travels beside the lot's value.
+              customValues: { ...valuesForDefs(lineDefs, l.custom), ...Object.fromEntries(Object.entries(l.custom).filter(([k, v]) => /_(expiry|mfg)$/.test(k) && v.trim() && trackedKeys.has(k.replace(/_(expiry|mfg)$/, "")))) },
               extras,
             };
           }),
@@ -1988,6 +2005,16 @@ export function VoucherEntryClient({
                             </Button>
                           </td>
                         </tr>
+                        {line.itemId && trackedKeys.size > 0 && (
+                          <TrackedLineRow
+                            colSpan={entryColumns.length + 2}
+                            itemId={line.itemId}
+                            outward={voucherType === "sales" || voucherType === "bill_of_supply" || voucherType === "debit_note"}
+                            values={line.custom}
+                            onChange={(k, v) => patchLine(line.key, { custom: { ...line.custom, [k]: v } })}
+                            onCount={(n) => n > 0 && patchLine(line.key, { qty: String(n), altQty: "" })}
+                          />
+                        )}
                         {line.expanded && detailKeys.length > 0 && (
                           <tr className="border-b border-[var(--color-border)] last:border-0 bg-[var(--color-surface-muted)]/40">
                             <td colSpan={entryColumns.length + 2} className="px-3 py-2">
@@ -2490,5 +2517,25 @@ export function VoucherEntryClient({
         onCancel={() => setConfirmDiscardOpen(false)}
       />
     </div>
+  );
+}
+
+/** The row under a bill line that holds its item's tracked fields. Nothing is drawn for an item that has none. */
+function TrackedLineRow(props: { colSpan: number; itemId: string; outward: boolean; values: Record<string, string>; onChange: (key: string, value: string) => void; onCount: (count: number) => void }) {
+  const [has, setHas] = React.useState(false);
+  React.useEffect(() => {
+    let live = true;
+    void loadItemTrackedFields(props.itemId).then((f) => live && setHas(f.some((x) => !x.builtin && x.job !== "info" && x.job !== "qty")));
+    return () => {
+      live = false;
+    };
+  }, [props.itemId]);
+  if (!has) return null;
+  return (
+    <tr className="border-b border-[var(--color-border)] last:border-0 bg-[var(--color-surface-muted)]/40">
+      <td colSpan={props.colSpan} className="px-3 py-2">
+        <TrackedLineInputs itemId={props.itemId} outward={props.outward} values={props.values} onChange={props.onChange} onCount={props.onCount} />
+      </td>
+    </tr>
   );
 }

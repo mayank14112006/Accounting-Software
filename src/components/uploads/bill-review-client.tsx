@@ -1,5 +1,6 @@
 "use client";
 
+import { TrackedLineInputs, loadItemTrackedFields } from "@/components/items/tracked-inputs";
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -199,6 +200,11 @@ interface BillReviewClientProps {
         gstRatePercent?: number;
         confidence?: number;
         bbox?: BBox;
+        batchNo?: string | null;
+        expiryDate?: string | null;
+        mfgDate?: string | null;
+        serialNumbers?: string[] | null;
+        details?: Record<string, string> | null;
       }>;
       confidence?: {
         partyName?: number;
@@ -297,6 +303,24 @@ export function BillReviewClient({
   const printedTotal = understood?.printedTotalPaise ?? null;
   const [confirmTotalDiffers, setConfirmTotalDiffers] = React.useState(false);
   const [confirmCashMsg, setConfirmCashMsg] = React.useState<string | null>(null);
+  // Tracked values read from the bill (batch, dates, serial numbers), as corrected by the user, for each line.
+  const [readTracked, setReadTracked] = React.useState<Record<string, { batchNo: string; expiryDate: string; serialNo: string }>>({});
+  const trackedOf = (line: { key: string; sourceIndex?: number }) => {
+    const typed = readTracked[line.key];
+    if (typed) return typed;
+    const src = typeof line.sourceIndex === "number" ? doc.parsedBill?.lines[line.sourceIndex] : undefined;
+    return { batchNo: src?.batchNo ?? "", expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(src?.expiryDate ?? "") ? src!.expiryDate! : "", serialNo: (src?.serialNumbers ?? []).join("\n") };
+  };
+  /** Other particulars printed on the line (size, colour...), matched to the business's own fields by name. */
+  const detailsOf = (line: { sourceIndex?: number; custom?: Record<string, string> }): Record<string, string> => {
+    const src = typeof line.sourceIndex === "number" ? doc.parsedBill?.lines[line.sourceIndex] : undefined;
+    const out: Record<string, string> = {};
+    for (const [label, value] of Object.entries(src?.details ?? {})) {
+      const def = lineDefs.find((d) => d.label.trim().toLowerCase() === label.trim().toLowerCase());
+      if (def && value) out[def.fieldKey] = String(value);
+    }
+    return { ...out, ...(line.custom ?? {}) };
+  };
   const cashOkRef = React.useRef(false);
   const dateOkRef = React.useRef(false);
   // D4: when the bill is due, from its own terms or the party's usual credit days.
@@ -366,6 +390,21 @@ export function BillReviewClient({
       bbox: l.bbox,
     }));
   });
+  // For each item on the bill: the field (if any) under which its pieces are numbered, so numbers read from the bill go there.
+  const [pieceKeyByItem, setPieceKeyByItem] = React.useState<Record<string, string>>({});
+  const itemIdsKey = lines.map((l) => l.itemId).filter(Boolean).join(",");
+  React.useEffect(() => {
+    let live = true;
+    for (const id of new Set(itemIdsKey.split(",").filter(Boolean))) {
+      void loadItemTrackedFields(id).then((f) => {
+        const piece = f.find((x) => x.job === "piece" && !x.builtin);
+        if (live && piece) setPieceKeyByItem((p) => (p[id] === piece.key ? p : { ...p, [id]: piece.key }));
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, [itemIdsKey]);
 
   // Image viewer state (zoom, rotate, pan, active field highlight)
   const [zoom, setZoom] = React.useState(1);
@@ -767,7 +806,15 @@ export function BillReviewClient({
           ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
           customValues: customValuesForSave(headerDefs, { ...initialCustomValues(headerDefs), ...headerValues }),
           lines: lines.map((l) => ({
-            customValues: customValuesForSave(lineDefs, l.custom ?? {}),
+            customValues: { ...customValuesForSave(lineDefs, detailsOf(l)), ...Object.fromEntries(Object.entries(l.custom ?? {}).filter(([k, v]) => /_(expiry|mfg)$/.test(k) && v.trim())) },
+            ...(() => {
+              // Batch, expiry and serial numbers go with a line that is goods, whichever field of the business they belong to.
+              const t = trackedOf(l);
+              if (l.kind !== "goods" || (!t.batchNo.trim() && !t.serialNo.trim())) return {};
+              const piece = pieceKeyByItem[l.itemId];
+              if (piece && t.serialNo.trim() && !(l.custom ?? {})[piece]) return { customValues: { ...customValuesForSave(lineDefs, detailsOf(l)), [piece]: t.serialNo.trim() }, ...(t.batchNo.trim() ? { extras: { batchNo: t.batchNo.trim(), ...(t.expiryDate ? { expiryDate: t.expiryDate } : {}) } } : {}) };
+              return { extras: { ...(t.batchNo.trim() ? { batchNo: t.batchNo.trim() } : {}), ...(t.batchNo.trim() && t.expiryDate ? { expiryDate: t.expiryDate } : {}), ...(t.serialNo.trim() ? { serialNo: t.serialNo.trim() } : {}) } };
+            })(),
             itemId: l.kind === "goods" ? l.itemId || null : null,
             // A line with no item is a new item (when "Add all new items" is on), or an expense or equipment in plain words.
             ...(l.kind === "goods" && !l.itemId && !l.accountId && addNewItems && l.name.trim()
@@ -1540,6 +1587,52 @@ What is on the bill ({lines.length})
                           </td>
                         </tr>
                       );
+                    }).flatMap((row, idx) => {
+                      const line = lines[idx]!;
+                      const t = trackedOf(line);
+                      const read = Boolean(t.batchNo || t.serialNo);
+                      if (line.kind !== "goods" || (!read && !line.itemId)) return [row];
+                      const setT = (patch: Partial<typeof t>) => setReadTracked((p) => ({ ...p, [line.key]: { ...t, ...patch } }));
+                      return [
+                        row,
+                        <tr key={`${line.key}-tracked`} className="border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/40">
+                          <td colSpan={14} className="px-3 py-2">
+                            <div className="flex flex-wrap items-start gap-3">
+                              {read && (
+                                <>
+                                  <div className="w-32 space-y-0.5">
+                                    <label className="block text-[11px] text-[var(--color-muted-foreground)]" htmlFor={`${line.key}-batch`}>Batch (read from the bill)</label>
+                                    <Input id={`${line.key}-batch`} className="h-8 text-xs" value={t.batchNo} onChange={(e) => setT({ batchNo: e.target.value })} />
+                                  </div>
+                                  {t.batchNo.trim() && (
+                                    <div className="w-36 space-y-0.5">
+                                      <label className="block text-[11px] text-[var(--color-muted-foreground)]" htmlFor={`${line.key}-exp`}>Expiry date</label>
+                                      <Input id={`${line.key}-exp`} type="date" className="h-8 text-xs" value={t.expiryDate} onChange={(e) => setT({ expiryDate: e.target.value })} />
+                                    </div>
+                                  )}
+                                  {(t.serialNo.trim() || (readTracked[line.key]?.serialNo ?? null) !== null) && (
+                                    <div className="w-64 space-y-0.5">
+                                      <label className="block text-[11px] text-[var(--color-muted-foreground)]" htmlFor={`${line.key}-serial`}>
+                                        Numbers read from the bill ({t.serialNo.split(/[,;\n]+/).filter((x) => x.trim()).length})
+                                      </label>
+                                      <textarea id={`${line.key}-serial`} rows={2} className="w-full rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 font-mono text-xs" value={t.serialNo} onChange={(e) => setT({ serialNo: e.target.value })} />
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                              {line.itemId && (
+                                <TrackedLineInputs
+                                  itemId={line.itemId}
+                                  outward={voucherType === "sales"}
+                                  values={detailsOf(line)}
+                                  onChange={(k, v) => setLines((prev) => prev.map((l) => (l.key === line.key ? { ...l, custom: { ...detailsOf(l), [k]: v } } : l)))}
+                                  onCount={() => undefined}
+                                />
+                              )}
+                            </div>
+                          </td>
+                        </tr>,
+                      ];
                     })}
                   </tbody>
                 </table>

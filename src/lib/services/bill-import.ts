@@ -1138,6 +1138,8 @@ export function confirmAndPostExtractedBill(
       cessRateBps?: number;
       /** Which read line this posted line came from, so the correction can be remembered. */
       sourceLineIndex?: number | null;
+      /** Batch, dates and serial numbers of the line, as read from the bill and checked by the user. */
+      extras?: { batchNo?: string; expiryDate?: string; mfgDate?: string; serialNo?: string } | null;
       /** The business's own line fields (Settings > Customise), as on the entry form. */
       customValues?: Record<string, unknown> | null;
     }>;

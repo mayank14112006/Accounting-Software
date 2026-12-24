@@ -611,3 +611,39 @@ describe("Round 6 D7: several bills in one file", () => {
     }
   });
 });
+
+describe("Tracked fields: an uploaded bill", () => {
+  it("the batch, expiry and numbers read from the supplier's bill are kept with each line and enter the tracked stock when the bill is posted", async () => {
+    const { saveFeatureSwitches, createCustomField } = await import("./customisation.ts");
+    const { setFieldJob, valueState } = await import("./tracked-fields.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      saveFeatureSwitches(db, BIZ, { batches: true });
+      const imeiField = createCustomField(db, BIZ, { level: "voucher_line", label: "IMEI", fieldType: "text" });
+      const phone = makeGoods(db, "Reader Phone", 1800, 0);
+      setFieldJob(db, BIZ, imeiField.id, { job: "piece", applies: { mode: "items", itemIds: [phone.id] } });
+      const syrup = makeGoods(db, "Reader Syrup", 1200, 0);
+      const data = bill({ lines: [
+        { name: "Reader Syrup", hsnSac: "3004", qty: 10, unit: "PCS", rate: 50, gstRatePercent: 12, batchNo: "RB-7", expiryDate: "2028-03-31" },
+        { name: "Reader Phone", hsnSac: "8517", qty: 2, unit: "PCS", rate: 9000, gstRatePercent: 18, serialNumbers: ["356789000000011", "356789000000029"], details: { Colour: "Black" } },
+      ], extractedTotal: 21800 });
+      // What was read is kept exactly as read.
+      expect(data.lines[0]).toMatchObject({ batchNo: "RB-7", expiryDate: "2028-03-31" });
+      expect(data.lines[1]!.serialNumbers).toEqual(["356789000000011", "356789000000029"]);
+      const batchId = queueBill(sqlite, db, data);
+      const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
+      confirmAndPostExtractedBill(db, BIZ, batchId, {
+        voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-10", partyBillNo: "SST/101", payment: { mode: "credit" },
+        lines: [
+          { itemId: syrup.id, qtyMilli: 10_000, rateTenK: 500_000, gstRateBps: 1200, sourceLineIndex: 0, extras: { batchNo: "RB-7", expiryDate: "2028-03-31" } },
+          { itemId: phone.id, qtyMilli: 2_000, rateTenK: 90_000_000, gstRateBps: 1800, sourceLineIndex: 1, customValues: { [imeiField.fieldKey]: "356789000000011\n356789000000029" } },
+        ],
+      });
+      expect(valueState(db, BIZ, "batch_no", "rb-7", syrup.id).words).toBe("Expires 03/2028, 10 left");
+      expect(valueState(db, BIZ, imeiField.fieldKey, "356789000000029", phone.id).words).toBe("In stock");
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});

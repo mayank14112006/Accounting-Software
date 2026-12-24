@@ -139,3 +139,146 @@ export function TrackedInputs({
     </div>
   );
 }
+
+/* ------------------------------- on a bill line ------------------------------------------- */
+
+const itemFieldsCache = new Map<string, Promise<TrackedFieldInfo[]>>();
+/** The tracked fields of an item, asked for once per item while the screen is open. */
+export function loadItemTrackedFields(itemId: string): Promise<TrackedFieldInfo[]> {
+  let p = itemFieldsCache.get(itemId);
+  if (!p) {
+    p = fetch(`/api/tracked?itemId=${encodeURIComponent(itemId)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { fields: [] }))
+      .then((j) => (j.fields ?? []) as TrackedFieldInfo[])
+      .catch(() => [] as TrackedFieldInfo[]);
+    itemFieldsCache.set(itemId, p);
+  }
+  return p;
+}
+
+interface Pick {
+  value: string;
+  qtyMilli: number;
+  expiryDate: string | null;
+  with: string;
+}
+
+/**
+ * The tracked fields of one bill line, shown under the line only when its item uses them. Each
+ * box says what the typed value is right now, and a list offers only what is available.
+ * `outward` is true when the bill takes stock out (a sale or a purchase return).
+ */
+export function TrackedLineInputs({
+  itemId,
+  outward,
+  values,
+  onChange,
+  onCount,
+  skipKeys,
+}: {
+  itemId: string;
+  outward: boolean;
+  values: Record<string, string>;
+  onChange: (key: string, value: string) => void;
+  /** Called with the count of numbers typed into a "one number = one piece" field. */
+  onCount: (count: number) => void;
+  /** Built-in fields (batch, serial number, godown) keep their own columns. */
+  skipKeys?: ReadonlySet<string>;
+}) {
+  const [fields, setFields] = React.useState<TrackedFieldInfo[]>([]);
+  const [picks, setPicks] = React.useState<Record<string, Pick[]>>({});
+  React.useEffect(() => {
+    let live = true;
+    void loadItemTrackedFields(itemId).then((f) => live && setFields(f.filter((x) => !x.builtin && !(skipKeys?.has(x.key)) && x.job !== "info" && x.job !== "qty")));
+    return () => {
+      live = false;
+    };
+  }, [itemId, skipKeys]);
+  const loadPicks = (f: TrackedFieldInfo) => {
+    if (!outward || (f.job !== "lot" && f.job !== "piece") || picks[f.key]) return;
+    void fetch(`/api/tracked?view=available&itemId=${encodeURIComponent(itemId)}&fieldKey=${encodeURIComponent(f.key)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { rows: [] }))
+      .then((j) => setPicks((p) => ({ ...p, [f.key]: (j.rows ?? []) as Pick[] })))
+      .catch(() => undefined);
+  };
+  if (fields.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-start gap-3">
+      {fields.map((f) => {
+        const id = `ln-${itemId}-${f.key}`;
+        const v = values[f.key] ?? "";
+        const list = picks[f.key] ?? [];
+        return (
+          <div key={f.key} className={`space-y-0.5 ${f.job === "piece" ? "w-64" : "w-36"}`}>
+            <label htmlFor={id} className="block text-[11px] text-[var(--color-muted-foreground)]">
+              {f.label}
+              {f.job === "piece" && v.trim() ? ` (${countNumbers(v)})` : ""}
+            </label>
+            {f.job === "kind" || f.job === "place" ? (
+              <Select id={id} className="h-8 text-xs" value={v} onChange={(e) => onChange(f.key, e.target.value)}>
+                <option value="">{f.job === "place" ? (f.options[0] ?? "Main") : "Choose..."}</option>
+                {f.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </Select>
+            ) : f.job === "piece" ? (
+              <>
+                <textarea
+                  id={id}
+                  rows={Math.min(4, Math.max(1, countNumbers(v)))}
+                  className="w-full rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 font-mono text-xs"
+                  placeholder="Type, scan or paste; one on each line"
+                  value={v}
+                  onFocus={() => loadPicks(f)}
+                  onChange={(e) => {
+                    onChange(f.key, e.target.value);
+                    onCount(countNumbers(e.target.value));
+                  }}
+                />
+                {outward && list.length > 0 && (
+                  <Select
+                    aria-label={`Pick a ${f.label} that is in stock`}
+                    className="h-7 text-xs"
+                    value=""
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const next = v.trim() ? `${v.trim()}\n${e.target.value}` : e.target.value;
+                      onChange(f.key, next);
+                      onCount(countNumbers(next));
+                    }}
+                  >
+                    <option value="">In stock: pick to add…</option>
+                    {list.filter((p) => !v.split(/[,;\n\t]+/).map((s) => s.trim().toUpperCase()).includes(p.value.toUpperCase())).map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.value}{p.with ? ` (${p.with})` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </>
+            ) : (
+              <>
+                <Input id={id} className="h-8 text-xs" list={f.job === "lot" && outward ? `${id}-list` : undefined} inputMode={f.job === "measure" ? "decimal" : undefined} placeholder={f.job === "measure" && f.formula ? "Worked out" : undefined} value={v} onFocus={() => loadPicks(f)} onChange={(e) => onChange(f.key, e.target.value)} />
+                {f.job === "lot" && outward && (
+                  <datalist id={`${id}-list`}>
+                    {list.map((p) => (
+                      <option key={`${p.value}-${p.with}`} value={p.value}>
+                        {`${(p.qtyMilli / 1000).toLocaleString("en-IN")} left${p.expiryDate ? `, expires ${p.expiryDate.slice(8, 10)}/${p.expiryDate.slice(5, 7)}/${p.expiryDate.slice(0, 4)}` : ""}${p.with ? `, ${p.with}` : ""}`}
+                      </option>
+                    ))}
+                  </datalist>
+                )}
+              </>
+            )}
+            {(f.job === "piece" || f.job === "lot" || f.job === "once" || f.job === "issued") && <ValueState itemId={f.job === "once" || f.job === "issued" ? null : itemId} fieldKey={f.key} value={v} />}
+            {f.job === "lot" && f.hasExpiry && !outward && v.trim() && (
+              <Input aria-label={`Expiry date of ${f.label} ${v.trim()}`} title="Expiry date" type="date" className="h-8 text-xs" value={values[`${f.key}_expiry`] ?? ""} onChange={(e) => onChange(`${f.key}_expiry`, e.target.value)} />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

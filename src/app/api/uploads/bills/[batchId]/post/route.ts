@@ -74,6 +74,7 @@ const postSchema = z.object({
         cessRateBps: z.number().int().min(0).max(10000).optional(),
         sourceLineIndex: z.number().int().min(0).max(1000).optional().nullable(),
         customValues: z.record(z.unknown()).optional().nullable(),
+        extras: z.object({ batchNo: z.string().max(60).optional(), expiryDate: z.string().max(10).optional(), mfgDate: z.string().max(10).optional(), serialNo: z.string().max(20_000).optional() }).optional().nullable(),
       })
     )
     .min(1),
