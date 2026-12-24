@@ -9,7 +9,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getDb } from "@/db/index.ts";
+import { getDb, sqliteOf } from "@/db/index.ts";
 import { parties } from "@/db/schema/accounting.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
 import { getDashboardSummary } from "@/lib/services/dashboard.ts";
@@ -64,6 +64,9 @@ export default async function HomePage() {
       alerts: getAlertSummary(db, businessId, today).filter((a) => a.kind === "credit_limit" && a.count > 0),
     };
   }
+  // B11: a registered business that has not typed its GSTIN in sells without GST until it does. Said here, on the first screen.
+  const bizReg = sqliteOf(db).prepare("SELECT gstin, gst_registration_type AS reg FROM businesses WHERE id = ?").get(businessId) as { gstin: string | null; reg: string } | undefined;
+  const noGstinNote = Boolean(features.gst && bizReg && bizReg.reg === "regular" && !bizReg.gstin?.trim());
   const summary = getDashboardSummary(db, businessId);
   const currentYm = getTodayIST().slice(0, 7);
   const monthStats = getMonthSalesAndPurchases(db, businessId, currentYm);
@@ -134,6 +137,12 @@ export default async function HomePage() {
 
   return (
     <div className="space-y-6">
+      {noGstinNote && (
+        <div role="status" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-sm">
+          Your GSTIN is not entered, so your bills carry no GST and are titled &quot;Invoice&quot;.{" "}
+          <Link href="/settings" className="font-medium text-[var(--color-primary)] hover:underline">Add your GSTIN in Settings</Link> to charge GST. If you are not registered for GST, choose &quot;Unregistered&quot; there and this note goes away.
+        </div>
+      )}
       {/* Header & Quick Actions */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>

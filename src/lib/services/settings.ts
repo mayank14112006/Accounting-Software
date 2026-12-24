@@ -106,13 +106,15 @@ export function globalSearch(
               return a.voucherDate === b.voucherDate ? b.createdAt.localeCompare(a.createdAt) : b.voucherDate.localeCompare(a.voucherDate);
             })
             .slice(0, 6)
-      : sqlite
+      : // One or two letters: vouchers whose number starts with them (read straight from the index on numbers).
+        // Looking inside every narration for two letters would read every voucher in the books.
+        sqlite
           .prepare(
             `SELECT id, voucher_number AS voucherNumber, voucher_type AS voucherType, voucher_date AS voucherDate FROM vouchers
-             WHERE business_id = ?${typeSql} AND (voucher_number LIKE ? ESCAPE '\\' OR narration LIKE ? ESCAPE '\\' OR custom_search_text LIKE ? ESCAPE '\\')
-             ORDER BY voucher_date DESC, created_at DESC LIMIT 6`
+             WHERE business_id = ? AND voucher_number >= ? AND voucher_number < ?${typeSql}
+             ORDER BY voucher_number DESC LIMIT 6`
           )
-          .all(businessId, ...(allowedTypes ?? []), like, like, like)
+          .all(businessId, q.toUpperCase(), `${q.toUpperCase()}\uffff`, ...(allowedTypes ?? []))
   ) as Array<{ id: string; voucherNumber: string; voucherType: string; voucherDate: string }>;
   const voucherHits = voucherRows.map((v) => ({
     id: v.id,

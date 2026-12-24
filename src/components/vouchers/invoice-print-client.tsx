@@ -298,7 +298,7 @@ export function InvoicePrintClient({
       {/* Controls (hidden on print) */}
       <div className="no-print flex flex-col gap-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link href={`/vouchers/${voucher.id}`}>
               <Button variant="ghost" size="sm">
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -351,7 +351,7 @@ export function InvoicePrintClient({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {savedIndicator && (
               <span className="text-[11px] text-[var(--color-success)] font-medium">
                 Saved for {voucher.voucherType.replace("_", " ")}

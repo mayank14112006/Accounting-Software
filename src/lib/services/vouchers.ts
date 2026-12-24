@@ -3,7 +3,7 @@ import { assertReturnAllowed } from "./returns-guard.ts";
 import { assertBillHeader, assertBillLine, assertBillTotal } from "./bill-sanity.ts";
 import { assertNotStockLedger, checkManualJournalLines, recordJournalPartyChoices } from "./journals.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
-import { hasAccountTotals, hasSearchIndex, searchPhrase, sqliteOf, type AppDb } from "@/db/index.ts";
+import { flushSearchIndex, hasAccountTotals, hasSearchIndex, searchIndexTick, searchPhrase, sqliteOf, type AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
 import {
   accountGroups,
@@ -247,7 +247,7 @@ function collectPartyAndLineWarnings(
   const overdueBills = {
     length: (
       sqliteOf(db)
-        .prepare("SELECT COUNT(*) AS c FROM bill_references WHERE business_id = ? AND party_id = ? AND +direction = 'receivable' AND status IN ('open', 'partial') AND +due_date < ?")
+        .prepare("SELECT COUNT(*) AS c FROM bill_references INDEXED BY idx_bill_refs_party_status WHERE business_id = ? AND party_id = ? AND direction = 'receivable' AND status IN ('open', 'partial') AND due_date < ?")
         .get(businessId, params.party.id, params.voucherDate) as { c: number }
     ).c,
   };
@@ -1136,6 +1136,7 @@ export function createItemVoucher(
     });
 
     const created = tdb.select().from(vouchers).where(eq(vouchers.id, voucherId)).get()!;
+    searchIndexTick(sqliteOf(tdb));
     return { voucher: created, warnings };
   });
 }
@@ -1747,6 +1748,7 @@ export function listVouchersPaged(
   let fromSql = "vouchers v";
   const withParams: unknown[] = [];
   if (phrase) {
+    flushSearchIndex(sqlite);
     withSql = `WITH hit(id) AS MATERIALIZED (
         SELECT r.ref FROM search_v t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ?
         UNION

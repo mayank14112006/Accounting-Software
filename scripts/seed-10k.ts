@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import { createDatabase, ensurePerformanceIndexes } from "../src/db/index.ts";
+import { createDatabase, ensureCustomisationSchema, ensurePerformanceIndexes } from "../src/db/index.ts";
 import { runMigrations } from "../src/db/migrate.ts";
 import {
   DEFAULT_BUSINESS_ID,
@@ -276,6 +276,8 @@ export function seed10k(dbPath: string): {
     tx();
     sqlite.pragma("synchronous = NORMAL");
     ensurePerformanceIndexes(sqlite);
+    // As the app does when it opens the books: the search index and month totals are brought up to date.
+    ensureCustomisationSchema(sqlite);
     sqlite.pragma("ANALYZE");
 
     const elapsedMs = Math.round(performance.now() - t0);

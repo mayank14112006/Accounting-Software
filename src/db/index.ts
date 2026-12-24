@@ -34,6 +34,10 @@ export function openSqliteConnection(dbPath?: string): Database.Database {
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("busy_timeout = 5000");
   sqlite.pragma("synchronous = NORMAL");
+  // Round 6 B4: SQLite's scratch space is kept in memory. On disk, every save that fires a
+  // trigger (the month totals, the search index) made and removed a small temporary file, which
+  // on Windows cost about 10 ms a bill.
+  sqlite.pragma("temp_store = MEMORY");
 
   return sqlite;
 }
@@ -67,6 +71,9 @@ export function ensurePerformanceIndexes(sqlite: Database.Database): void {
     `CREATE INDEX IF NOT EXISTS idx_bill_refs_biz_dir_status_due ON bill_references (business_id, direction, status, due_date)`,
     `CREATE INDEX IF NOT EXISTS idx_parties_biz_active_name ON parties (business_id, is_active, name)`,
     `CREATE INDEX IF NOT EXISTS idx_items_biz_active_name ON items (business_id, is_active, name)`,
+    // Round 6 B4: the dashboard's month figures and its overdue and ageing counts are answered from these alone.
+    `CREATE INDEX IF NOT EXISTS idx_vouchers_biz_date_totals ON vouchers (business_id, voucher_date, status, voucher_type, grand_total_paise)`,
+    `CREATE INDEX IF NOT EXISTS idx_bill_refs_open_amounts ON bill_references (business_id, direction, status, due_date, party_id, original_amount_paise, settled_amount_paise)`,
   ];
   for (const sql of statements) {
     try {
@@ -640,22 +647,31 @@ export function ensureSearchIndex(sqlite: Database.Database): void {
     const hasCore = sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('vouchers', 'parties', 'items')").get() as { n: number };
     if (hasCore.n < 3) return;
     sqlite.exec(`CREATE TABLE IF NOT EXISTS search_rows (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, UNIQUE (kind, ref))`);
+    // A new or changed record is only noted here when it is saved; its words go into the index
+    // in one batch the next time anyone searches (`flushSearchIndex`). Writing the index inside
+    // every save cost about 10 ms a bill; noting the record costs a few hundredths of that.
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS search_pending (id INTEGER PRIMARY KEY)`);
     // One full-text table for each kind, so looking for a party never wades through vouchers.
     for (const s of SEARCH_SOURCES) {
       sqlite.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS search_${s.kind} USING fts5(text, tokenize = 'trigram')`);
+      // (An earlier build of this round wrote the index inside the save; those triggers are replaced.)
+      const old = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(`search_${s.table}_ai`) as { sql: string } | undefined;
+      if (old && !/search_pending/.test(old.sql)) sqlite.exec(`DROP TRIGGER search_${s.table}_ai; DROP TRIGGER IF EXISTS search_${s.table}_au; DROP TRIGGER IF EXISTS search_${s.table}_ad;`);
       sqlite.exec(`
         CREATE TRIGGER IF NOT EXISTS search_${s.table}_ai AFTER INSERT ON ${s.table} BEGIN
           INSERT OR IGNORE INTO search_rows (kind, ref) VALUES ('${s.kind}', NEW.id);
-          INSERT INTO search_${s.kind} (rowid, text) SELECT id, ${s.text("NEW")} FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id;
+          INSERT OR IGNORE INTO search_pending (id) SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id;
         END;
         CREATE TRIGGER IF NOT EXISTS search_${s.table}_au AFTER UPDATE OF ${s.cols} ON ${s.table} BEGIN
-          UPDATE search_${s.kind} SET text = ${s.text("NEW")} WHERE rowid = (SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id);
+          INSERT OR IGNORE INTO search_pending (id) SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id;
         END;
         CREATE TRIGGER IF NOT EXISTS search_${s.table}_ad AFTER DELETE ON ${s.table} BEGIN
           DELETE FROM search_${s.kind} WHERE rowid = (SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = OLD.id);
+          DELETE FROM search_pending WHERE id = (SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = OLD.id);
           DELETE FROM search_rows WHERE kind = '${s.kind}' AND ref = OLD.id;
         END;`);
     }
+    flushSearchIndex(sqlite);
     const count = (sql: string) => (sqlite.prepare(sql).get() as { n: number }).n;
     const inStep = SEARCH_SOURCES.every((s) => {
       const n = count(`SELECT COUNT(*) AS n FROM ${s.table}`);
@@ -663,7 +679,7 @@ export function ensureSearchIndex(sqlite: Database.Database): void {
     });
     if (inStep) return;
     sqlite.transaction(() => {
-      sqlite.exec("DELETE FROM search_rows;");
+      sqlite.exec("DELETE FROM search_rows; DELETE FROM search_pending;");
       for (const s of SEARCH_SOURCES) {
         sqlite.exec(`DELETE FROM search_${s.kind}`);
         sqlite.exec(`INSERT INTO search_rows (kind, ref) SELECT '${s.kind}', id FROM ${s.table}`);
@@ -675,6 +691,44 @@ export function ensureSearchIndex(sqlite: Database.Database): void {
   }
 }
 
+/**
+ * Puts the records saved or changed since the last search into the index, in one batch. Called
+ * before every search, so a search always sees everything that has been saved. With nothing
+ * waiting it is one tiny lookup.
+ */
+export function flushSearchIndex(sqlite: Database.Database): void {
+  try {
+    if (!sqlite.prepare("SELECT 1 FROM search_pending LIMIT 1").get()) return;
+  } catch {
+    return; // no index in this data file
+  }
+  sqlite.transaction(() => {
+    for (const s of SEARCH_SOURCES) {
+      const waiting = `SELECT p.id FROM search_pending p JOIN search_rows r ON r.id = p.id WHERE r.kind = '${s.kind}'`;
+      sqlite.exec(`DELETE FROM search_${s.kind} WHERE rowid IN (${waiting})`);
+      sqlite.exec(`INSERT INTO search_${s.kind} (rowid, text) SELECT r.id, ${s.text("x")} FROM search_pending p JOIN search_rows r ON r.id = p.id JOIN ${s.table} x ON x.id = r.ref WHERE r.kind = '${s.kind}'`);
+    }
+    sqlite.exec("DELETE FROM search_pending");
+  })();
+}
+
+const savesSinceFlush = new WeakMap<Database.Database, number>();
+
+/**
+ * Called once for each voucher saved. Every hundredth call puts the waiting records into the
+ * search index, so a long run of billing with nobody searching never leaves a large batch for
+ * the next search to do.
+ */
+export function searchIndexTick(sqlite: Database.Database): void {
+  const n = (savesSinceFlush.get(sqlite) ?? 0) + 1;
+  if (n >= 100) {
+    savesSinceFlush.set(sqlite, 0);
+    flushSearchIndex(sqlite);
+  } else {
+    savesSinceFlush.set(sqlite, n);
+  }
+}
+
 /** The words typed in a search box as a phrase for the search index, or null when they are too short for it. */
 export function searchPhrase(q: string): string | null {
   const t = q.trim();
@@ -683,6 +737,7 @@ export function searchPhrase(q: string): string | null {
 
 /** The ids of the records of one kind ("v" vouchers, "p" parties, "i" items) that hold this phrase, newest first. */
 export function searchIds(sqlite: Database.Database, kind: "v" | "p" | "i", phrase: string, limit: number): string[] {
+  flushSearchIndex(sqlite);
   return (sqlite.prepare(`SELECT r.ref AS ref FROM search_${kind} t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ? ORDER BY t.rowid DESC LIMIT ?`).all(phrase, limit) as Array<{ ref: string }>).map((r) => r.ref);
 }
 

@@ -11,14 +11,47 @@ import Database from "better-sqlite3";
  * - The AI key is taken out of the copy. A backup file may be handed to an accountant or kept on
  *   a pen drive, and the key lets anyone use the owner's AI account. After a restore the key is
  *   asked for again.
+ *
+ * `live` is the connection the app itself uses for that file, when it has one open. The copy must
+ * be taken through it: taken through a second connection, the copy starts again from the beginning
+ * every time a bill is saved, and on a busy day never finishes.
  */
-export async function snapshotDataFile(filePath: string): Promise<Buffer> {
-  const tmp = path.join(os.tmpdir(), `acc-backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`);
-  const source = new Database(filePath, { readonly: true, fileMustExist: true });
+/**
+ * Reads a file 64 MB at a time. (Read the usual way, a large file comes in thousands of small
+ * pieces, each waiting its turn behind the bills being saved, and a backup took many minutes.)
+ */
+async function readInPieces(file: string): Promise<Buffer> {
+  const handle = await fs.promises.open(file, "r");
   try {
-    await source.backup(tmp);
+    const size = (await handle.stat()).size;
+    const out = Buffer.allocUnsafe(size);
+    const PIECE = 64 * 1024 * 1024;
+    let at = 0;
+    while (at < size) {
+      const { bytesRead } = await handle.read(out, at, Math.min(PIECE, size - at), at);
+      if (bytesRead === 0) break;
+      at += bytesRead;
+    }
+    return at === size ? out : out.subarray(0, at);
   } finally {
-    source.close();
+    await handle.close();
+  }
+}
+
+export async function snapshotDataFile(filePath: string, live?: Database.Database | null): Promise<Buffer> {
+  const tmp = path.join(os.tmpdir(), `acc-backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`);
+  // About 8 MB is copied at a time, and other requests get a turn between pieces. (The usual
+  // hundred pages a turn made a large backup crawl while bills were being saved.)
+  const pace = { progress: () => 2000 };
+  if (live && live.open) {
+    await live.backup(tmp, pace);
+  } else {
+    const source = new Database(filePath, { readonly: true, fileMustExist: true });
+    try {
+      await source.backup(tmp, pace);
+    } finally {
+      source.close();
+    }
   }
   try {
     const copy = new Database(tmp);
@@ -33,7 +66,7 @@ export async function snapshotDataFile(filePath: string): Promise<Buffer> {
     } finally {
       copy.close();
     }
-    return await fs.promises.readFile(tmp);
+    return await readInPieces(tmp);
   } finally {
     for (const f of [tmp, `${tmp}-wal`, `${tmp}-shm`]) {
       try {

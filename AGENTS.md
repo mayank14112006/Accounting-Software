@@ -112,7 +112,12 @@ balanced:
 A "nonsense input" test sends every save route zero, negative, fractional, huge, missing and
 made-up-id values, and fails on any server error or any save that breaks an invariant.
 
-## Speed budget at 500,000 vouchers (round 6 target)
-Measured with 500,000 vouchers, 20,000 parties and 5,000 items: saving a bill stays under
-0.1 second; with 8 people billing at once, 95% of saves finish under 0.5 second; search answers
-in under 0.3 second; reports, exports, backup and big uploads never hold up billing.
+## Speed budget at 500,000 vouchers (round 6)
+Measured with 500,000 vouchers, 20,000 parties and 5,000 items (`scripts/seed-10k.ts` with
+`SEED_VOUCHERS=500000 SEED_PARTIES=20000 SEED_ITEMS=5000`, timed with `scripts/bench-big.ts`):
+saving a bill stays under 0.1 second; with 8 people billing at once, 95% of saves finish under
+0.5 second; search answers in under 0.3 second; reports, exports, backup and big uploads never
+hold up billing.
+
+A save may not read every voucher, every bill or every entry: anything it needs for all the books
+is kept by the database as it goes (the next number, the search index, the month totals).

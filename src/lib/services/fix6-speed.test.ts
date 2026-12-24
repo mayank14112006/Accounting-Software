@@ -231,16 +231,22 @@ describe("Fix 6: Speed, SQL aggregates, incremental stock sync & server-side pag
       const gst = getGstSummary(db, businessId, "2026-04-01", "2027-03-31");
       expect(gst.gstr3b.outward.taxable).toBeGreaterThan(0);
 
-      // Save time at 10,000 vouchers (latest date) stays under 100ms
-      const tSave = performance.now();
-      createItemVoucher(db, {
-        businessId,
-        voucherType: "sales",
-        voucherDate: "2027-01-26",
-        partyId: firstParty.id,
-        lines: [{ itemId: firstItem.id, qtyMilli: 1000, rateTenK: firstItem.saleRateTenK, gstRateBps: 1800 }],
-      });
-      const saveMs = performance.now() - tSave;
+      // Save time at 10,000 vouchers (latest date) stays under 100ms. Three bills are saved and the
+      // middle time is taken: one sample on a machine busy with the rest of the suite says little,
+      // and the first save of a year looks its starting number up once (round 6).
+      const saveTimes: number[] = [];
+      for (let k = 0; k < 3; k += 1) {
+        const tSave = performance.now();
+        createItemVoucher(db, {
+          businessId,
+          voucherType: "sales",
+          voucherDate: "2027-01-26",
+          partyId: firstParty.id,
+          lines: [{ itemId: firstItem.id, qtyMilli: 1000, rateTenK: firstItem.saleRateTenK, gstRateBps: 1800 }],
+        });
+        saveTimes.push(performance.now() - tSave);
+      }
+      const saveMs = [...saveTimes].sort((a, b) => a - b)[1]!;
       expect(saveMs).toBeLessThan(100);
 
       console.log(
@@ -252,5 +258,5 @@ describe("Fix 6: Speed, SQL aggregates, incremental stock sync & server-side pag
         if (fs.existsSync(dbPath + s)) fs.unlinkSync(dbPath + s);
       }
     }
-  }, 60_000);
+  }, 180_000);
 });

@@ -139,6 +139,11 @@ export function companiesMissingFiles(
 }
 
 /** Writes each open company's pending changes into its file, so the files can be copied. */
+/** The connection the app has open on a company's books, if it has one (the backup is copied through it). */
+export function openCompanyConnection(id: string): import("better-sqlite3").Database | null {
+  return (globalThis.__companyDbs ?? new Map()).get(id)?.sqlite ?? null;
+}
+
 export function flushCompanyDbs(): void {
   for (const { sqlite } of (globalThis.__companyDbs ?? new Map()).values()) {
     try {

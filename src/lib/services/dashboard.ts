@@ -93,10 +93,15 @@ export function getDashboardSummary(db: AppDb, businessId: string): DashboardSum
   const stockRow = sqlite
     .prepare(
       `
-      SELECT COALESCE(SUM(CASE WHEN sm.qty_milli >= 0 THEN sm.value_paise ELSE -sm.value_paise END), 0) AS stock_value
-      FROM stock_movements sm
-      INNER JOIN items i ON i.id = sm.item_id
-      WHERE sm.business_id = ? AND sm.is_reversed = 0 AND i.is_active = 1 AND i.item_type = 'goods'
+      SELECT COALESCE(SUM(s.v), 0) AS stock_value
+      FROM (
+        SELECT sm.item_id AS item_id, SUM(CASE WHEN sm.qty_milli >= 0 THEN sm.value_paise ELSE -sm.value_paise END) AS v
+        FROM stock_movements sm
+        WHERE sm.business_id = ? AND sm.is_reversed = 0
+        GROUP BY sm.item_id
+      ) s
+      INNER JOIN items i ON i.id = s.item_id
+      WHERE i.is_active = 1 AND i.item_type = 'goods'
       `
     )
     .get(businessId) as { stock_value: number };

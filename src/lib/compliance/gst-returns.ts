@@ -64,7 +64,20 @@ export function monthRange(period: string): { fromDate: string; toDate: string; 
 }
 
 /** All posted item bills in a date range, each broken into its rate buckets. */
+/** The last period read, kept until anything in the books changes. One screen asks for the same month three times. */
+const gstDocsKept = new WeakMap<object, { key: string; docs: GstDoc[] }>();
+
 export function getGstDocs(db: AppDb, businessId: string, fromDate: string, toDate: string): GstDoc[] {
+  const conn = sqliteOf(db);
+  const key = `${businessId}|${fromDate}|${toDate}|${(conn.prepare("SELECT total_changes() AS n").get() as { n: number }).n}`;
+  const kept = gstDocsKept.get(conn);
+  if (kept && kept.key === key) return kept.docs;
+  const docs = readGstDocs(db, businessId, fromDate, toDate);
+  gstDocsKept.set(conn, { key, docs });
+  return docs;
+}
+
+function readGstDocs(db: AppDb, businessId: string, fromDate: string, toDate: string): GstDoc[] {
   const sqlite = sqliteOf(db);
   const biz = sqlite.prepare("SELECT state_code AS stateCode FROM businesses WHERE id = ?").get(businessId) as { stateCode: string } | undefined;
   const homeState = biz?.stateCode ?? "";
@@ -520,13 +533,15 @@ export function getGstReturnChecks(db: AppDb, businessId: string, period: string
   const ledger = (codes: string[]) => {
     const r = sqlite
       .prepare(
+        // B4: only these ledgers' entries of the month are read (an entry carries its voucher's date).
         `SELECT COALESCE(SUM(jl.credit_paise - jl.debit_paise), 0) AS net FROM journal_lines jl
-         JOIN vouchers v ON v.id = jl.voucher_id JOIN accounts a ON a.id = jl.account_id
-         WHERE v.business_id = ? AND a.code IN (${codes.map(() => "?").join(", ")})
+         JOIN vouchers v ON v.id = jl.voucher_id
+         WHERE jl.business_id = ? AND jl.account_id IN (SELECT id FROM accounts WHERE business_id = ? AND code IN (${codes.map(() => "?").join(", ")}))
+           AND jl.line_date >= ? AND jl.line_date <= ?
            AND v.voucher_type IN ('sales', 'bill_of_supply', 'credit_note', 'purchase', 'debit_note')
            AND v.voucher_date >= ? AND v.voucher_date <= ?`
       )
-      .get(businessId, ...codes, fromDate, toDate) as { net: number };
+      .get(businessId, businessId, ...codes, fromDate, toDate, fromDate, toDate) as { net: number };
     return Number(r.net);
   };
   const salesRegister = reg(["sales", "bill_of_supply", "credit_note"], "credit_note");

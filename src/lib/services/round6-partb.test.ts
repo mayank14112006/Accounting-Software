@@ -332,7 +332,7 @@ describe("Round 6 B4: a save does not grow with the number of vouchers", () => {
     const { sqlite, cleanup } = setupTempDb();
     try {
       const plan = sqlite
-        .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM bill_references WHERE business_id = ? AND party_id = ? AND +direction = 'receivable' AND status IN ('open', 'partial') AND +due_date < ?")
+        .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM bill_references INDEXED BY idx_bill_refs_party_status WHERE business_id = ? AND party_id = ? AND direction = 'receivable' AND status IN ('open', 'partial') AND due_date < ?")
         .all("b", "p", "2026-01-01") as Array<{ detail: string }>;
       expect(plan.map((p) => p.detail).join(" ")).toMatch(/idx_bill_refs_party_status/);
     } finally {
@@ -458,4 +458,45 @@ describe("Round 6 B4: the backup zip is made without holding everyone up", () =>
     expect(back[1]!.data.toString()).toBe("hello");
     expect(createZipBuffer(entries.slice(1)).equals(await createZipBufferAsync(entries.slice(1)))).toBe(true);
   });
+});
+
+describe("Round 6 B4: a backup taken while bills are being saved", () => {
+  it("finishes, and holds the bills saved before it started", async () => {
+    const { snapshotDataFile } = await import("../backup/snapshot.ts");
+    const { createItemVoucher } = await import("./vouchers.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const Database = (await import("better-sqlite3")).default;
+    const fs = await import("node:fs");
+    const { db, sqlite, dbPath, cleanup } = setupTempDb();
+    try {
+      sqlite.prepare("UPDATE businesses SET negative_stock_policy = 'allow' WHERE id = ?").run(BIZ);
+      const cust = makeParty(db, "Busy Customer", "customer");
+      const soap = makeGoods(db, "Busy Soap", 1800, 1_000_000);
+      const sell = () => createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-22", partyId: cust.id, lines: [{ itemId: soap.id, qtyMilli: 1_000, rateTenK: 500_000, gstRateBps: 1800 }] });
+      for (let i = 0; i < 300; i += 1) sell();
+      // Bills keep being saved, every few milliseconds, for as long as the backup runs.
+      let saving = true;
+      let savedDuring = 0;
+      const saver = (async () => {
+        while (saving) {
+          sell();
+          savedDuring += 1;
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      })();
+      const copy = await Promise.race([snapshotDataFile(dbPath, sqlite), new Promise<null>((r) => setTimeout(() => r(null), 20_000))]);
+      saving = false;
+      await saver;
+      expect(copy, "the backup finished while bills were being saved").not.toBeNull();
+      const tmp = `${dbPath}.busy-copy`;
+      fs.writeFileSync(tmp, copy!);
+      const opened = new Database(tmp, { readonly: true });
+      expect((opened.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBeGreaterThanOrEqual(300);
+      expect((opened.pragma("integrity_check") as Array<{ integrity_check: string }>)[0]!.integrity_check).toBe("ok");
+      opened.close();
+      expect(savedDuring).toBeGreaterThan(0);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
 });

@@ -112,5 +112,5 @@ describe("Fix 6 baseline & speed benchmark (10,000 vouchers)", () => {
         if (fs.existsSync(dbPath + s)) fs.unlinkSync(dbPath + s);
       }
     }
-  }, 60_000);
+  }, 180_000); // seeding 10,000 vouchers takes longer since round 6: the search index and month totals are kept as rows go in
 });

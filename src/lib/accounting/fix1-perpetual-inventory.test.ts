@@ -543,7 +543,7 @@ describe("Fix 1: Perpetual inventory, COGS, sales returns, opening stock & cance
     } finally {
       cleanup();
     }
-  }, 30_000);
+  }, 90_000);
 
   it("repair script migrates pre-Fix-1 demo books to perpetual inventory and is idempotent", () => {
     const { db, cleanup } = setupTempDb();

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
-import { hasAccountTotals, sqliteOf, type AppDb } from "@/db/index.ts";
+import { hasAccountTotals, searchIndexTick, sqliteOf, type AppDb } from "@/db/index.ts";
 import { accountTotalsSql } from "./totals.ts";
 import {
   auditLogs,
@@ -716,6 +716,7 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
     }
 
     input.cashGuard?.check(tdb, input.businessId, input.voucherDate, input.lines, input.cashGuard.confirm);
+    searchIndexTick(sqliteOf(tdb));
 
     const created = tdb
       .select()

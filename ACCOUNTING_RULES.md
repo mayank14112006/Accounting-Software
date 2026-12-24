@@ -209,3 +209,8 @@ Primary groups and standard ledgers seeded automatically:
 - A contra moves money between two different cash or bank accounts.
 - CGST always equals SGST on a line.
 - A serial number is in stock once and leaves once; one piece per serial number.
+
+- Cash in hand does not go below zero without the user's yes (or not at all, where the owner chose Block). Bank accounts may be overdrawn.
+- A business that is not registered for GST, is under composition, or has not entered its GSTIN charges no GST on what it sells. Its purchases are entered as billed.
+- A bill that takes a customer over their credit limit is saved with a warning, or refused where the owner chose Block; an approver can let it through.
+- Month totals kept for the reports always equal the sum of the entries of that ledger and month.

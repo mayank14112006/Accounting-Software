@@ -40,7 +40,7 @@ export function createZipBuffer(entries: readonly ZipEntry[]): Buffer {
 export async function createZipBufferAsync(entries: readonly ZipEntry[]): Promise<Buffer> {
   const packed: PackedEntry[] = [];
   for (const e of entries) {
-    const compressed = await new Promise<Buffer>((resolve, reject) => zlib.deflateRaw(e.data, (err, out) => (err ? reject(err) : resolve(out))));
+    const compressed = await new Promise<Buffer>((resolve, reject) => zlib.deflateRaw(e.data, { level: e.data.length > 64 * 1024 * 1024 ? 1 : zlib.constants.Z_DEFAULT_COMPRESSION }, (err, out) => (err ? reject(err) : resolve(out))));
     packed.push({ name: e.name, rawLength: e.data.length, compressed, crc: await crc32Gently(e.data) });
   }
   return assembleZip(packed);
