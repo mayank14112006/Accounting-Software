@@ -256,12 +256,18 @@ export async function extractBillWithGemini(params: {
   mimeType: string;
   buffer: Buffer;
   extractedText?: string | null;
+  /** D7: for a file that holds several bills, which one to read (1 is the first). */
+  billIndex?: number | null;
   fetchImpl?: typeof fetch;
   apiKeyOverride?: string | null;
   modelOverride?: string | null;
 }): Promise<{ data: ExtractedBill; meta: GeminiCallMeta }> {
   const safeText = params.extractedText ? maskSensitiveNumbers(params.extractedText) : null;
-  const prompt = buildBillPrompt(params.ourBusiness ?? null, params.aboutBusiness ?? null, safeText);
+  const which =
+    params.billIndex && params.billIndex > 1
+      ? `This file holds several separate bills. Read ONLY bill number ${params.billIndex}, counting the bills in the order they appear from the first page. Ignore every other bill in the file.\n`
+      : "";
+  const prompt = which + buildBillPrompt(params.ourBusiness ?? null, params.aboutBusiness ?? null, safeText);
 
   return callGeminiStructured({
     prompt,

@@ -167,6 +167,20 @@ export function enqueueBillUploads(
   return createdBatches;
 }
 
+const MAX_BILLS_IN_FILE = 20;
+
+/** Which bill of its file a review is for. A file with one bill has nothing saved, and is bill 1 of 1. */
+function billFileInfo(raw: string | null | undefined): { billIndex: number; billsInFile: number } {
+  try {
+    const p = JSON.parse(raw ?? "{}") as { billIndex?: unknown; billsInFile?: unknown };
+    const billIndex = typeof p.billIndex === "number" && p.billIndex >= 1 ? Math.round(p.billIndex) : 1;
+    const billsInFile = typeof p.billsInFile === "number" && p.billsInFile >= 1 ? Math.round(p.billsInFile) : 1;
+    return { billIndex, billsInFile: Math.max(billIndex, billsInFile) };
+  } catch {
+    return { billIndex: 1, billsInFile: 1 };
+  }
+}
+
 /**
  * Core processor for a single bill extraction job (callable directly in tests with mocked fetchImpl).
  */
@@ -236,6 +250,9 @@ export async function processBillExtraction(
   }
 
   const { apiKey, model } = getGeminiConfig(db, params.businessId);
+  // D7: which bill of the file this review is for (a file may hold several).
+  const infoOf = (batchId: string) => (sqliteOf(db).prepare("SELECT statement_info_json AS j FROM upload_batches WHERE id = ?").get(batchId) as { j: string | null } | undefined)?.j ?? null;
+  const fileInfo = billFileInfo(infoOf(batch.id));
   try {
     const { data, meta } = await extractBillWithGemini({
       ourBusiness: { name: biz.name, gstin: biz.gstin, stateCode: biz.stateCode },
@@ -243,6 +260,7 @@ export async function processBillExtraction(
       mimeType: att.mimeType || "image/jpeg",
       buffer,
       extractedText,
+      billIndex: fileInfo.billIndex,
       fetchImpl: params.fetchImpl,
       apiKeyOverride: apiKey,
       modelOverride: model,
@@ -302,6 +320,31 @@ export async function processBillExtraction(
       .where(eq(extractedDocuments.id, params.docId))
       .run();
 
+    // D7: a file that holds several bills gets one review per bill. The others are queued to be
+    // read on their own; the user is never asked to split the file and upload it again.
+    const inFile = Math.min(MAX_BILLS_IN_FILE, Math.max(1, Math.round(data.billsInFile ?? 1)));
+    const total = fileInfo.billIndex > 1 ? Math.max(fileInfo.billsInFile, fileInfo.billIndex) : inFile;
+    if (fileInfo.billIndex === 1 && inFile > 1) {
+      const siblings = sqliteOf(db).prepare("SELECT statement_info_json AS info FROM upload_batches WHERE business_id = ? AND attachment_id = ?").all(params.businessId, batch.attachmentId) as Array<{ info: string | null }>;
+      const have = new Set(siblings.map((s) => billFileInfo(s.info).billIndex));
+      for (let k = 2; k <= inFile; k += 1) {
+        if (have.has(k)) continue;
+        const siblingId = newId("ubt");
+        const siblingDoc = newId("edc");
+        db.insert(uploadBatches)
+          .values({
+            id: siblingId, businessId: params.businessId, attachmentId: batch.attachmentId, detectedType: "bill", confirmedType: "bill", status: "uploaded",
+            totalRows: 1, matchedRows: 0, postedRows: 0, errorMessage: null, isDemo: 0, uploadedBy: batch.uploadedBy, createdAt: now, updatedAt: now,
+          })
+          .run();
+        sqliteOf(db).prepare("UPDATE upload_batches SET statement_info_json = ? WHERE id = ?").run(JSON.stringify({ billIndex: k, billsInFile: inFile }), siblingId);
+        db.insert(extractedDocuments)
+          .values({ id: siblingDoc, businessId: params.businessId, batchId: siblingId, attachmentId: batch.attachmentId, documentKind: "purchase_bill", hasTotalMismatch: 0, reviewStatus: "pending", createdAt: now, updatedAt: now })
+          .run();
+        enqueueJob(db, { businessId: params.businessId, type: "extract_bill", payload: { batchId: siblingId, docId: siblingDoc, attachmentId: batch.attachmentId } });
+      }
+    }
+
     db.update(uploadBatches)
       .set({
         status: "ready_to_review",
@@ -311,6 +354,7 @@ export async function processBillExtraction(
       })
       .where(eq(uploadBatches.id, batch.id))
       .run();
+    if (total > 1) sqliteOf(db).prepare("UPDATE upload_batches SET statement_info_json = ? WHERE id = ?").run(JSON.stringify({ billIndex: fileInfo.billIndex, billsInFile: total }), batch.id);
   } catch (err) {
     const now = new Date().toISOString();
     if (err instanceof GeminiValidationError) {
@@ -816,6 +860,8 @@ export interface ProposedItem {
   unitId?: string | null;
   unitCode: string;
   gstRateBps: number;
+  /** D7: what the business will sell the new item for, when the user says. */
+  saleRateTenK?: number | null;
 }
 
 const UNIT_WORDS: Record<string, string> = {
@@ -953,7 +999,12 @@ export function getBillBatchDetail(db: AppDb, businessId: string, batchId: strin
           partyDetailsToAdd: finding.partyId && decided.counterparty ? missingPartyDetails(db, businessId, finding.partyId, proposedPartyFromBill(decided.counterparty, partyRole, biz.stateCode)) : null,
           // D6: money this party already paid (or was paid) that is not yet set against any bill.
           onAccount: finding.partyId ? listUnallocatedFor(db, businessId, finding.partyId, decided.kind === "sales" ? "receivable" : "payable") : [],
-          billsInFile: parsedBill.billsInFile ?? 1,
+          // D7: a file with several bills has one review per bill. A bill read before that was built has no place saved, and says so.
+          ...((): { billsInFile: number; billIndex: number | null } => {
+            const saved = (sqliteOf(db).prepare("SELECT statement_info_json AS j FROM upload_batches WHERE id = ?").get(batch.id) as { j: string | null } | undefined)?.j;
+            const info = billFileInfo(saved);
+            return saved && /billIndex/.test(saved) ? { billsInFile: info.billsInFile, billIndex: info.billIndex } : { billsInFile: parsedBill.billsInFile ?? 1, billIndex: null };
+          })(),
           isReverseCharge: parsedBill.isReverseCharge === true,
           amountPaidPaise: parsedBill.amountPaid ? Math.round(parsedBill.amountPaid * 100) : 0,
           lines: parsedBill.lines.map((l, i) => {
@@ -1050,6 +1101,8 @@ export function confirmAndPostExtractedBill(
     checkedDoubtful?: boolean;
     /** D1: the user has seen that the total differs from the one printed on the bill and wants it posted anyway. */
     confirmTotalDiffers?: boolean;
+    /** D7: new items are priced this much over the buying price (2000 = 20%). */
+    newItemMarginBps?: number | null;
     /** B2: the user's yes to Cash going below zero when the bill was paid in cash. */
     confirmCashBelowZero?: boolean;
     /** D4: when the bill is due (from its printed terms). */
@@ -1179,7 +1232,15 @@ export function confirmAndPostExtractedBill(
               gstRateBps: newItem.gstRateBps,
               cessRateBps: 0,
               baseUnitId: unitRows.find((u) => u.id === newItem.unitId)?.id ?? unitIdForCode(newItem.unitCode, unitRows),
-              saleRateTenK: 0,
+              // D7: the price typed on the card, else the margin over the buying price, else left to be filled in.
+              saleRateTenK:
+                newItem.saleRateTenK && newItem.saleRateTenK > 0
+                  ? newItem.saleRateTenK
+                  : payload.voucherType === "purchase" && payload.newItemMarginBps && payload.newItemMarginBps > 0
+                    ? Math.round((rest.rateTenK * (10_000 + payload.newItemMarginBps)) / 10_000)
+                    : payload.voucherType === "sales"
+                      ? rest.rateTenK
+                      : 0,
               purchaseRateTenK: payload.voucherType === "purchase" ? rest.rateTenK : 0,
               isTaxInclusiveSale: false,
               isTaxInclusivePurchase: false,

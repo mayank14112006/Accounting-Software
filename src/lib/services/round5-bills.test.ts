@@ -530,3 +530,84 @@ describe("Round 6 D: faults found reading real bills with the AI", () => {
   });
 });
 
+describe("Round 6 D7: a new item from a bill gets a selling price", () => {
+  it("a price typed for the item, or a margin over the buying price, is saved with the new item; with neither it stays to be filled in", () => {
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const data = bill({ lines: [
+        { name: "Basmati Rice 25kg", hsnSac: "1006", qty: 2, unit: "BAG", rate: 1000, gstRatePercent: 5 },
+        { name: "Toor Dal 1kg", hsnSac: "0713", qty: 10, unit: "KG", rate: 120, gstRatePercent: 5 },
+        { name: "Moong Dal 1kg", hsnSac: "0713", qty: 10, unit: "KG", rate: 100, gstRatePercent: 5 },
+      ], extractedTotal: 4410 });
+      const batchId = queueBill(sqlite, db, data);
+      const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
+      confirmAndPostExtractedBill(db, BIZ, batchId, {
+        voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-10", partyBillNo: "SST/101", payment: { mode: "credit" },
+        // 20% over the buying price for new items, except where a price is typed.
+        newItemMarginBps: 2000,
+        lines: u.lines.map((l, i) => ({ newItem: i === 0 ? { ...l.newItem!, saleRateTenK: 13_500_000 } : l.newItem!, qtyMilli: data.lines[i]!.qty * 1000, rateTenK: data.lines[i]!.rate * 10000, gstRateBps: 500, sourceLineIndex: i })),
+      });
+      const price = (name: string) => (sqlite.prepare("SELECT sale_rate_ten_k AS s, purchase_rate_ten_k AS p FROM items WHERE name = ?").get(name) as { s: number; p: number });
+      expect(price("Basmati Rice 25kg")).toEqual({ s: 13_500_000, p: 10_000_000 });
+      expect(price("Toor Dal 1kg")).toEqual({ s: 1_440_000, p: 1_200_000 });
+      expect(price("Moong Dal 1kg")).toEqual({ s: 1_200_000, p: 1_000_000 });
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 D7: several bills in one file", () => {
+  it("a file holding two bills becomes two reviews, each read on its own; nothing asks the user to upload again", async () => {
+    const { enqueueBillUploads, processBillExtraction, getBillBatchDetail: detailOf } = await import("./bill-import.ts");
+    const os = await import("node:os");
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { db, sqlite, cleanup } = setupTempDb();
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevDir = process.env.UPLOADS_DIR;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-two-bills-"));
+    process.env.GEMINI_API_KEY = "test-key";
+    process.env.UPLOADS_DIR = dir;
+    try {
+      sqlite.prepare("UPDATE businesses SET name = ?, gstin = ?, state_code = ? WHERE id = ?").run(US.name, US.gstin, US.stateCode, BIZ);
+      const prompts: string[] = [];
+      const fake: typeof fetch = async (_url, init) => {
+        const prompt = (JSON.parse(String(init?.body)) as { contents: Array<{ parts: Array<{ text?: string }> }> }).contents[0]!.parts.map((p) => p.text ?? "").join("");
+        prompts.push(prompt);
+        const second = /ONLY bill number 2\b/.test(prompt);
+        const data = bill({ billNumber: second ? "SST/102" : "SST/101", billsInFile: 2, extractedTotal: second ? 4200 : 2100, lines: [{ name: "Basmati Rice 25kg", hsnSac: "1006", qty: second ? 4 : 2, unit: "BAG", rate: 1000, gstRatePercent: 5 }] });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
+      };
+      const [first] = enqueueBillUploads(db, { businessId: BIZ, files: [{ fileName: "two-bills.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]) }] });
+      const docOf = (batchId: string) => (sqlite.prepare("SELECT id FROM extracted_documents WHERE batch_id = ?").get(batchId) as { id: string }).id;
+      await processBillExtraction(db, { businessId: BIZ, batchId: first!.batchId, docId: docOf(first!.batchId), fetchImpl: fake });
+
+      const batches = sqlite.prepare("SELECT id, status, attachment_id AS att FROM upload_batches WHERE business_id = ? AND confirmed_type = 'bill' ORDER BY created_at, id").all(BIZ) as Array<{ id: string; status: string; att: string }>;
+      expect(batches).toHaveLength(2);
+      expect(new Set(batches.map((b) => b.att)).size).toBe(1);
+      const other = batches.find((b) => b.id !== first!.batchId)!;
+      expect(other.status).toBe("uploaded");
+      // The second review has its own job waiting, and reading it asks for the second bill only.
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending' AND payload_json LIKE ?").get(`%${other.id}%`) as { n: number }).n).toBe(1);
+      await processBillExtraction(db, { businessId: BIZ, batchId: other.id, docId: docOf(other.id), fetchImpl: fake });
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).not.toMatch(/ONLY bill number/);
+      expect(prompts[1]).toMatch(/ONLY bill number 2\b/);
+
+      const a = detailOf(db, BIZ, first!.batchId).doc.understood!;
+      const b = detailOf(db, BIZ, other.id).doc.understood!;
+      expect([a.billIndex, a.billsInFile, b.billIndex, b.billsInFile]).toEqual([1, 2, 2, 2]);
+      expect((sqlite.prepare("SELECT ai_raw_json AS j FROM extracted_documents WHERE batch_id = ?").get(other.id) as { j: string }).j).toContain("SST/102");
+      // Reading the first one again (Retry) does not make a third review.
+      await processBillExtraction(db, { businessId: BIZ, batchId: first!.batchId, docId: docOf(first!.batchId), fetchImpl: fake });
+      expect((sqlite.prepare("SELECT COUNT(*) AS n FROM upload_batches WHERE business_id = ? AND confirmed_type = 'bill'").get(BIZ) as { n: number }).n).toBe(2);
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevKey;
+      if (prevDir === undefined) delete process.env.UPLOADS_DIR; else process.env.UPLOADS_DIR = prevDir;
+      cleanup();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

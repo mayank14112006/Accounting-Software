@@ -30,6 +30,7 @@ import { DEFAULT_ACTIVE_GST_RATE_BPS, INDIAN_STATES, LEGACY_GST_RATE_BPS } from 
 import {
   formatBps,
   formatINR,
+  numberProblem,
   parseQtyToMilli,
   parseRateToTenK,
   parseRupeesToPaise,
@@ -117,6 +118,7 @@ interface Understood {
   partyDetailsToAdd?: Record<string, string> | null;
   onAccount?: Array<{ allocationId: string; amountPaise: number; date: string; voucherNumber: string }>;
   billsInFile?: number;
+  billIndex?: number | null;
   isReverseCharge?: boolean;
   lines: Array<{ kind: LineKind; categoryKey: string | null; categoryLabel: string | null; itemId: string | null; accountId: string | null; suggestedItemId: string | null; newItem: NewItemDraft | null; learned: boolean }>;
 }
@@ -306,6 +308,9 @@ export function BillReviewClient({
   const [applyOnAccount, setApplyOnAccount] = React.useState(true);
   const [reverseCharge, setReverseCharge] = React.useState(understood?.isReverseCharge ?? false);
   const [addNewItems, setAddNewItems] = React.useState(true);
+  // D7: what new items will be sold for: a margin for all of them, or a price typed on a line.
+  const [newItemMargin, setNewItemMargin] = React.useState("");
+  const [sellAt, setSellAt] = React.useState<Record<string, string>>({});
   // "Did you pay this bill already?"
   const [payMode, setPayMode] = React.useState<"credit" | "cash" | "bank">(understood?.paymentMode === "cash" ? "cash" : "credit");
   const [payAmount, setPayAmount] = React.useState(understood && understood.amountPaidPaise > 0 ? String(understood.amountPaidPaise / 100) : "");
@@ -736,6 +741,7 @@ export function BillReviewClient({
           ...(checkedDoubtful ? { checkedDoubtful: true } : {}),
           ...(confirmTotalDiffers ? { confirmTotalDiffers: true } : {}),
           ...(cashOkRef.current ? { confirmCashBelowZero: true } : {}),
+          ...(voucherType === "purchase" && addNewItems && Number(newItemMargin) > 0 ? { newItemMarginBps: Math.min(100_000, Math.round(Number(newItemMargin) * 100)) } : {}),
           ...(dueDate && dueDate >= billDate ? { dueDate } : {}),
           ...(partyChoice === "existing" && detailsToAdd && addPartyDetails && partyId === understood?.party.partyId ? { addPartyDetails: true } : {}),
           ...(partyChoice === "existing" && onAccount.length > 0 && applyOnAccount && partyId === understood?.party.partyId ? { applyOnAccount: true } : {}),
@@ -755,7 +761,7 @@ export function BillReviewClient({
             itemId: l.kind === "goods" ? l.itemId || null : null,
             // A line with no item is a new item (when "Add all new items" is on), or an expense or equipment in plain words.
             ...(l.kind === "goods" && !l.itemId && !l.accountId && addNewItems && l.name.trim()
-              ? { newItem: { ...(l.newItem ?? { unitCode: "PCS", hsnSac: null, gstRateBps: 0 }), name: l.name.trim(), hsnSac: l.hsnSac.trim() || null, gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0 } }
+              ? { newItem: { ...(l.newItem ?? { unitCode: "PCS", hsnSac: null, gstRateBps: 0 }), name: l.name.trim(), hsnSac: l.hsnSac.trim() || null, gstRateBps: Number.parseInt(l.gstRateBps || "0", 10) || 0, ...(voucherType === "purchase" && (sellAt[l.key] ?? "").trim() && !numberProblem(sellAt[l.key]!) ? { saleRateTenK: parseRateToTenK(sellAt[l.key]!) } : {}) } }
               : {}),
             ...(l.kind !== "goods" && !l.accountId ? { kind: l.kind, categoryKey: l.kind === "equipment" ? "equipment" : l.categoryKey || "other_expense" } : {}),
             accountId: l.accountId || null,
@@ -1048,17 +1054,10 @@ export function BillReviewClient({
             )}
 
             {(understood?.billsInFile ?? 1) > 1 && (
-              <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs">
-                This file holds {understood!.billsInFile} bills. Only the first one is shown here. Upload the others as separate files, one bill in each.
-              </div>
-            )}
-            {doubtful.length > 0 && (
-              <div role="alert" className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs space-y-1.5">
-                <div className="font-medium text-[var(--color-foreground)]">Some of this bill was hard to read: {doubtful.join(", ")}.</div>
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={checkedDoubtful} onChange={(e) => setCheckedDoubtful(e.target.checked)} />
-                  <span>I have checked these against the bill</span>
-                </label>
+              <div className="rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2 text-xs">
+                {understood!.billIndex
+                  ? `This file holds ${understood!.billsInFile} bills. This is bill ${understood!.billIndex} of ${understood!.billsInFile}. Each of the others has its own review in the queue; use Next to go to it.`
+                  : `This file holds ${understood!.billsInFile} bills and only the first is shown here. Press "Retry AI reading" to give each bill its own review.`}
               </div>
             )}
             {(understood?.isReverseCharge || showAccounting) && voucherType === "purchase" && (
@@ -1264,6 +1263,13 @@ What is on the bill ({lines.length})
                     <span>Add all new items</span>
                   </label>
                 )}
+                {voucherType === "purchase" && addNewItems && lines.some((l) => l.kind === "goods" && !l.itemId && !l.accountId) && (
+                  <label className="inline-flex items-center gap-1.5 text-xs">
+                    <span>Sell new items at buying price +</span>
+                    <Input aria-label="Margin on new items, per cent" className="h-7 w-14 text-xs" inputMode="decimal" placeholder="0" value={newItemMargin} onChange={(e) => setNewItemMargin(e.target.value)} />
+                    <span>%</span>
+                  </label>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -1360,6 +1366,19 @@ What is on the bill ({lines.length})
                                         <span className="font-medium text-[var(--color-foreground)]">New item:</span> {line.name.trim()}
                                         {line.hsnSac ? `, HSN ${line.hsnSac}` : ""}
                                         {line.newItem?.unitCode ? `, ${line.newItem.unitCode}` : ""}, GST {formatBps(Number.parseInt(line.gstRateBps || "0", 10) || 0)}. Added when you post.
+                                        {voucherType === "purchase" && (
+                                          <span className="ml-1 inline-flex items-center gap-1">
+                                            <span>Sell at ₹</span>
+                                            <input
+                                              aria-label={`Selling price of ${line.name.trim()}`}
+                                              className="h-6 w-20 rounded-[4px] border border-[var(--color-border)] bg-[var(--color-surface)] px-1 text-[11px] tabular-nums"
+                                              inputMode="decimal"
+                                              placeholder={Number(newItemMargin) > 0 && Number(line.rate) > 0 ? (Number(line.rate) * (1 + Number(newItemMargin) / 100)).toFixed(2) : "later"}
+                                              value={sellAt[line.key] ?? ""}
+                                              onChange={(e) => setSellAt((p) => ({ ...p, [line.key]: e.target.value }))}
+                                            />
+                                          </span>
+                                        )}
                                       </span>
                                     ) : (
                                       <span className="text-[var(--color-danger)]">Choose an item, or tick &quot;Add all new items&quot;.</span>

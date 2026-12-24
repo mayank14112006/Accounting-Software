@@ -29,6 +29,7 @@ const postSchema = z.object({
   checkedDoubtful: z.boolean().optional(),
   confirmTotalDiffers: z.boolean().optional(),
   confirmCashBelowZero: z.boolean().optional(),
+  newItemMarginBps: z.number().int().min(0).max(100_000).optional().nullable(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   addPartyDetails: z.boolean().optional(),
   applyOnAccount: z.boolean().optional(),
@@ -56,6 +57,7 @@ const postSchema = z.object({
             unitId: z.string().optional().nullable(),
             unitCode: z.string().max(12),
             gstRateBps: z.number().int().min(0).max(10000),
+            saleRateTenK: z.number().int().min(0).max(9_999_999_999_0000).optional().nullable(),
           })
           .optional()
           .nullable(),
