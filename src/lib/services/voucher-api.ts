@@ -107,6 +107,7 @@ export const createVoucherSchema = z.object({
   confirmUnusualDate: z.boolean().optional(),
   /** "Yes, go negative", for a business whose negative-stock policy is Warn. */
   confirmNegativeStock: z.boolean().optional(),
+  confirmCashBelowZero: z.boolean().optional(),
   confirmFreeOfCharge: z.boolean().optional(),
   allowExpiredBatch: z.boolean().optional(),
   seriesId: z.string().optional().nullable(),
@@ -282,6 +283,7 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
       idempotencyKey: body.idempotencyKey,
       enforceDateGuard: true,
       confirmUnusualDate: body.confirmUnusualDate,
+      confirmCashBelowZero: body.confirmCashBelowZero,
     });
     return { status: 201, json: { voucher, warnings: [] } };
   }
@@ -297,6 +299,7 @@ function postVoucherBodyInner(db: AppDb, businessId: string, body: CreateVoucher
     idempotencyKey: body.idempotencyKey,
     enforceDateGuard: true,
     confirmUnusualDate: body.confirmUnusualDate,
+    confirmCashBelowZero: body.confirmCashBelowZero,
     voucherType: body.voucherType as "journal" | "contra",
     lines: body.journalLines ?? [],
   });

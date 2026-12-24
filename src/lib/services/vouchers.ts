@@ -72,6 +72,7 @@ import {
 } from "./voucher-extras.ts";
 import { assertNoExpiredBatchSold, assertStockDepth } from "./batch-guard.ts";
 import { getFeatureSwitches } from "./customisation.ts";
+import { assertCashNotBelowZero } from "./cash-guard.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -134,6 +135,8 @@ export interface CreateItemVoucherInput {
 }
 
 export interface CreatePaymentReceiptInput {
+  /** The user's yes to Cash going below zero (where the business asks). */
+  confirmCashBelowZero?: boolean;
   businessId: string;
   voucherType: "receipt" | "payment";
   voucherDate: string;
@@ -1345,6 +1348,8 @@ export function createReceiptOrPayment(
       }
     }
 
+    // B2: asked last, so a wrong bill or party is reported before the cash question.
+    assertCashNotBelowZero(tdb, input.businessId, input.voucherDate, lines, input.confirmCashBelowZero);
     return voucher;
   });
 }

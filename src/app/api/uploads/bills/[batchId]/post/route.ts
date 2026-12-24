@@ -28,6 +28,7 @@ const postSchema = z.object({
   confirmNotOurs: z.boolean().optional(),
   checkedDoubtful: z.boolean().optional(),
   confirmTotalDiffers: z.boolean().optional(),
+  confirmCashBelowZero: z.boolean().optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   addPartyDetails: z.boolean().optional(),
   applyOnAccount: z.boolean().optional(),

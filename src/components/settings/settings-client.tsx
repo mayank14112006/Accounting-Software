@@ -49,6 +49,7 @@ interface BusinessData {
   invoiceFooterText: string | null;
   invoiceWatermark: string | null;
   negativeStockPolicy: string;
+  cashBelowZeroPolicy?: string;
   booksBeginFrom?: string | null;
 }
 
@@ -257,6 +258,7 @@ export function SettingsClient({
           invoiceFooterText: biz.invoiceFooterText || null,
           invoiceWatermark: biz.invoiceWatermark || null,
           negativeStockPolicy: biz.negativeStockPolicy,
+          cashBelowZeroPolicy: biz.cashBelowZeroPolicy ?? "ask",
           booksBeginFrom: biz.booksBeginFrom || null,
         }),
       });
@@ -544,6 +546,14 @@ export function SettingsClient({
                     <option value="warn">Warn (non-blocking)</option>
                     <option value="allow">Allow silently</option>
                     <option value="block">Block</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>When a payment takes Cash below zero</Label>
+                  <Select value={biz.cashBelowZeroPolicy ?? "ask"} onChange={(e) => setBiz({ ...biz, cashBelowZeroPolicy: e.target.value })}>
+                    <option value="ask">Ask first</option>
+                    <option value="block">Block</option>
+                    <option value="allow">Allow without asking</option>
                   </Select>
                 </div>
                 <div className="space-y-1">

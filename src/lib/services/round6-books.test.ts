@@ -218,6 +218,7 @@ describe("Round 6 A4: journals and contras cannot break the stock ledger or a pa
       expect((sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n).toBe(before);
       // A proper contra and a proper journal still work.
       const bank = createBankAccount(db, BIZ, { bankName: "Contra Bank" });
+      journal(db, "journal", [{ accountId: acc(db, "CASH"), debitPaise: 20_000, creditPaise: 0 }, { accountId: acc(db, "OWNERS_CAPITAL"), debitPaise: 0, creditPaise: 20_000 }]);
       journal(db, "contra", [{ accountId: bank.accountId, debitPaise: 20_000, creditPaise: 0 }, { accountId: acc(db, "CASH"), debitPaise: 0, creditPaise: 20_000 }]);
       journal(db, "journal", [{ accountId: acc(db, "RENT"), debitPaise: 500_000, creditPaise: 0 }, { accountId: acc(db, "OWNERS_CAPITAL"), debitPaise: 0, creditPaise: 500_000 }]);
       assertAllInvariants(db, sqlite);

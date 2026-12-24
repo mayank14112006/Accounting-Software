@@ -140,6 +140,7 @@ describe("Round 5: posting an uploaded bill makes the supplier and the items", (
         voucherDate: "2026-12-10",
         partyBillNo: "SST/101",
         payment: { mode: "cash" },
+        confirmCashBelowZero: true,
         lines: detail.doc.understood!.lines.map((l, i) => ({ newItem: l.newItem!, qtyMilli: data.lines[i]!.qty * 1000, rateTenK: data.lines[i]!.rate * 10000, gstRateBps: 500, sourceLineIndex: i })),
       });
       const made = listPartiesPaged(db, BIZ, { search: "Shyam" });
@@ -435,7 +436,7 @@ describe("Round 6 D: faults found reading real bills with the AI", () => {
       const u = getBillBatchDetail(db, BIZ, batchId).doc.understood!;
       expect(u.printedTotalPaise).toBe(990_000);
       const post = (gstRateBps: number, more: Record<string, unknown> = {}) =>
-        confirmAndPostExtractedBill(db, BIZ, batchId, { voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-10", partyBillNo: "CM/77", payment: { mode: "cash", amountPaise: 990_000 }, lines: [{ itemId: rice.id, qtyMilli: 9_000, rateTenK: 11_000_000, gstRateBps, sourceLineIndex: 0 }], ...more } as never);
+        confirmAndPostExtractedBill(db, BIZ, batchId, { voucherType: "purchase", newParty: u.newParty!, voucherDate: "2026-12-10", partyBillNo: "CM/77", payment: { mode: "cash", amountPaise: 990_000 }, confirmCashBelowZero: true, lines: [{ itemId: rice.id, qtyMilli: 9_000, rateTenK: 11_000_000, gstRateBps, sourceLineIndex: 0 }], ...more } as never);
       const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM vouchers").get() as { n: number }).n;
       let code = "";
       try {

@@ -1050,6 +1050,8 @@ export function confirmAndPostExtractedBill(
     checkedDoubtful?: boolean;
     /** D1: the user has seen that the total differs from the one printed on the bill and wants it posted anyway. */
     confirmTotalDiffers?: boolean;
+    /** B2: the user's yes to Cash going below zero when the bill was paid in cash. */
+    confirmCashBelowZero?: boolean;
     /** D4: when the bill is due (from its printed terms). */
     dueDate?: string | null;
     /** D5: add the details printed on the bill to the matched party where the party has none. */
@@ -1289,6 +1291,7 @@ export function confirmAndPostExtractedBill(
         idempotencyKey: `billpay_${doc.id}`,
         enforceDateGuard: true,
         confirmUnusualDate: payload.confirmUnusualDate,
+        confirmCashBelowZero: payload.confirmCashBelowZero,
       });
     }
 

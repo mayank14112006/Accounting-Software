@@ -504,6 +504,9 @@ export function VoucherEntryClient({
   const [voucherNumber, setVoucherNumber] = React.useState(editVoucher?.voucherNumber ?? "");
   const [confirmDateMsg, setConfirmDateMsg] = React.useState<string | null>(null);
   const [confirmExpiredMsg, setConfirmExpiredMsg] = React.useState<string | null>(null);
+  const [confirmCashMsg, setConfirmCashMsg] = React.useState<string | null>(null);
+  const cashOkRef = React.useRef(false);
+  const dateOkRef = React.useRef(false);
   const allowExpiredRef = React.useRef(false);
   const [partyId, setPartyId] = React.useState(editVoucher?.partyId ?? prefill?.party.id ?? "");
   const [placeOfSupply, setPlaceOfSupply] = React.useState(
@@ -1021,6 +1024,7 @@ export function VoucherEntryClient({
 
   const submitVoucher = React.useCallback(async (forcePost = false, confirmUnusualDate = false, allowExpiredBatch = false) => {
     if (allowExpiredBatch) allowExpiredRef.current = true;
+    if (confirmUnusualDate) dateOkRef.current = true;
     setError(null);
     if (!forcePost) setWarnings([]);
     setSaving(true);
@@ -1034,8 +1038,9 @@ export function VoucherEntryClient({
         narration: narration.trim() || null,
         ...(costCentres.length > 0 ? { costCentreId: costCentreId || null } : {}),
         idempotencyKey,
-        ...(confirmUnusualDate ? { confirmUnusualDate: true } : {}),
+        ...(confirmUnusualDate || dateOkRef.current ? { confirmUnusualDate: true } : {}),
         ...(allowExpiredRef.current ? { allowExpiredBatch: true } : {}),
+        ...(cashOkRef.current ? { confirmCashBelowZero: true } : {}),
       };
 
       if (isItemMode) {
@@ -1172,6 +1177,10 @@ export function VoucherEntryClient({
         }
         if (res.status === 409 && data.code === "DATE_CONFIRM_REQUIRED") {
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
+          return;
+        }
+        if (res.status === 409 && data.code === "CASH_BELOW_ZERO_CONFIRM") {
+          setConfirmCashMsg(data.error ?? "This would take Cash below zero.");
           return;
         }
         if (res.status === 409 && data.code === "EXPIRED_BATCH_CONFIRM") {
@@ -2388,7 +2397,26 @@ export function VoucherEntryClient({
         cancelLabel="Change date"
         busy={saving}
         onConfirm={() => void submitVoucher(true, true)}
-        onCancel={() => setConfirmDateMsg(null)}
+        onCancel={() => {
+          dateOkRef.current = false;
+          setConfirmDateMsg(null);
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmCashMsg)}
+        title="Not enough cash"
+        description={confirmCashMsg ?? ""}
+        confirmLabel="Save anyway"
+        cancelLabel="Change the amount"
+        variant="danger"
+        busy={saving}
+        onConfirm={() => {
+          cashOkRef.current = true;
+          setConfirmCashMsg(null);
+          setConfirmDateMsg(null);
+          void submitVoucher(true);
+        }}
+        onCancel={() => setConfirmCashMsg(null)}
       />
       <ConfirmDialog
         open={Boolean(confirmExpiredMsg)}

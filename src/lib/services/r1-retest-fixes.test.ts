@@ -266,6 +266,7 @@ describe("R1: close gaps from retest (N1 to N13)", () => {
         partyId: sup.id,
         amountPaise: 50000,
         allocations: [{ allocationType: "advance", amountPaise: 50000 }],
+        confirmCashBelowZero: true,
       });
 
       const bs = getBalanceSheet(ctx.db, ctx.businessId, "2026-12-31");

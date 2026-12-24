@@ -1,3 +1,4 @@
+import { getCashBelowZeroPolicy, setCashBelowZeroPolicy } from "./cash-guard.ts";
 import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import Papa from "papaparse";
 import { and, desc, eq } from "drizzle-orm";
@@ -174,6 +175,7 @@ export const businessProfilePatchSchema = z.object({
   invoiceFooterText: z.string().trim().max(300).optional().nullable(),
   invoiceWatermark: z.string().trim().max(60).optional().nullable(),
   negativeStockPolicy: z.enum(["warn", "block", "allow"]).optional(),
+  cashBelowZeroPolicy: z.enum(["ask", "block", "allow"]).optional(),
   booksBeginFrom: z
     .string()
     .trim()
@@ -202,7 +204,7 @@ export function getBooksBeginFrom(db: AppDb, businessId: string): string | null 
 export function getBusinessProfile(db: AppDb, businessId: string) {
   const biz = db.select().from(businesses).where(eq(businesses.id, businessId)).get();
   if (!biz) throw new NotFoundError("Business not found");
-  return { ...biz, booksBeginFrom: getBooksBeginFrom(db, businessId) };
+  return { ...biz, booksBeginFrom: getBooksBeginFrom(db, businessId), cashBelowZeroPolicy: getCashBelowZeroPolicy(db, businessId) };
 }
 
 export function updateBusinessProfile(
@@ -211,7 +213,8 @@ export function updateBusinessProfile(
   patch: z.infer<typeof businessProfilePatchSchema>
 ) {
   const existing = getBusinessProfile(db, businessId);
-  const { booksBeginFrom, ...bizPatch } = patch;
+  const { booksBeginFrom, cashBelowZeroPolicy, ...bizPatch } = patch;
+  if (cashBelowZeroPolicy) setCashBelowZeroPolicy(db, businessId, cashBelowZeroPolicy);
   const now = new Date().toISOString();
   if (Object.keys(bizPatch).length > 0) {
     db.update(businesses).set({ ...bizPatch, updatedAt: now }).where(eq(businesses.id, businessId)).run();

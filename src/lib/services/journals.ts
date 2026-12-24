@@ -1,6 +1,7 @@
 import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { newId, postJournalVoucher, type PostJournalVoucherInput } from "../accounting/engine.ts";
 import { ValidationError } from "../accounting/errors.ts";
+import { assertCashNotBelowZero } from "./cash-guard.ts";
 
 /**
  * Round 6 A4: journals and contras typed by a person.
@@ -124,11 +125,11 @@ export function recordJournalPartyChoices(db: AppDb, businessId: string, voucher
 }
 
 /** Saves a journal or contra typed by a person: checked, posted, and its party lines recorded, in one save. */
-export function postManualJournal(db: AppDb, input: Omit<PostJournalVoucherInput, "lines" | "voucherType"> & { voucherType: "journal" | "contra"; lines: readonly ManualJournalLine[] }) {
+export function postManualJournal(db: AppDb, input: Omit<PostJournalVoucherInput, "lines" | "voucherType"> & { voucherType: "journal" | "contra"; lines: readonly ManualJournalLine[]; confirmCashBelowZero?: boolean }) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
     const checked = checkManualJournalLines(tdb, input.businessId, input.voucherType, input.lines);
-    const voucher = postJournalVoucher(tdb, { ...input, lines: checked.map((l) => ({ accountId: l.accountId, partyId: l.partyId, debitPaise: l.debitPaise, creditPaise: l.creditPaise, narration: l.narration ?? null })) });
+    const voucher = postJournalVoucher(tdb, { ...input, cashGuard: { check: assertCashNotBelowZero, confirm: input.confirmCashBelowZero }, lines: checked.map((l) => ({ accountId: l.accountId, partyId: l.partyId, debitPaise: l.debitPaise, creditPaise: l.creditPaise, narration: l.narration ?? null })) });
     // A repeated save (the same key) returns the earlier voucher, whose party lines are already recorded.
     const already = sqliteOf(tdb).prepare("SELECT 1 FROM bill_allocations WHERE voucher_id = ? LIMIT 1").get(voucher.id);
     if (!already) recordJournalPartyChoices(tdb, input.businessId, voucher, checked);

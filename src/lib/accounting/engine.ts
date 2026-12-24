@@ -562,6 +562,8 @@ export interface PostJournalVoucherInput {
   isDemo?: boolean;
   enforceDateGuard?: boolean;
   confirmUnusualDate?: boolean;
+  /** When set, an entry that takes Cash below zero is asked about or refused (B2). */
+  cashGuard?: { confirm?: boolean; check: (db: AppDb, businessId: string, voucherDate: string, lines: readonly JournalLineInput[], confirm?: boolean) => void };
   lines: readonly JournalLineInput[];
 }
 
@@ -675,6 +677,8 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
         })
         .run();
     }
+
+    input.cashGuard?.check(tdb, input.businessId, input.voucherDate, input.lines, input.cashGuard.confirm);
 
     const created = tdb
       .select()

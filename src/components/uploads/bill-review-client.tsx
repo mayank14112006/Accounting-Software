@@ -294,6 +294,9 @@ export function BillReviewClient({
   // D1: the total printed on the bill against the total about to be posted.
   const printedTotal = understood?.printedTotalPaise ?? null;
   const [confirmTotalDiffers, setConfirmTotalDiffers] = React.useState(false);
+  const [confirmCashMsg, setConfirmCashMsg] = React.useState<string | null>(null);
+  const cashOkRef = React.useRef(false);
+  const dateOkRef = React.useRef(false);
   // D4: when the bill is due, from its own terms or the party's usual credit days.
   const [dueDate, setDueDate] = React.useState(understood?.dueDate ?? "");
   // D5 and D6: offered ticked, so the usual case needs no extra step.
@@ -732,6 +735,7 @@ export function BillReviewClient({
           ...(confirmNotOurs ? { confirmNotOurs: true } : {}),
           ...(checkedDoubtful ? { checkedDoubtful: true } : {}),
           ...(confirmTotalDiffers ? { confirmTotalDiffers: true } : {}),
+          ...(cashOkRef.current ? { confirmCashBelowZero: true } : {}),
           ...(dueDate && dueDate >= billDate ? { dueDate } : {}),
           ...(partyChoice === "existing" && detailsToAdd && addPartyDetails && partyId === understood?.party.partyId ? { addPartyDetails: true } : {}),
           ...(partyChoice === "existing" && onAccount.length > 0 && applyOnAccount && partyId === understood?.party.partyId ? { applyOnAccount: true } : {}),
@@ -769,6 +773,10 @@ export function BillReviewClient({
       if (!res.ok) {
         if (res.status === 409 && data.code === "DATE_CONFIRM_REQUIRED") {
           setConfirmDateMsg(data.error ?? "Confirm to save with this date.");
+          return;
+        }
+        if (res.status === 409 && data.code === "CASH_BELOW_ZERO_CONFIRM") {
+          setConfirmCashMsg(data.error ?? "This would take Cash below zero.");
           return;
         }
         setError(data.error ?? "The bill could not be saved.");
@@ -1774,8 +1782,26 @@ What is on the bill ({lines.length})
         confirmLabel="Save with this date"
         cancelLabel="Change date"
         busy={busy}
-        onConfirm={() => void handlePost(true)}
+        onConfirm={() => {
+          dateOkRef.current = true;
+          void handlePost(true);
+        }}
         onCancel={() => setConfirmDateMsg(null)}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmCashMsg)}
+        title="Not enough cash"
+        description={confirmCashMsg ?? ""}
+        confirmLabel="Save anyway"
+        cancelLabel="Go back"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => {
+          cashOkRef.current = true;
+          setConfirmCashMsg(null);
+          void handlePost(dateOkRef.current);
+        }}
+        onCancel={() => setConfirmCashMsg(null)}
       />
     </div>
   );
