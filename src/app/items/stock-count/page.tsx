@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -11,6 +12,6 @@ export const dynamic = "force-dynamic";
 export default function StockCountPage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).stock) notFound();
+  if (!getFeatureSwitches(db, businessId).stock) return <SwitchedOff feature="stock" />;
   return <StockCountClient today={getTodayIST()} recent={listStockCounts(db, businessId, 10)} />;
 }

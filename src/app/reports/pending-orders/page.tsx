@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
@@ -19,7 +20,7 @@ export default async function PendingOrdersPage({ searchParams }: { searchParams
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).orders) notFound();
+  if (!getFeatureSwitches(db, businessId).orders) return <SwitchedOff feature="orders" />;
   // Stage 8: each side of the report needs its own access.
   const actor = pageActor();
   const maySales = can(actor, permissionForTradeSide("sales"));

@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { chargesNoGstOnSales } from "@/lib/print/roles";
 import { getBusinessProfile } from "@/lib/services/settings";
 import { notFound } from "next/navigation";
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
 export default function CounterPage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).counterBilling) notFound();
+  if (!getFeatureSwitches(db, businessId).counterBilling) return <SwitchedOff feature="counterBilling" />;
   const today = getTodayIST();
   const moneyAccounts = listAccountsForPicker(db, businessId)
     .filter((a) => a.groupCode === "CASH_IN_HAND" || a.groupCode === "BANK_ACCOUNTS")

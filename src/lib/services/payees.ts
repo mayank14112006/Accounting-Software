@@ -569,6 +569,17 @@ export function answerPayeeGroup(
       applied += 1;
     }
 
+    // B12: an answer that fits none of the lines must say so, not answer "saved" and change nothing.
+    if (applied === 0 && left > 0) {
+      const cameIn = list[0]!.creditPaise > 0;
+      const what = resolved.kind === "staff" ? "Salary and staff advances are" : `"${categoryByKey(resolved.kind === "category" ? resolved.categoryKey : "")?.label ?? "That"}" is`;
+      throw new ValidationError(
+        cameIn
+          ? `${what} for money going out, but this money came in. Choose what the money that came in was for.`
+          : `${what} for money coming in, but this money went out. Choose what the money was paid for.`
+      );
+    }
+
     if (applied > 0) {
       const answeredIn = list.filter((r) => r.creditPaise > 0).length;
       // The way the answered lines went: a one-way category is remembered for that way only.

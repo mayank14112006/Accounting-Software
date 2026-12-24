@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download } from "lucide-react";
@@ -81,7 +82,8 @@ export default async function ReportViewerPage({
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   const features = getFeatureSwitches(db, businessId);
-  if ((key === "stock-summary" && !features.stock) || (key === "gst-summary" && !features.gst)) notFound();
+  if (key === "stock-summary" && !features.stock) return <SwitchedOff feature="stock" />;
+  if (key === "gst-summary" && !features.gst) return <SwitchedOff feature="gst" />;
 
   const exportUrl = `/api/reports/${key}/export?format=xlsx&fromDate=${encodeURIComponent(
     fromDate

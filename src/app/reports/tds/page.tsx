@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { pageActor } from "@/lib/request-context.ts";
 import { postingRefusal } from "@/lib/services/approvals.ts";
 import { getDb } from "@/db/index.ts";
@@ -14,7 +15,7 @@ export default async function TdsPage({ searchParams }: { searchParams: Promise<
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).tds) notFound();
+  if (!getFeatureSwitches(db, businessId).tds) return <SwitchedOff feature="tds" />;
   const fy = getCurrentFyDatesIST();
   const isDate = (s?: string) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined);
   const fromDate = isDate(sp.fromDate) ?? fy.startDate;

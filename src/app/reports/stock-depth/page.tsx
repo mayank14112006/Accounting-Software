@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -36,7 +37,7 @@ export default async function StockDepthPage({
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   const features = getFeatureSwitches(db, businessId);
-  if (!features.stock) notFound();
+  if (!features.stock) return <SwitchedOff feature="stock" />;
   const views = VIEWS.filter((v) => !v.needs || features[v.needs]);
   const view = views.find((v) => v.key === sp.view) ?? views.find((v) => v.key === "reorder")!;
   const today = getTodayIST();

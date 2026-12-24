@@ -862,13 +862,18 @@ export async function getUploadBatchDetail(
 
   const resolvedAttPath = resolveAttachmentPath(att.storagePath);
   if (batch.status === "uploaded" && fs.existsSync(resolvedAttPath)) {
-    const grid = await readSpreadsheetGrid(fs.readFileSync(resolvedAttPath), att.originalName);
-    const detected = autoDetectBankMapping(grid);
-    mappingPreview = {
-      headers: detected.headers,
-      headerRowIndex: detected.headerRowIndex,
-      sampleRows: grid.slice(detected.headerRowIndex + 1, detected.headerRowIndex + 6),
-    };
+    try {
+      const grid = await readSpreadsheetGrid(fs.readFileSync(resolvedAttPath), att.originalName);
+      const detected = autoDetectBankMapping(grid);
+      mappingPreview = {
+        headers: detected.headers,
+        headerRowIndex: detected.headerRowIndex,
+        sampleRows: grid.slice(detected.headerRowIndex + 1, detected.headerRowIndex + 6),
+      };
+    } catch {
+      // A file that cannot be read as a statement has no columns to show; the screen says why below.
+      mappingPreview = null;
+    }
   }
 
   let totalDebitPaise = 0;

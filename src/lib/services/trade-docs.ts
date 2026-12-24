@@ -285,11 +285,15 @@ export function createTradeDoc(
   const sqlite = client(db);
   const meta = TRADE_DOC_META[input.docType];
 
-  const party = sqlite.prepare("SELECT id, type FROM parties WHERE id = ? AND business_id = ?").get(input.partyId, businessId) as
-    | { id: string; type: string }
+  const party = sqlite.prepare("SELECT id, type, name FROM parties WHERE id = ? AND business_id = ?").get(input.partyId, businessId) as
+    | { id: string; type: string; name: string }
     | undefined;
   if (!party) throw new ValidationError("Choose a party.");
-
+  // B12: an offer cannot run out before it is made, and each document goes to the right kind of party.
+  const dmy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+  if (input.validUntil && input.validUntil < input.docDate) {
+    throw new ValidationError(`This ${meta.label.toLowerCase()} is valid until ${dmy(input.validUntil)}, which is before its own date (${dmy(input.docDate)}). Choose a later date.`);
+  }
   for (const [i, l] of input.lines.entries()) {
     if (l.itemId) {
       const it = sqlite.prepare("SELECT id FROM items WHERE id = ? AND business_id = ?").get(l.itemId, businessId);
@@ -308,6 +312,13 @@ export function createTradeDoc(
     if (source.partyId !== input.partyId) throw new ValidationError(`This must be for the same party as ${source.docNumber}.`);
     assertWithinPending(source, input.lines);
   }
+  if (meta.side === "purchase" && party.type === "customer") {
+    throw new ValidationError(`${party.name} is a customer. A ${meta.label.toLowerCase()} is made out to a supplier. If you also buy from them, change them to "Both" on the Parties screen.`);
+  }
+  if (meta.side === "sales" && party.type === "supplier") {
+    throw new ValidationError(`${party.name} is a supplier. A ${meta.label.toLowerCase()} is made out to a customer. If you also sell to them, change them to "Both" on the Parties screen.`);
+  }
+
 
   const id = newId("tdoc");
   const now = new Date().toISOString();

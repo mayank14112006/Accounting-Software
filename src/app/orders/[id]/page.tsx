@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
 import { can, permissionForTradeSide } from "@/lib/permissions.ts";
@@ -13,7 +14,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const { id } = await params;
   const db = getDb();
   const { businessId, businessName } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).orders) notFound();
+  if (!getFeatureSwitches(db, businessId).orders) return <SwitchedOff feature="orders" />;
   let doc;
   try {
     doc = getTradeDoc(db, businessId, id);

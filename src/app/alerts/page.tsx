@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -12,7 +13,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   const features = getFeatureSwitches(db, businessId);
-  if (!features.insights) notFound();
+  if (!features.insights) return <SwitchedOff feature="insights" />;
   const { kind } = await searchParams;
   const actor = pageActor();
   return <AlertsClient initialKind={kind ?? null} canManage={can(actor, "settings") && actor.role !== "viewer"} gettingPaidOn={features.gettingPaid} />;

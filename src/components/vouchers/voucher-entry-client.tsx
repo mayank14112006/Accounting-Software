@@ -19,6 +19,7 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   formatQty,
+  numberProblem,
   parseQtyToMilli,
   parseRateToTenK,
   parseRupeesToPaise,
@@ -1410,15 +1411,23 @@ export function VoucherEntryClient({
       field: "description" | "hsnSac" | "qty" | "rate" | "discount" | "discountPct" | "cess" | "freeQty" | "mrp" | "batchNo" | "serialNo" | "godown",
       className: string,
       numeric = false
-    ) => (
-      <Input
-        className={`h-8 text-xs ${numeric ? "tabular-nums-money" : ""} ${className}`}
-        aria-label={label}
-        inputMode={numeric ? "decimal" : undefined}
-        value={line[field]}
-        onChange={(e) => patchLine(line.key, { [field]: e.target.value })}
-      />
-    );
+    ) => {
+      // B3: a number that cannot be read is said so under its box, not silently taken as zero.
+      const problem = numeric ? numberProblem(line[field]) : null;
+      return (
+        <>
+          <Input
+            className={`h-8 text-xs ${numeric ? "tabular-nums-money" : ""} ${className} ${problem ? "border-[var(--color-danger)]" : ""}`}
+            aria-label={label}
+            aria-invalid={problem ? true : undefined}
+            inputMode={numeric ? "decimal" : undefined}
+            value={line[field]}
+            onChange={(e) => patchLine(line.key, { [field]: e.target.value })}
+          />
+          {problem && <div role="alert" className="mt-0.5 text-left text-[11px] leading-tight text-[var(--color-danger)]">{problem}</div>}
+        </>
+      );
+    };
     switch (key) {
       case "item": {
         const cached = line.itemId ? itemCacheRef.current.get(line.itemId) : undefined;
@@ -1456,14 +1465,18 @@ export function VoucherEntryClient({
             {formatQty(parsed.qtyMilli)}
           </div>
         ) : (
-          <Input
-            className="h-8 text-xs tabular-nums-money min-w-[72px]"
-            aria-label={label}
-            inputMode="decimal"
-            value={line.qty}
-            onChange={(e) => patchLine(line.key, { qty: e.target.value, altQty: "" })}
-            onBlur={() => void applyPricing(line.key, line.itemId, line.qty)}
-          />
+          <>
+            <Input
+              className={`h-8 text-xs tabular-nums-money min-w-[72px] ${numberProblem(line.qty) ? "border-[var(--color-danger)]" : ""}`}
+              aria-label={label}
+              aria-invalid={numberProblem(line.qty) ? true : undefined}
+              inputMode="decimal"
+              value={line.qty}
+              onChange={(e) => patchLine(line.key, { qty: e.target.value, altQty: "" })}
+              onBlur={() => void applyPricing(line.key, line.itemId, line.qty)}
+            />
+            {numberProblem(line.qty) && <div role="alert" className="mt-0.5 text-left text-[11px] leading-tight text-[var(--color-danger)]">{numberProblem(line.qty)}</div>}
+          </>
         );
       case "free_qty":
         return text("freeQty", "min-w-[72px]", true);

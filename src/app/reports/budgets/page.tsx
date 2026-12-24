@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -18,7 +19,7 @@ export const dynamic = "force-dynamic";
 export default function BudgetReportPage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).costCentres) notFound();
+  if (!getFeatureSwitches(db, businessId).costCentres) return <SwitchedOff feature="costCentres" />;
   const fy = getCurrentFyDatesIST();
   const today = getTodayIST();
   const rows = getBudgetVsActual(db, businessId, fy.startDate, today);

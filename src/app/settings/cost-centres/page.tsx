@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default function CostCentresPage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).costCentres) notFound();
+  if (!getFeatureSwitches(db, businessId).costCentres) return <SwitchedOff feature="costCentres" />;
   const fy = getCurrentFyDatesIST();
   return (
     <CostCentresClient

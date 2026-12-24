@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -21,7 +22,7 @@ export default async function CostCentreReportPage({ searchParams }: { searchPar
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).costCentres) notFound();
+  if (!getFeatureSwitches(db, businessId).costCentres) return <SwitchedOff feature="costCentres" />;
   const fy = getCurrentFyDatesIST();
   const today = getTodayIST();
   const fromDate = sp.fromDate && isValidIsoDate(sp.fromDate) ? sp.fromDate : fy.startDate;

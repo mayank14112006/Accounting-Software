@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import Papa from "papaparse";
 import ExcelJS from "exceljs";
 import { parseRupeesToPaise } from "../accounting/money.ts";
+import { ValidationError } from "../accounting/errors.ts";
 
 export interface ColumnMappingSpec {
   bankName: string;
@@ -73,6 +74,44 @@ export function computeRowFingerprint(input: {
 /**
  * Load raw 2D grid of cell strings from CSV or XLSX buffer.
  */
+/**
+ * The text of a statement saved as CSV or text. Excel's "Unicode text" is UTF-16, which read as
+ * plain text is gibberish; and a photo or PDF renamed ".csv" is not text at all. Each is either
+ * read properly or refused in plain words, so a file never sits unread with no message.
+ */
+function statementText(buffer: Buffer, fileName: string): string {
+  const startsWith = (...bytes: number[]) => bytes.every((b, i) => buffer[i] === b);
+  const name = fileName.trim() || "This file";
+  if (startsWith(0xff, 0xd8, 0xff) || startsWith(0x89, 0x50, 0x4e, 0x47) || startsWith(0x47, 0x49, 0x46, 0x38) || buffer.subarray(8, 12).toString("latin1") === "WEBP") {
+    throw new ValidationError(`${name} is a picture, not a statement. Ask your bank for the statement as PDF, Excel or CSV and upload that.`);
+  }
+  if (buffer.subarray(0, 5).toString("latin1") === "%PDF-") {
+    throw new ValidationError(`${name} is a PDF with the wrong ending to its name. Rename it to end in .pdf and upload it again.`);
+  }
+  if (startsWith(0x50, 0x4b, 0x03, 0x04) || startsWith(0xd0, 0xcf, 0x11, 0xe0)) {
+    throw new ValidationError(`${name} is an Excel file with the wrong ending to its name. Rename it to end in .xlsx and upload it again.`);
+  }
+  if (startsWith(0xff, 0xfe)) return buffer.subarray(2).toString("utf16le");
+  if (startsWith(0xfe, 0xff)) return Buffer.from(buffer.subarray(2)).swap16().toString("utf16le");
+  // No marker: UTF-16 shows as a zero byte beside almost every letter.
+  const sample = buffer.subarray(0, Math.min(buffer.length, 4000));
+  let zeroOdd = 0;
+  let zeroEven = 0;
+  for (let i = 0; i < sample.length; i += 1) {
+    if (sample[i] === 0) {
+      if (i % 2 === 1) zeroOdd += 1;
+      else zeroEven += 1;
+    }
+  }
+  const half = sample.length / 2;
+  if (half >= 4 && zeroOdd > half * 0.6 && zeroEven < half * 0.1) return buffer.toString("utf16le");
+  if (half >= 4 && zeroEven > half * 0.6 && zeroOdd < half * 0.1) return Buffer.from(buffer.subarray(0, buffer.length - (buffer.length % 2))).swap16().toString("utf16le");
+  if (zeroOdd + zeroEven > 0) {
+    throw new ValidationError(`${name} could not be read as a statement. Save it from Excel as "CSV" or "Excel workbook" and upload it again.`);
+  }
+  return buffer.toString("utf8").replace(/^\uFEFF/, "");
+}
+
 export async function readSpreadsheetGrid(
   buffer: Buffer,
   fileName: string
@@ -134,7 +173,7 @@ export async function readSpreadsheetGrid(
   }
 
   // CSV via PapaParse
-  const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
+  const text = statementText(buffer, fileName);
   const parsed = Papa.parse<string[]>(text, {
     skipEmptyLines: "greedy",
   });

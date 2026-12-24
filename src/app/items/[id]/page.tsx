@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -16,7 +17,7 @@ export default async function ItemLedgerPage({
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
   // This screen is the item's stock ledger, so it goes away with the Stock switch.
-  if (!getFeatureSwitches(db, businessId).stock) notFound();
+  if (!getFeatureSwitches(db, businessId).stock) return <SwitchedOff feature="stock" />;
 
   let ledger;
   try {

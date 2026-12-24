@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
 import { can, permissionForTradeSide } from "@/lib/permissions.ts";
@@ -15,7 +16,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).orders) notFound();
+  if (!getFeatureSwitches(db, businessId).orders) return <SwitchedOff feature="orders" />;
   const docType: TradeDocType = (TRADE_DOC_TYPES as readonly string[]).includes(sp.type ?? "") ? (sp.type as TradeDocType) : "sales_order";
   if (!can(pageActor(), permissionForTradeSide(TRADE_DOC_META[docType].side))) redirect("/no-access");
 

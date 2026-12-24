@@ -5,8 +5,9 @@ import { CustomiseClient } from "@/components/settings/customise-client";
 
 export const dynamic = "force-dynamic";
 
-export default function SettingsCustomisePage() {
+export default async function SettingsCustomisePage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  return <CustomiseClient initial={getCustomiseSettings(db, businessId)} />;
+  const { tab } = await searchParams;
+  return <CustomiseClient initial={getCustomiseSettings(db, businessId)} initialTab={tab === "features" ? "features" : undefined} />;
 }

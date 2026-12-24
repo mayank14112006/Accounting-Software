@@ -213,3 +213,76 @@ describe("Round 6 B8: a backup protected with a password", () => {
     expect((thrown as Error).message).toMatch(/not a backup made by this app/);
   });
 });
+
+describe("Round 6 B12: quotations and orders that make no sense", () => {
+  it("a quotation cannot be valid until a date before its own, and an order goes to the right kind of party", async () => {
+    const { createTradeDoc } = await import("./trade-docs.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const cust = makeParty(db, "Order Customer", "customer");
+      const sup = makeParty(db, "Order Supplier", "supplier");
+      const item = makeGoods(db, "Order Tile", 1800, 100_000);
+      const lines = [{ itemId: item.id, qtyMilli: 1_000, rateTenK: 450_000, gstRateBps: 1800 }];
+      expect(() => createTradeDoc(db, BIZ, { docType: "quotation", docDate: "2026-12-10", partyId: cust.id, validUntil: "2026-12-01", lines })).toThrow(/valid until 01\/12\/2026.*before.*10\/12\/2026/i);
+      expect(() => createTradeDoc(db, BIZ, { docType: "purchase_order", docDate: "2026-12-10", partyId: cust.id, lines })).toThrow(/Order Customer is a customer.*purchase order.*supplier/i);
+      expect(() => createTradeDoc(db, BIZ, { docType: "quotation", docDate: "2026-12-10", partyId: sup.id, lines })).toThrow(/Order Supplier is a supplier.*quotation.*customer/i);
+      // The right ones are saved; a party that is both takes either.
+      expect(createTradeDoc(db, BIZ, { docType: "quotation", docDate: "2026-12-10", partyId: cust.id, validUntil: "2026-12-10", lines }).docNumber).toBe("QTN/0001");
+      expect(createTradeDoc(db, BIZ, { docType: "purchase_order", docDate: "2026-12-10", partyId: sup.id, lines }).docNumber).toBe("PO/0001");
+      sqlite.prepare("UPDATE parties SET type = 'both' WHERE id = ?").run(cust.id);
+      expect(createTradeDoc(db, BIZ, { docType: "purchase_order", docDate: "2026-12-10", partyId: cust.id, lines }).docNumber).toBe("PO/0002");
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 B12: a statement file that is not plain CSV", () => {
+  it("a statement saved from Excel as Unicode text is read; a photo renamed .csv is refused in plain words", async () => {
+    const { readSpreadsheetGrid } = await import("../bank/parser.ts");
+    const text = "Date\tNarration\tDebit\tCredit\tBalance\r\n01/12/2026\tUPI/RAMESH KUMAR/pay\t\t1500.00\t11500.00\r\n02/12/2026\tATM WDL\t2000.00\t\t9500.00\r\n";
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+    const grid = await readSpreadsheetGrid(utf16, "statement.csv");
+    expect(grid).toHaveLength(3);
+    expect(grid[0]).toEqual(["Date", "Narration", "Debit", "Credit", "Balance"]);
+    expect(grid[1]![1]).toBe("UPI/RAMESH KUMAR/pay");
+    // The same without the marker at the front, and in the other byte order.
+    expect((await readSpreadsheetGrid(Buffer.from(text, "utf16le"), "statement.txt"))[2]![1]).toBe("ATM WDL");
+    const be = Buffer.from(text, "utf16le").swap16();
+    expect((await readSpreadsheetGrid(Buffer.concat([Buffer.from([0xfe, 0xff]), be]), "statement.csv"))[1]![3]).toBe("1500.00");
+
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), Buffer.from("JFIF"), Buffer.alloc(400, 7)]);
+    await expect(readSpreadsheetGrid(jpeg, "statement.csv")).rejects.toThrow(/is a picture, not a statement/);
+    const pdf = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+    await expect(readSpreadsheetGrid(pdf, "statement.csv")).rejects.toThrow(/is a PDF/);
+    const junk = Buffer.alloc(600, 0);
+    await expect(readSpreadsheetGrid(junk, "statement.csv")).rejects.toThrow(/could not be read as a statement/);
+    // An ordinary CSV is read as before.
+    expect(await readSpreadsheetGrid(Buffer.from("Date,Narration,Amount\n01/12/2026,\"Rent, shop\",5000\n"), "a.csv")).toEqual([["Date", "Narration", "Amount"], ["01/12/2026", "Rent, shop", "5000"]]);
+  });
+});
+
+describe("Round 6 B12: an answer that cannot apply says so", () => {
+  it("answering money that came in with an expense, or with staff, is refused in plain words and nothing is changed", async () => {
+    const { answerPayeeGroup, getBatchPayeeGroups } = await import("./payees.ts");
+    const { getAboutBusiness } = await import("./about-business.ts");
+    const { makeBankBatch } = await import("./test-kit.ts");
+    const kit = setupTempDb();
+    try {
+      const batch = makeBankBatch(kit.db);
+      const id = batch.addRow({ txnDate: "2026-12-05", narration: "UPI/CR/402198765432/RAMESH KUMAR/SBIN/ramesh.kumar@oksbi", creditPaise: 250_000, debitPaise: 0, confirmed: false });
+      const card = getBatchPayeeGroups(kit.db, BIZ, batch.batchId).groups.find((g) => g.payeeName.toLowerCase().includes("ramesh"))!;
+      const before = kit.sqlite.prepare("SELECT review_status AS s, suggested_account_id AS a, raw_json AS j FROM bank_rows WHERE id = ?").get(id);
+      expect(() => answerPayeeGroup(kit.db, BIZ, batch.batchId, card.key, { kind: "category", categoryKey: "rent" })).toThrow(/Rent.*money going out.*this money came in/);
+      expect(() => answerPayeeGroup(kit.db, BIZ, batch.batchId, card.key, { kind: "staff", name: "Ramesh Kumar" })).toThrow(/money going out.*this money came in/);
+      expect(kit.sqlite.prepare("SELECT review_status AS s, suggested_account_id AS a, raw_json AS j FROM bank_rows WHERE id = ?").get(id)).toEqual(before);
+      // Nothing half done: the name was not added to the staff list either.
+      expect(getAboutBusiness(kit.db, BIZ).staffNames).not.toContain("Ramesh Kumar");
+      // The right kind of answer still works.
+      expect(answerPayeeGroup(kit.db, BIZ, batch.batchId, card.key, { kind: "category", categoryKey: "walk_in_sales" }).appliedLines).toBe(1);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});

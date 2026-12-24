@@ -84,12 +84,38 @@ export function qtyTimesRateToPaise(qtyMilli: number, rateTenK: number): number 
  * Parse a decimal string (e.g. "123.45", "1,234.5") into a scaled integer
  * without floating-point arithmetic. Rejects invalid formats or excess decimals.
  */
+/** The first digit ("zero") of each script whose digits people in India type. */
+const DIGIT_ZEROS = [0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0660, 0x06f0, 0xff10];
+
+/** Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam and Urdu digits as 0-9. */
+export function toAsciiDigits(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    const zero = code > 0x7f ? DIGIT_ZEROS.find((z) => code >= z && code <= z + 9) : undefined;
+    out += zero === undefined ? ch : String(code - zero);
+  }
+  return out;
+}
+
+/**
+ * Why a typed number cannot be used, in plain words, or null when it can. For the note shown
+ * under a box on the screen; the save itself checks again on the server.
+ */
+export function numberProblem(text: string): string | null {
+  const raw = toAsciiDigits(String(text ?? "")).replace(/,/g, "").trim();
+  if (raw === "") return null;
+  if (/^-\d+(\.\d+)?$/.test(raw)) return "This cannot be less than zero.";
+  if (!/^\+?\d+(\.\d+)?$/.test(raw)) return "Type a number, for example 2 or 2.5.";
+  return null;
+}
+
 export function parseScaledDecimal(
   input: string | number,
   decimals: number,
   label = "value"
 ): number {
-  const raw = String(input).replace(/,/g, "").trim();
+  const raw = toAsciiDigits(String(input)).replace(/,/g, "").trim();
   if (raw === "") return 0;
 
   const match = raw.match(/^([+-])?(\d+)(?:\.(\d+))?$/);

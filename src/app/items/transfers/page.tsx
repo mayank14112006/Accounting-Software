@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default function GodownTransfersPage() {
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).godowns) notFound();
+  if (!getFeatureSwitches(db, businessId).godowns) return <SwitchedOff feature="godowns" />;
   return (
     <GodownTransfersClient
       today={getTodayIST()}

@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download } from "lucide-react";
@@ -35,7 +36,7 @@ export default async function GstReturnsPage({ searchParams }: { searchParams: P
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).gst) notFound();
+  if (!getFeatureSwitches(db, businessId).gst) return <SwitchedOff feature="gst" />;
   const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.period ?? "") ? sp.period! : getTodayIST().slice(0, 7);
   const g1 = buildGstr1(db, businessId, period).summary;
   const g3 = buildGstr3b(db, businessId, period).summary;

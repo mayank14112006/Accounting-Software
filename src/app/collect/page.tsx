@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import { pageActor } from "@/lib/request-context.ts";
 import { postingRefusal } from "@/lib/services/approvals.ts";
 import Link from "next/link";
@@ -37,7 +38,7 @@ export default async function CollectPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).gettingPaid) notFound();
+  if (!getFeatureSwitches(db, businessId).gettingPaid) return <SwitchedOff feature="gettingPaid" />;
   const tab = TABS.find((t) => t.key === sp.tab)?.key ?? "reminders";
   // Recurring invoices and interest post sales bills, so their buttons are shown only to those who may make them.
   const collector = pageActor();

@@ -150,9 +150,9 @@ function toScaled(input: string, scale: number): number | null {
   return Math.round(n * scale);
 }
 
-export function CustomiseClient({ initial }: { initial: CustomiseSettings }) {
+export function CustomiseClient({ initial, initialTab }: { initial: CustomiseSettings; initialTab?: TabKey }) {
   const [data, setData] = React.useState(initial);
-  const [tab, setTab] = React.useState<TabKey>("columns");
+  const [tab, setTab] = React.useState<TabKey>(initialTab ?? "columns");
   const [msg, setMsg] = React.useState<string | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);

@@ -1,3 +1,4 @@
+import { SwitchedOff } from "@/components/ui/switched-off";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
@@ -27,7 +28,7 @@ export default async function OrdersPage({
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).orders) notFound();
+  if (!getFeatureSwitches(db, businessId).orders) return <SwitchedOff feature="orders" />;
   // Stage 8: only the kinds of document this person has access to.
   const actor = pageActor();
   const myTypes = TRADE_DOC_TYPES.filter((t) => can(actor, permissionForTradeSide(TRADE_DOC_META[t].side)));
