@@ -1,5 +1,6 @@
+import { loadTrackedFields, settleItem, sourceFromValues } from "../accounting/tracked.ts";
 import { and, asc, eq, sql, ne } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { businesses, financialYears } from "@/db/schema/core.ts";
 import { voucherLines } from "@/db/schema/accounting.ts";
 import { items, stockAdjustments, stockMovements, units } from "@/db/schema/inventory.ts";
@@ -452,6 +453,8 @@ export function createItem(
           createdAt: now,
         })
         .run();
+      // Opening stock is stock like any other: it is entered in the item's tracked stock too.
+      settleItem(sqliteOf(tdb), businessId, itemId);
     }
 
     writeAuditLog(tdb, {
@@ -654,7 +657,15 @@ export function recordStockAdjustment(
   businessId: string,
   itemId: string,
   input: StockAdjustmentInput,
-  options?: { actorName?: string; confirmNegativeStock?: boolean; confirmUnusualDate?: boolean; valueAtUsualCost?: boolean }
+  options?: {
+    actorName?: string;
+    confirmNegativeStock?: boolean;
+    confirmUnusualDate?: boolean;
+    valueAtUsualCost?: boolean;
+    /** The item's tracked values for this stock (lot, numbers, kind, place...), by field key. */
+    tracked?: Record<string, unknown> | null;
+    allowExpired?: boolean;
+  }
 ) {
   return db.transaction((tx) => {
     const tdb = tx as unknown as AppDb;
@@ -777,6 +788,11 @@ export function recordStockAdjustment(
       })
       .run();
 
+    if (options?.tracked && Object.keys(options.tracked).length > 0) {
+      const sq = sqliteOf(tdb);
+      sq.prepare("UPDATE stock_adjustments SET tracked_json = ? WHERE id = ?").run(JSON.stringify(sourceFromValues(loadTrackedFields(sq, businessId), options.tracked)), adjustmentId);
+    }
+
     // Determine next sequence for same date
     const existingSameDate = tdb
       .select({ seq: stockMovements.movementSeq })
@@ -817,6 +833,7 @@ export function recordStockAdjustment(
 
     const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
       confirmNegativeStock: options?.confirmNegativeStock,
+      allowExpired: options?.allowExpired,
       fromDate: input.adjustmentDate,
     });
     syncStockJournalLinesForItem(tdb, businessId, itemId, recalc.changedVoucherIds);

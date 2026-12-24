@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { hasAccountTotals, searchIndexTick, sqliteOf, type AppDb } from "@/db/index.ts";
 import { accountTotalsSql } from "./totals.ts";
+import { settleItem, settleVoucherNumbers } from "./tracked.ts";
 import {
   auditLogs,
   businesses,
@@ -846,6 +847,8 @@ export function cancelVoucher(
       })
       .where(eq(vouchers.id, voucher.id))
       .run();
+    // Use once / issue then use: a cancelled bill frees the document numbers it used.
+    settleVoucherNumbers(sqliteOf(tdb), input.businessId, voucher.id);
 
     writeAuditLog(tdb, {
       businessId: input.businessId,
@@ -885,6 +888,8 @@ export function recalculateAndPersistItemStock(
     confirmNegativeStock?: boolean;
     /** The lowest stock this item reached before the change, when rows were removed before this call (an edit). */
     priorFloorMilli?: number;
+    /** The user's yes to selling a lot past its expiry date, or buying one that had already expired. */
+    allowExpired?: boolean;
   }
 ): {
   finalQtyMilli: number;
@@ -893,6 +898,11 @@ export function recalculateAndPersistItemStock(
   hasNegativeStock: boolean;
   changedVoucherIds: string[];
 } {
+  // Tracked fields: every change of stock passes here, so the item's stock by lot, number, kind
+  // and place is brought in step, and what the fields' jobs do not allow is refused, in the same
+  // save. It runs first, so a shortage is reported for the lot or place that is short.
+  settleItem(sqliteOf(db), businessId, itemId, { confirmNegativeStock: options?.confirmNegativeStock, allowExpired: options?.allowExpired });
+
   let initialState:
     | {
         runningQtyMilli: number;

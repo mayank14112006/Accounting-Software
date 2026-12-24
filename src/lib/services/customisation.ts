@@ -1,6 +1,7 @@
 import { assertBillLineLedger, billLineLedgerRefusal } from "./line-ledger.ts";
 import { and, asc, eq } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { sqliteOf, type AppDb } from "@/db/index.ts";
+import { rebuildTracked } from "../accounting/tracked.ts";
 import { settings } from "@/db/schema/core.ts";
 import { accounts, voucherSeries, VOUCHER_TYPES } from "@/db/schema/accounting.ts";
 import {
@@ -184,6 +185,8 @@ export function saveFeatureSwitches(
       .values({ id: newId("set"), businessId, key: FEATURE_SWITCHES_KEY, valueJson: JSON.stringify(next), updatedAt: now })
       .run();
   }
+  // Batch, serial number and godown are tracked fields that apply while their feature is on.
+  if (current.batches !== next.batches || current.godowns !== next.godowns) rebuildTracked(sqliteOf(db), businessId);
   writeAuditLog(db, {
     businessId,
     entityType: "settings",
@@ -232,6 +235,9 @@ export function listCustomFields(
     .where(and(...conds))
     .orderBy(asc(customFieldDefinitions.sortOrder), asc(customFieldDefinitions.label))
     .all()
+    // Batch, serial number and godown are fields with jobs, but they keep their own columns on
+    // the bill, so they are not listed again among the business's own fields.
+    .filter((r) => !r.id.startsWith("cfd_builtin_"))
     .map(mapFieldRow);
 
   if (options?.voucherType) {

@@ -1,0 +1,420 @@
+import { describe, expect, it } from "vitest";
+import { migrateTracked, rebuildTracked, trackedVersusStock } from "../accounting/tracked.ts";
+import { ExpiredBatchError } from "./batch-guard.ts";
+import { createCustomField, saveFeatureSwitches } from "./customisation.ts";
+import { createItem, listUnits, recordStockAdjustment } from "./items.ts";
+import { itemInputSchema } from "../accounting/validators.ts";
+import { createGodown, createGodownTransfer, getStockBuckets } from "./stock-depth.ts";
+import { issueNumbers, listAvailable, listFieldJobs, listRegister, setFieldJob, setItemTracking, trackedStock, valueHistory, valueState, type FieldJobInput } from "./tracked-fields.ts";
+import { cancelVoucherWithSettlements, createItemVoucher, editPostedVoucher } from "./vouchers.ts";
+import { BIZ, assertAllInvariants, makeGoods, makeParty, runMixedOperations, setupTempDb } from "./test-kit.ts";
+
+type Kit = ReturnType<typeof setupTempDb>;
+
+const field = (kit: Kit, label: string, job: FieldJobInput, type: "text" | "number" = "text") => {
+  const f = createCustomField(kit.db, BIZ, { level: "voucher_line", label, fieldType: type });
+  setFieldJob(kit.db, BIZ, f.id, job);
+  return f.fieldKey;
+};
+const bal = (kit: Kit, itemId: string) =>
+  Object.fromEntries(
+    (kit.sqlite.prepare("SELECT key, measure, qty_milli AS q FROM tracked_balances WHERE item_id = ? AND qty_milli <> 0 ORDER BY key, measure").all(itemId) as Array<{ key: string; measure: string; q: number }>).map((r) => [
+      r.measure ? `${r.key} ${r.measure}` : r.key,
+      r.q,
+    ])
+  );
+const setPolicy = (kit: Kit, p: "block" | "warn" | "allow") => kit.sqlite.prepare("UPDATE businesses SET negative_stock_policy = ? WHERE id = ?").run(p, BIZ);
+
+function shop(kit: Kit) {
+  const sup = makeParty(kit.db, "Tracked Supplier", "supplier");
+  const cust = makeParty(kit.db, "Asha Stores", "customer");
+  let billNo = 0;
+  const bill = (type: "purchase" | "sales" | "credit_note" | "debit_note", itemId: string, qty: number, values: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    createItemVoucher(kit.db, {
+      businessId: BIZ,
+      voucherType: type,
+      voucherDate: "2026-12-10",
+      partyId: type === "purchase" || type === "debit_note" ? sup.id : cust.id,
+      partyBillNo: type === "purchase" ? `SB-${++billNo}` : undefined,
+      narration: type === "credit_note" || type === "debit_note" ? "Goods returned" : undefined,
+      lines: [{ itemId, qtyMilli: qty, rateTenK: type === "sales" || type === "credit_note" ? 1_200_000 : 600_000, gstRateBps: 1800, customValues: values }],
+      ...extra,
+    }).voucher;
+  return { sup, cust, bill };
+}
+
+describe("Tracked fields: one number = one piece", () => {
+  it("a number comes in once and goes out once; returns put it back; the wrong cases are refused in plain words", () => {
+    const kit = setupTempDb();
+    try {
+      const imei = field(kit, "IMEI", { job: "piece" });
+      const phone = makeGoods(kit.db, "Phone X", 1800, 0);
+      const { bill } = shop(kit);
+      // The quantity is the count of numbers.
+      expect(() => bill("purchase", phone.id, 3_000, { [imei]: "111, 222" })).toThrow(/Phone X has 2 IMEIs but a quantity of 3.*must be 2/);
+      expect(() => bill("purchase", phone.id, 2_000, {})).toThrow(/enter the IMEI of each of the 2 Phone X/);
+      const bought = bill("purchase", phone.id, 3_000, { [imei]: "111\n222\n333" });
+      expect(bal(kit, phone.id)).toEqual({ [`{"${imei}":"111"}`]: 1000, [`{"${imei}":"222"}`]: 1000, [`{"${imei}":"333"}`]: 1000 });
+      expect(valueState(kit.db, BIZ, imei, "111", phone.id).words).toBe("In stock");
+
+      // Must not be in stock to be bought; must be in stock to be sold.
+      expect(() => bill("purchase", phone.id, 1_000, { [imei]: "111" })).toThrow(/IMEI 111 of Phone X is already in stock. The same IMEI cannot be bought twice/);
+      expect(() => bill("sales", phone.id, 1_000, { [imei]: "999" })).toThrow(/IMEI 999 of Phone X was never bought, so it cannot be sold/);
+      const sold = bill("sales", phone.id, 1_000, { [imei]: "111" });
+      expect(valueState(kit.db, BIZ, imei, "111", phone.id).words).toBe(`Sold on ${sold.voucherNumber} to Asha Stores`);
+      expect(() => bill("sales", phone.id, 1_000, { [imei]: "111" })).toThrow(new RegExp(`IMEI 111 of Phone X has already gone out \\(sold on ${sold.voucherNumber.replace("/", "\\/")} to Asha Stores\\)`));
+      expect(() => bill("sales", phone.id, 2_000, { [imei]: "222, 222" })).toThrow(/has 1 IMEI but a quantity of 2/);
+      expect(() => bill("purchase", phone.id, 1_000, { [imei]: "111" })).toThrow(/was bought and sold before/);
+
+      // A purchase whose piece has been sold cannot be cancelled until the sale is.
+      expect(() => cancelVoucherWithSettlements(kit.db, { businessId: BIZ, voucherId: bought.id, confirmNegativeStock: true })).toThrow(/IMEI 111 of Phone X has already gone out/);
+
+      // A sales return puts the piece back; it must be with a customer to come back.
+      expect(() => bill("credit_note", phone.id, 1_000, { [imei]: "222" }, { referenceVoucherId: sold.id })).toThrow(/IMEI 222 of Phone X is in stock, not with a customer/);
+      bill("credit_note", phone.id, 1_000, { [imei]: "111" }, { referenceVoucherId: sold.id });
+      expect(valueState(kit.db, BIZ, imei, "111", phone.id).state).toBe("in");
+      // Sold again, then the sale is changed to another piece: the first is back in stock.
+      const again = bill("sales", phone.id, 1_000, { [imei]: "111" });
+      editPostedVoucher(kit.db, BIZ, again.id, { voucherDate: "2026-12-10", lines: [{ itemId: phone.id, qtyMilli: 1_000, rateTenK: 1_200_000, gstRateBps: 1800, customValues: { [imei]: "333" } }] });
+      expect(valueState(kit.db, BIZ, imei, "111", phone.id).state).toBe("in");
+      expect(valueState(kit.db, BIZ, imei, "333", phone.id).state).toBe("out");
+      // Cancelling the sale frees its piece.
+      cancelVoucherWithSettlements(kit.db, { businessId: BIZ, voucherId: again.id });
+      expect(valueState(kit.db, BIZ, imei, "333", phone.id).state).toBe("in");
+      // The pick list shows only numbers in stock, and the life of a number is on record.
+      expect(listAvailable(kit.db, BIZ, phone.id, imei).map((r) => r.value)).toEqual(["111", "222", "333"]);
+      expect(valueHistory(kit.db, BIZ, imei, "111", phone.id).map((h) => [h.movementType, h.qtyMilli])).toEqual([["purchase", 1000], ["sale", -1000], ["sales_return", 1000]]);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+
+  it("numbers can be unique across all items, and a field can be limited to a group of items", () => {
+    const kit = setupTempDb();
+    try {
+      const tag = field(kit, "Tag no", { job: "piece", uniqueAcrossItems: true, applies: { mode: "groups", groups: ["Jewellery"] } });
+      const ring = makeGoods(kit.db, "Gold Ring", 300, 0);
+      const chain = makeGoods(kit.db, "Gold Chain", 300, 0);
+      const cover = makeGoods(kit.db, "Gift Box", 1800, 50_000);
+      setItemTracking(kit.db, BIZ, ring.id, { group: "Jewellery" });
+      setItemTracking(kit.db, BIZ, chain.id, { group: "jewellery" });
+      const { bill } = shop(kit);
+      bill("purchase", ring.id, 1_000, { [tag]: "T-1" });
+      expect(() => bill("purchase", chain.id, 1_000, { [tag]: "t-1" })).toThrow(/Tag no t-1 is already in stock as Gold Ring/);
+      // An item outside the group is sold by plain quantity on the same kind of bill.
+      bill("sales", cover.id, 5_000, {});
+      expect(bal(kit, cover.id)).toEqual({});
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: lot", () => {
+  it("a lot holds its own quantity and expiry; a sale names it or the app picks first expiry first; more than it holds is refused", () => {
+    const kit = setupTempDb();
+    try {
+      setPolicy(kit, "block");
+      const heat = field(kit, "Heat no", { job: "lot", hasExpiry: true });
+      const rod = makeGoods(kit.db, "Steel Rod", 1800, 0);
+      const { bill } = shop(kit);
+      bill("purchase", rod.id, 40_000, { [heat]: "H-2", [`${heat}_expiry`]: "2027-06-30" });
+      bill("purchase", rod.id, 30_000, { [heat]: "h-1", [`${heat}_expiry`]: "2027-03-31" });
+      bill("purchase", rod.id, 10_000, { [heat]: "H-0", [`${heat}_expiry`]: "2026-11-30" }, { allowExpiredBatch: true });
+      expect(valueState(kit.db, BIZ, heat, "H-1", rod.id).words).toBe("Expires 03/2027, 30 left");
+      expect(listAvailable(kit.db, BIZ, rod.id, heat).map((r) => [r.value, r.qtyMilli])).toEqual([["H-0", 10_000], ["h-1", 30_000], ["H-2", 40_000]]);
+
+      expect(() => bill("sales", rod.id, 50_000, { [heat]: "H-2" })).toThrow(/Not enough of Steel Rod in Heat no H-2: 40 there, 50 on this bill.*blocked in Settings/);
+      expect(() => bill("sales", rod.id, 1_000, { [heat]: "NOPE" })).toThrow(/Heat no NOPE of Steel Rod was never bought/);
+      expect(() => bill("sales", rod.id, 1_000, { [heat]: "H-0" })).toThrow(ExpiredBatchError);
+      expect(() => bill("purchase", rod.id, 1_000, { [heat]: "H-9", [`${heat}_expiry`]: "31/12/2028" })).toThrow(/expiry date "31\/12\/2028" is not a date/);
+
+      // The app picks: first expiry first, skipping what has expired, across as many lots as it takes.
+      setItemTracking(kit.db, BIZ, rod.id, { lotRule: "fefo" });
+      const sale = bill("sales", rod.id, 35_000, {});
+      expect(bal(kit, rod.id)).toEqual({ [`{"${heat}":"H-0"}`]: 10_000, [`{"${heat}":"H-2"}`]: 35_000 });
+      // What was picked is kept with the line, so a rebuild names the same lots.
+      rebuildTracked(kit.sqlite, BIZ);
+      expect(bal(kit, rod.id)).toEqual({ [`{"${heat}":"H-0"}`]: 10_000, [`{"${heat}":"H-2"}`]: 35_000 });
+      cancelVoucherWithSettlements(kit.db, { businessId: BIZ, voucherId: sale.id });
+      expect(bal(kit, rod.id)).toEqual({ [`{"${heat}":"H-0"}`]: 10_000, [`{"${heat}":"H-1"}`]: 30_000, [`{"${heat}":"H-2"}`]: 40_000 });
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: kind, place and second measure", () => {
+  it("stock is kept for each kind and place, a missing kind or a wrong place is refused, and a second measure travels with the stock", () => {
+    const kit = setupTempDb();
+    try {
+      setPolicy(kit, "block");
+      const size = field(kit, "Size", { job: "kind", options: ["S", "M", "L"] });
+      const rack = field(kit, "Rack", { job: "place", options: ["Front", "Back"] });
+      const weight = field(kit, "Weight", { job: "measure" }, "number");
+      const shirt = makeGoods(kit.db, "Shirt", 500, 0);
+      const { bill } = shop(kit);
+      expect(() => bill("purchase", shirt.id, 10_000, { [weight]: 2 })).toThrow(/choose the Size of Shirt/);
+      expect(() => bill("purchase", shirt.id, 10_000, { [size]: "XXL" })).toThrow(/"XXL" is not one of the Size choices of Shirt \(S, M, L\)/);
+      expect(() => bill("purchase", shirt.id, 10_000, { [size]: "M", [rack]: "Roof" })).toThrow(/there is no Rack named "Roof"/);
+      bill("purchase", shirt.id, 10_000, { [size]: "m", [weight]: 2.5 });
+      bill("purchase", shirt.id, 4_000, { [size]: "L", [rack]: "Back", [weight]: 1.2 });
+      const m = `{"${rack}":"Front","${size}":"M"}`;
+      const l = `{"${rack}":"Back","${size}":"L"}`;
+      expect(bal(kit, shirt.id)).toEqual({ [m]: 10_000, [`${m} ${weight}`]: 2_500, [l]: 4_000, [`${l} ${weight}`]: 1_200 });
+
+      expect(() => bill("sales", shirt.id, 1_000, { [size]: "S" })).toThrow(/Not enough of Shirt in Size S in the Front Rack: 0 there, 1 on this bill/);
+      expect(() => bill("sales", shirt.id, 5_000, { [size]: "L", [rack]: "Back" })).toThrow(/Not enough of Shirt in Size L in the Back Rack: 4 there, 5 on this bill/);
+      // Typed weight goes out as typed; with none typed, the share that goes with the pieces.
+      bill("sales", shirt.id, 4_000, { [size]: "M", [weight]: 1.1 });
+      bill("sales", shirt.id, 3_000, { [size]: "M" });
+      expect(bal(kit, shirt.id)[m]).toBe(3_000);
+      expect(bal(kit, shirt.id)[`${m} ${weight}`]).toBe(700);
+      const report = trackedStock(kit.db, BIZ, { itemId: shirt.id });
+      expect(report.rows.map((r) => [r.values[size], r.values[rack], r.qtyMilli, r.measures[weight]])).toEqual([["L", "Back", 4_000, 1_200], ["M", "Front", 3_000, 700]]);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+
+  it("a second measure can be worked out by a formula, and stock sorted later sits under 'not sorted' until then", () => {
+    const kit = setupTempDb();
+    try {
+      const tile = makeGoods(kit.db, "Floor Tile", 1800, 20_000);
+      const { bill } = shop(kit);
+      bill("purchase", tile.id, 10_000, {});
+      // The field is added after the stock is already there.
+      const boxes = field(kit, "Boxes", { job: "measure", formula: "qty / 4" }, "number");
+      expect(bal(kit, tile.id)).toEqual({ "{}": 30_000, [`{} ${boxes}`]: 7_500 });
+      bill("purchase", tile.id, 8_000, {});
+      expect(bal(kit, tile.id)[`{} ${boxes}`]).toBe(9_500);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: use once, and issue then use", () => {
+  it("a document number is billed once, for service items too; a register number must be issued and free; cancelling frees it", () => {
+    const kit = setupTempDb();
+    try {
+      const gr = field(kit, "GR no", { job: "once" });
+      const job = field(kit, "Job card", { job: "issued" });
+      const pcs = listUnits(kit.db, BIZ).find((u) => u.code === "PCS")!;
+      const freight = createItem(kit.db, BIZ, itemInputSchema.parse({ name: "Freight", itemType: "service", baseUnitId: pcs.id, gstRateBps: 500, saleRateTenK: 10_000_000 }));
+      const { bill, cust } = shop(kit);
+      const first = bill("sales", freight.id, 1_000, { [gr]: "GR-501" });
+      expect(valueState(kit.db, BIZ, gr, "gr-501").words).toBe(`Already billed on ${first.voucherNumber}`);
+      let thrown: unknown;
+      try { bill("sales", freight.id, 1_000, { [gr]: "gr-501" }); } catch (e) { thrown = e; }
+      expect((thrown as Error).message).toMatch(new RegExp(`GR no gr-501 is already billed on ${first.voucherNumber.replace("/", "\\/")}. A GR no can be billed only once`));
+      expect((thrown as { usedOnVoucherId?: string }).usedOnVoucherId).toBe(first.id);
+      cancelVoucherWithSettlements(kit.db, { businessId: BIZ, voucherId: first.id });
+      expect(valueState(kit.db, BIZ, gr, "GR-501").words).toBe("Free");
+      const second = bill("sales", freight.id, 1_000, { [gr]: "GR-501" });
+      // Changing the bill to another number frees the first.
+      editPostedVoucher(kit.db, BIZ, second.id, { voucherDate: "2026-12-10", lines: [{ itemId: freight.id, qtyMilli: 1_000, rateTenK: 1_200_000, gstRateBps: 500, customValues: { [gr]: "GR-502" } }] });
+      expect(valueState(kit.db, BIZ, gr, "GR-501").state).toBe("free");
+      expect(valueState(kit.db, BIZ, gr, "GR-502").state).toBe("used");
+
+      // Issue, then use.
+      expect(() => bill("sales", freight.id, 1_000, { [job]: "JC-1" })).toThrow(/Job card JC-1 is not in the Job card register/);
+      issueNumbers(kit.db, BIZ, job, "JC-1, JC-2, JC-3", { date: "2026-12-01", partyId: cust.id, note: "Bike service" });
+      expect(() => issueNumbers(kit.db, BIZ, job, ["JC-2"], { date: "2026-12-02" })).toThrow(/Job card JC-2 is already in the register/);
+      const used = bill("sales", freight.id, 1_000, { [job]: "jc-1" });
+      expect(() => bill("sales", freight.id, 1_000, { [job]: "JC-1" })).toThrow(/Job card JC-1 is already billed on/);
+      const waiting = listRegister(kit.db, BIZ, job, { status: "free", asOf: "2026-12-11" });
+      expect(waiting.rows.map((r) => [r.value, r.ageDays, r.partyName]).sort()).toEqual([["JC-2", 10, "Asha Stores"], ["JC-3", 10, "Asha Stores"]]);
+      cancelVoucherWithSettlements(kit.db, { businessId: BIZ, voucherId: used.id });
+      expect(valueState(kit.db, BIZ, job, "JC-1").words).toBe("Free");
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: saved at the same instant", () => {
+  it("of twenty bills for the same piece, and twenty for the same document number, exactly one of each is saved", async () => {
+    const kit = setupTempDb();
+    try {
+      const imei = field(kit, "IMEI", { job: "piece" });
+      const gr = field(kit, "GR no", { job: "once" });
+      const phone = makeGoods(kit.db, "Phone Y", 1800, 0);
+      const { bill } = shop(kit);
+      bill("purchase", phone.id, 1_000, { [imei]: "LAST-1" });
+      const race = async (values: Record<string, unknown>) =>
+        (await Promise.allSettled(Array.from({ length: 20 }, () => Promise.resolve().then(() => bill("sales", phone.id, 1_000, values))))).filter((r) => r.status === "fulfilled").length;
+      expect(await race({ [imei]: "LAST-1" })).toBe(1);
+      bill("purchase", phone.id, 20_000, { [imei]: Array.from({ length: 20 }, (_, i) => `N-${i}`).join(",") });
+      let n = 0;
+      const ok = (await Promise.allSettled(Array.from({ length: 20 }, () => Promise.resolve().then(() => bill("sales", phone.id, 1_000, { [imei]: `N-${n++}`, [gr]: "GR-SAME" }))))).filter((r) => r.status === "fulfilled").length;
+      expect(ok).toBe(1);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: batch, serial number and godown are ordinary tracked fields", () => {
+  it("the three built-in columns are fields with the jobs lot, one piece and place, and keep their job", () => {
+    const kit = setupTempDb();
+    try {
+      saveFeatureSwitches(kit.db, BIZ, { batches: true, godowns: true });
+      kit.sqlite.prepare("SELECT 1").get();
+      makeGoods(kit.db, "Any", 1800, 1_000);
+      const jobs = listFieldJobs(kit.db, BIZ).filter((f) => f.builtin).map((f) => [f.fieldKey, f.job]);
+      expect(jobs).toEqual([["batch_no", "lot"], ["serial_no", "piece"], ["godown", "place"]]);
+      const serial = listFieldJobs(kit.db, BIZ).find((f) => f.fieldKey === "serial_no")!;
+      expect(() => setFieldJob(kit.db, BIZ, serial.fieldId, { job: "kind", options: ["a"] })).toThrow(/built-in field and keeps its job/);
+    } finally {
+      kit.cleanup();
+    }
+  });
+
+  it("books made before tracked fields are brought over: every balance equals what the old bills say, and the old bills are untouched", () => {
+    const kit = setupTempDb();
+    try {
+      // Books as the version before this one leaves them: bills with batches, serial numbers and
+      // godowns, a transfer, and none of the tracked tables filled.
+      saveFeatureSwitches(kit.db, BIZ, { batches: true, godowns: true });
+      setPolicy(kit, "allow");
+      createGodown(kit.db, BIZ, "Shop");
+      const sup = makeParty(kit.db, "Old Supplier", "supplier");
+      const cust = makeParty(kit.db, "Old Customer", "customer");
+      const syrup = makeGoods(kit.db, "Cough Syrup", 1200, 20_000);
+      const phone = makeGoods(kit.db, "Old Phone", 1800, 0);
+      const v = (type: "purchase" | "sales", itemId: string, qty: number, extras: Record<string, unknown>, date = "2026-11-10") =>
+        createItemVoucher(kit.db, { businessId: BIZ, voucherType: type, voucherDate: date, partyId: type === "purchase" ? sup.id : cust.id, partyBillNo: type === "purchase" ? `O-${qty}-${String(extras.batchNo ?? extras.serialNo)}` : undefined, lines: [{ itemId, qtyMilli: qty, rateTenK: 500_000, gstRateBps: 1200, extras }] }).voucher;
+      v("purchase", syrup.id, 100_000, { batchNo: "B1", expiryDate: "2027-12-31" });
+      v("purchase", syrup.id, 50_000, { batchNo: "B2", expiryDate: "2027-06-30", godown: "Shop" });
+      v("sales", syrup.id, 30_000, { batchNo: "b1" }, "2026-11-12");
+      v("sales", syrup.id, 5_000, {}, "2026-11-13");
+      v("purchase", phone.id, 2_000, { serialNo: "SN1, SN2" });
+      v("sales", phone.id, 1_000, { serialNo: "SN1" }, "2026-11-14");
+      createGodownTransfer(kit.db, BIZ, { transferDate: "2026-11-15", itemId: syrup.id, batchNo: "B1", fromGodown: "Main", toGodown: "Shop", qtyMilli: 20_000 });
+      const before = { lines: kit.sqlite.prepare("SELECT id, json_remove(custom_values_json, '$.tracked') AS j FROM voucher_lines ORDER BY id").all(), buckets: [...getStockBuckets(kit.db, BIZ).reduce((m, b) => m.set(`${b.itemId}|${b.batchNo.toUpperCase()}|${b.godown}`, (m.get(`${b.itemId}|${b.batchNo.toUpperCase()}|${b.godown}`) ?? 0) + b.qtyMilli), new Map<string, number>())].map(([k, q]) => [...k.split("|"), q] as [string, string, string, number]).sort() };
+      const afterNow = bal(kit, syrup.id);
+
+      kit.sqlite.exec(`
+        DELETE FROM tracked_movements; DELETE FROM tracked_balances; DELETE FROM tracked_key_values; DELETE FROM tracked_lots;
+        DELETE FROM custom_field_definitions WHERE id LIKE 'cfd_builtin_%';
+        DELETE FROM settings WHERE key IN ('tracked_fields_migrated', 'tracked_batches_seen');
+        UPDATE stock_movements SET tracked_done = 0;
+        UPDATE voucher_lines SET custom_values_json = json_remove(custom_values_json, '$.tracked') WHERE custom_values_json IS NOT NULL;`);
+      migrateTracked(kit.sqlite);
+
+      // Every balance is what the old bills say, by batch and godown.
+      expect(bal(kit, syrup.id)).toEqual(afterNow);
+      expect(bal(kit, syrup.id)).toEqual({ '{"batch_no":"B1","godown":"Main"}': 50_000, '{"batch_no":"B1","godown":"Shop"}': 20_000, '{"batch_no":"B2","godown":"Shop"}': 50_000, '{"godown":"Main"}': 15_000 });
+      expect(bal(kit, phone.id)).toEqual({ '{"godown":"Main","serial_no":"SN2"}': 1_000 });
+      const fromBalances = (kit.sqlite.prepare("SELECT item_id AS i, COALESCE(json_extract(key, '$.batch_no'), '') AS b, json_extract(key, '$.godown') AS g, SUM(qty_milli) AS q FROM tracked_balances WHERE measure = '' GROUP BY 1, 2, 3 HAVING q <> 0").all() as Array<{ i: string; b: string; g: string; q: number }>).map((r) => [r.i, r.b, r.g, r.q]).sort();
+      expect(fromBalances).toEqual(before.buckets.filter((b) => b[3] !== 0));
+      // The old bills are exactly as they were entered.
+      expect(kit.sqlite.prepare("SELECT id, json_remove(custom_values_json, '$.tracked') AS j FROM voucher_lines ORDER BY id").all()).toEqual(before.lines);
+      // Running it again changes nothing, and the rules are in force afterwards.
+      migrateTracked(kit.sqlite);
+      expect(bal(kit, syrup.id)).toEqual(afterNow);
+      expect(() => v("sales", phone.id, 1_000, { serialNo: "SN1" }, "2026-11-20")).toThrow(/serial number SN1 of Old Phone has already gone out/);
+      for (const r of trackedVersusStock(kit.sqlite, BIZ)) expect(r.trackedMilli, r.name).toBe(r.stockMilli);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: the random test", () => {
+  it("500 mixed operations on items with every job keep every invariant, including tracked balances = stock", () => {
+    for (const policy of ["block", "allow"] as const) {
+      let fields: Record<string, string> = {};
+      let tracked: { phone: string; shirt: string; rod: string } = { phone: "", shirt: "", rod: "" };
+      const inStock: string[] = [];
+      let serial = 0;
+      const stats = { saved: 0, refused: 0 };
+      const run = runMixedOperations({
+        seed: policy === "block" ? 60606 : 70707,
+        count: 500,
+        extraShare: 0.5,
+        setup: (ctx) => {
+          ctx.sqlite.prepare("UPDATE businesses SET negative_stock_policy = ? WHERE id = ?").run(policy, BIZ);
+          const kit = { db: ctx.db, sqlite: ctx.sqlite } as unknown as Kit;
+          fields = {
+            imei: field(kit, "IMEI", { job: "piece", applies: { mode: "groups", groups: ["Phones"] } }),
+            colour: field(kit, "Colour", { job: "kind", options: ["Black", "Blue"], applies: { mode: "groups", groups: ["Phones", "Clothes"] } }),
+            size: field(kit, "Size", { job: "kind", options: ["S", "M"], applies: { mode: "groups", groups: ["Clothes"] } }),
+            heat: field(kit, "Heat no", { job: "lot", applies: { mode: "groups", groups: ["Steel"] } }),
+            rack: field(kit, "Rack", { job: "place", options: ["Front", "Back"], applies: { mode: "groups", groups: ["Steel", "Clothes"] } }),
+            weight: field(kit, "Weight", { job: "measure", formula: "qty * 2", applies: { mode: "groups", groups: ["Steel"] } }, "number"),
+            gr: field(kit, "GR no", { job: "once" }),
+          };
+          tracked = { phone: makeGoods(ctx.db, "Gate Phone", 1800, 0).id, shirt: makeGoods(ctx.db, "Gate Shirt", 500, 0).id, rod: makeGoods(ctx.db, "Gate Rod", 1800, 0).id };
+          setItemTracking(ctx.db, BIZ, tracked.phone, { group: "Phones" });
+          setItemTracking(ctx.db, BIZ, tracked.shirt, { group: "Clothes" });
+          setItemTracking(ctx.db, BIZ, tracked.rod, { group: "Steel", lotRule: "oldest" });
+        },
+        extraOp: (ctx, i, date) => {
+          const { rnd, pick } = ctx;
+          const r = rnd();
+          const which = pick(["phone", "shirt", "rod"] as const);
+          const itemId = tracked[which];
+          const values = (out: boolean): { v: Record<string, unknown>; qty: number } => {
+            if (which === "phone") {
+              const n = 1 + Math.floor(rnd() * 2);
+              const nums = out ? [...new Set(Array.from({ length: n }, () => (rnd() < 0.85 && inStock.length > 0 ? pick(inStock) : `GHOST-${i}`)))] : Array.from({ length: n }, () => `IM-${++serial}`);
+              return { v: { [fields.imei!]: nums.join(","), [fields.colour!]: pick(["Black", "Blue"]) }, qty: nums.length * 1000 };
+            }
+            if (which === "shirt") return { v: { [fields.colour!]: pick(["Black", "Blue"]), [fields.size!]: rnd() < 0.9 ? pick(["S", "M"]) : "", [fields.rack!]: pick(["", "Back"]) }, qty: 1000 * (1 + Math.floor(rnd() * 4)) };
+            return { v: { [fields.heat!]: out && rnd() < 0.5 ? "" : `H-${1 + Math.floor(rnd() * 4)}`, [fields.rack!]: pick(["Front", "Back"]) }, qty: 1000 * (1 + Math.floor(rnd() * 5)) };
+          };
+          try {
+            if (r < 0.45) {
+              const x = values(false);
+              const v = createItemVoucher(ctx.db, { businessId: BIZ, voucherType: "purchase", voucherDate: date, partyId: pick(ctx.suppliers).id, partyBillNo: `T-${i}`, lines: [{ itemId, qtyMilli: x.qty, rateTenK: 600_000, gstRateBps: 1800, customValues: x.v }] }).voucher;
+              if (which === "phone") inStock.push(...String(x.v[fields.imei!]).split(","));
+              ctx.live.push({ id: v.id, type: "purchase", partyId: v.partyId! });
+            } else if (r < 0.9) {
+              const x = values(true);
+              const v = createItemVoucher(ctx.db, { businessId: BIZ, voucherType: "sales", voucherDate: date, partyId: pick(ctx.customers).id, lines: [{ itemId, qtyMilli: x.qty, rateTenK: 1_200_000, gstRateBps: 1800, customValues: { ...x.v, ...(rnd() < 0.3 ? { [fields.gr!]: `GR-${Math.floor(rnd() * 40)}` } : {}) } }] }).voucher;
+              if (which === "phone") for (const n of String(x.v[fields.imei!]).split(",")) inStock.splice(inStock.indexOf(n), 1);
+              ctx.live.push({ id: v.id, type: "sales", partyId: v.partyId! });
+            } else {
+              recordStockAdjustment(ctx.db, BIZ, tracked.rod, { adjustmentDate: date, adjustmentType: rnd() < 0.6 ? "increase" : "decrease", qtyMilli: 1000, rateTenK: 600_000, reason: "count" }, { tracked: { [fields.heat!]: `H-${1 + Math.floor(rnd() * 4)}`, [fields.rack!]: "Front" }, confirmNegativeStock: true });
+            }
+            stats.saved++;
+          } catch (e) {
+            if (!(e instanceof Error) || !("statusCode" in e) || (e as { statusCode: number }).statusCode >= 500) throw e;
+            stats.refused++;
+          }
+          return true;
+        },
+      });
+      try {
+        expect(stats.saved, `${policy}: saved`).toBeGreaterThan(80);
+        expect(stats.refused, `${policy}: refused`).toBeGreaterThan(15);
+        expect(run.stats.cancelled + run.stats.edited).toBeGreaterThan(10);
+        assertAllInvariants(run.db, run.sqlite);
+        // Every piece is in stock once or not at all, and under Block nothing named is below zero.
+        const pieces = run.sqlite.prepare("SELECT COUNT(*) AS n FROM tracked_balances WHERE measure = '' AND json_extract(key, '$.' || ?) IS NOT NULL AND qty_milli NOT IN (0, 1000)").get(fields.imei) as { n: number };
+        expect(pieces.n, `${policy}: pieces`).toBe(0);
+        if (policy === "block") {
+          const below = run.sqlite.prepare("SELECT COUNT(*) AS n FROM tracked_balances WHERE measure = '' AND qty_milli < 0 AND item_id IN (?, ?, ?)").get(tracked.phone, tracked.shirt, tracked.rod) as { n: number };
+          expect(below.n, "block: nothing below zero").toBe(0);
+        }
+        // A rebuild from the bills gives the same balances.
+        const snap = () => run.sqlite.prepare("SELECT item_id, key, measure, qty_milli FROM tracked_balances WHERE qty_milli <> 0 ORDER BY 1, 2, 3").all();
+        const was = snap();
+        rebuildTracked(run.sqlite, BIZ);
+        expect(snap()).toEqual(was);
+      } finally {
+        run.cleanup();
+      }
+    }
+  }, 240_000);
+});

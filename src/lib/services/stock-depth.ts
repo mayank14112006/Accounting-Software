@@ -1,3 +1,4 @@
+import { keyText, loadTrackedFields, moveTracked, removeTrackedTransfer } from "../accounting/tracked.ts";
 import { sqliteOf, type AppDb } from "@/db/index.ts";
 import { assertPeriodOpen, newId, writeAuditLog } from "../accounting/engine.ts";
 import { assertValidIsoDate } from "../accounting/dates.ts";
@@ -238,7 +239,7 @@ export function listBatchesForSale(db: AppDb, businessId: string, itemId: string
     );
 }
 
-export { ExpiredBatchError, assertNoExpiredBatchSold } from "./batch-guard.ts";
+export { ExpiredBatchError } from "./batch-guard.ts";
 
 /* ---------------------------------- Transfers --------------------------------- */
 
@@ -292,6 +293,11 @@ export function createGodownTransfer(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(id, businessId, input.transferDate, input.itemId, batchNo, from, to, input.qtyMilli, cleanName(input.note).slice(0, 300) || null, new Date().toISOString());
+  // The same move in the tracked stock (godown is a field with the job "place").
+  if (loadTrackedFields(sqlite, businessId).some((f) => f.builtin === "godown")) {
+    const lot: Record<string, string> = batchNo && loadTrackedFields(sqlite, businessId).some((f) => f.builtin === "batchNo") ? { batch_no: batchNo.toUpperCase() } : {};
+    moveTracked(sqlite, businessId, { itemId: input.itemId, transferId: id, date: input.transferDate, fromKey: keyText({ ...lot, godown: from }), toKey: keyText({ ...lot, godown: to }), qtyMilli: input.qtyMilli });
+  }
   writeAuditLog(db, {
     businessId,
     entityType: "stock_setup",
@@ -333,6 +339,7 @@ export function deleteGodownTransfer(db: AppDb, businessId: string, id: string):
     throw new ConflictError(`This transfer cannot be taken back because ${t.to_godown} no longer holds that quantity.`);
   }
   sqlite.prepare("DELETE FROM godown_transfers WHERE id = ?").run(id);
+  removeTrackedTransfer(sqlite, id);
 }
 
 /* ------------------------- Reorder and suggested purchase ----------------------- */

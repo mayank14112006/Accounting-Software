@@ -27,6 +27,7 @@ import {
 import { createBankAccount, parseBankRowMeta, postConfirmedBankRows } from "./bank-import.ts";
 import { getProfitAndLoss } from "./reports.ts";
 import { computeGstinCheckDigit } from "../accounting/gst.ts";
+import { trackedVersusStock } from "../accounting/tracked.ts";
 
 export const BIZ = DEFAULT_BUSINESS_ID;
 
@@ -163,6 +164,10 @@ export function assertAllInvariants(db: TestDb, sqlite: TestSqlite): void {
   const kept = sqlite.prepare("SELECT account_id AS a, month AS m, debit_paise AS d, credit_paise AS c, line_count AS n FROM account_month_totals WHERE business_id = ? AND line_count > 0 ORDER BY 1, 2").all(BIZ);
   expect(kept, "month totals vs entries").toEqual(fromEntries);
   expect((sqlite.prepare("SELECT COUNT(*) AS n FROM account_month_totals WHERE line_count = 0 AND (debit_paise <> 0 OR credit_paise <> 0)").get() as { n: number }).n, "month totals left behind").toBe(0);
+
+  // 6. For every item that is tracked, the sum of its tracked balances equals its stock quantity.
+  for (const r of trackedVersusStock(sqlite, BIZ)) expect(r.trackedMilli, `tracked stock of ${r.name}`).toBe(r.stockMilli);
+  expect((sqlite.prepare("SELECT COUNT(*) AS n FROM stock_movements WHERE tracked_done = 0").get() as { n: number }).n, "stock movements not settled").toBe(0);
 
   // 2. Stock-in-Hand ledger = stock summary
   const stockAcc = getAccountByCode(db, BIZ, "STOCK");

@@ -1,3 +1,4 @@
+import { ensureTrackedSchema, migrateTracked } from "../lib/accounting/tracked.ts";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import fs from "node:fs";
 import path from "node:path";
@@ -563,6 +564,13 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
   }
   ensureSearchIndex(sqlite);
   ensureAccountTotals(sqlite);
+  // Tracked fields: stock kept by item and the values of its fields (batch, serial number, godown and the business's own).
+  try {
+    ensureTrackedSchema(sqlite);
+    migrateTracked(sqlite);
+  } catch {
+    // A data file with no tables yet is set up later.
+  }
 }
 
 /**

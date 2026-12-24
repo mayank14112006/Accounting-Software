@@ -28,6 +28,8 @@ Every invariant below must hold after every voucher, cancel, edit, import and un
 4. Gross profit equals sales minus sales returns minus cost of goods sold.
 5. Nothing from a bank statement or bill is posted without the user confirming it, and no
    confirmed row is ever marked posted unless a live (not cancelled) voucher exists for it.
+6. For every item, the sum of its tracked balances (stock kept by lot, number, kind and place)
+   equals the item's stock quantity, and the Stock-in-Hand ledger still equals the stock summary.
 
 ## Interface
 Professional finance software: dense, calm tables, one accent colour, right-aligned tabular
@@ -121,3 +123,10 @@ hold up billing.
 
 A save may not read every voucher, every bill or every entry: anything it needs for all the books
 is kept by the database as it goes (the next number, the search index, the month totals).
+
+## Tracked fields
+A bill-line field has a job (information, works out the quantity, one number = one piece, lot,
+kind, place, second measure, use once, issue then use). Batch, expiry, serial number and godown
+are fields with jobs like any other. The rules for every job live in one place,
+`src/lib/accounting/tracked.ts`, and run inside every save that moves stock or uses a number: no
+screen, upload or import may write stock around it, and no trade gets code of its own.

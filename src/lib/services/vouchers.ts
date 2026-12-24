@@ -72,7 +72,7 @@ import {
   customisationFromStoredMeta,
   type VoucherCustomisationInput,
 } from "./voucher-extras.ts";
-import { assertNoExpiredBatchSold, assertStockDepth } from "./batch-guard.ts";
+import { settleVoucherNumbers } from "../accounting/tracked.ts";
 import { getFeatureSwitches } from "./customisation.ts";
 import { assertCashNotBelowZero } from "./cash-guard.ts";
 import { chargesNoGstOnSales } from "../print/roles.ts";
@@ -364,17 +364,8 @@ export function createItemVoucher(
     for (const l of linesIn) if (l.accountId) assertBillLineLedger(tdb, input.businessId, input.voucherType, l.accountId);
     // A3: a return is limited to what was sold or bought, on the bill it names or by that party.
     assertReturnAllowed(tdb, input.businessId, { voucherType: input.voucherType, partyId: input.partyId, referenceVoucherId: input.referenceVoucherId, reason: input.narration, lines: linesIn });
-    assertNoExpiredBatchSold(
-      tdb,
-      input.businessId,
-      { voucherType: input.voucherType, voucherDate: input.voucherDate, lines: linesIn },
-      Boolean(input.allowExpiredBatch)
-    );
-    // A5: batches, godowns and serial numbers must exist and hold what the bill takes from them.
-    {
-      const f = getFeatureSwitches(tdb, input.businessId);
-      assertStockDepth(tdb, input.businessId, { voucherType: input.voucherType, voucherDate: input.voucherDate, lines: linesIn }, { batchesOn: f.batches, godownsOn: f.godowns, allowExpired: Boolean(input.allowExpiredBatch), confirmNegativeStock: input.confirmNegativeStock });
-    }
+    // Batches, serial numbers, godowns and the business's own tracked fields are checked where the
+    // stock is settled (accounting/tracked.ts), in this same save, for every route.
     const computedLines = linesIn.map((line, idx) => {
       if (line.qtyMilli <= 0) {
         throw new ValidationError(`Line ${idx + 1}: quantity must be greater than zero.`);
@@ -652,6 +643,7 @@ export function createItemVoucher(
     const changedByItem = new Map<string, string[]>();
     for (const itemId of affectedItemIds) {
       const recalc = recalculateAndPersistItemStock(tdb, input.businessId, itemId, {
+        allowExpired: Boolean(input.allowExpiredBatch),
         fromDate: input.voucherDate,
         confirmNegativeStock: input.confirmNegativeStock,
       });
@@ -1136,6 +1128,8 @@ export function createItemVoucher(
     });
 
     const created = tdb.select().from(vouchers).where(eq(vouchers.id, voucherId)).get()!;
+    // Use once / issue then use: the document numbers on this bill are claimed.
+    settleVoucherNumbers(sqliteOf(tdb), input.businessId, voucherId);
     searchIndexTick(sqliteOf(tdb));
     return { voucher: created, warnings };
   });
@@ -2274,16 +2268,6 @@ export function editPostedVoucher(
         exceptVoucherId: voucherId,
       });
       for (const l of linesInput) if (l.accountId && !oldLines.some((o) => o.accountId === l.accountId)) assertBillLineLedger(tdb, businessId, existing.voucherType, l.accountId);
-      assertNoExpiredBatchSold(
-        tdb,
-        businessId,
-        { voucherType: existing.voucherType, voucherDate: input.voucherDate ?? existing.voucherDate, lines: linesInput },
-        Boolean(input.allowExpiredBatch)
-      );
-      {
-        const f = getFeatureSwitches(tdb, businessId);
-        assertStockDepth(tdb, businessId, { voucherType: existing.voucherType, voucherDate: input.voucherDate ?? existing.voucherDate, lines: linesInput, exceptVoucherId: voucherId }, { batchesOn: f.batches, godownsOn: f.godowns, allowExpired: Boolean(input.allowExpiredBatch), confirmNegativeStock: input.confirmNegativeStock });
-      }
       const partyId = input.partyId ?? existing.partyId;
       if (!partyId) throw new ValidationError("Party is required.");
       const biz = tdb.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
@@ -2452,6 +2436,7 @@ export function editPostedVoucher(
       const editChangedByItem = new Map<string, string[]>();
       for (const itemId of affectedItemIds) {
         const recalc = recalculateAndPersistItemStock(tdb, businessId, itemId, {
+          allowExpired: Boolean(input.allowExpiredBatch),
           fromDate: editMinDate,
           confirmNegativeStock: input.confirmNegativeStock,
           priorFloorMilli: floorsBeforeEdit.get(itemId),
@@ -2770,6 +2755,8 @@ export function editPostedVoucher(
       }
     }
 
+    // Use once / issue then use: the numbers the bill held are freed and the ones it now carries are claimed.
+    settleVoucherNumbers(sqliteOf(tdb), businessId, voucherId);
     const updated = tdb.select().from(vouchers).where(eq(vouchers.id, voucherId)).get()!;
     const afterLines = tdb.select().from(voucherLines).where(eq(voucherLines.voucherId, voucherId)).all();
     const afterJournal = tdb.select().from(journalLines).where(and(eq(journalLines.voucherId, voucherId), eq(journalLines.isReversal, 0))).all();

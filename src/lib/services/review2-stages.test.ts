@@ -3,7 +3,7 @@ import { getAccountByCode } from "../accounting/engine.ts";
 import { tooLongToReadWithoutHelp } from "../bank/pdf-statement.ts";
 import { buildGstr1 } from "../compliance/gst-returns.ts";
 import { defaultPrintTemplateConfig, resolvePrintColumns, upiAmountForPrint } from "../print/template.ts";
-import { assertNoExpiredBatchSold, ExpiredBatchError } from "./batch-guard.ts";
+import { ExpiredBatchError } from "./batch-guard.ts";
 import { listReminders, runReminders, saveReminderSchedule } from "./collect.ts";
 import { saveFeatureSwitches } from "./customisation.ts";
 import { billNumberKey } from "./gstr2b.ts";
@@ -108,7 +108,7 @@ describe("Review pass 2: faults found in Stages 2 to 7 by an independent review"
       const sold = createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-10-01", partyId: cust.id, lines: [{ itemId: med.id, qtyMilli: 2_000, rateTenK: 300_000, gstRateBps: 1200, extras: { batchNo: "B12" } }] }).voucher;
       // A return typed with a later expiry does not make the batch good again.
       createItemVoucher(db, { businessId: BIZ, voucherType: "credit_note", voucherDate: "2026-10-05", partyId: cust.id, referenceVoucherId: sold.id, lines: [{ itemId: med.id, qtyMilli: 1_000, rateTenK: 300_000, gstRateBps: 1200, extras: { batchNo: "B12", expiryDate: "2030-01-01" } }] });
-      const sell = (batchNo: string) => assertNoExpiredBatchSold(db, BIZ, { voucherType: "sales", voucherDate: "2026-12-10", lines: [{ itemId: med.id, extras: { batchNo } }] }, false);
+      const sell = (batchNo: string) => createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-10", partyId: cust.id, lines: [{ itemId: med.id, qtyMilli: 1_000, rateTenK: 300_000, gstRateBps: 1200, extras: { batchNo } }] });
       expect(() => sell("B12")).toThrow(ExpiredBatchError);
       expect(() => sell("b12")).toThrow(ExpiredBatchError);
       expect(() => sell(" B12 ")).toThrow(/expired on 30\/11\/2026/);
