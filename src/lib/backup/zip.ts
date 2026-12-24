@@ -132,7 +132,7 @@ export function readZipBuffer(zipBuf: Buffer): ZipEntry[] {
 
     // Reject path traversal entries
     if (name.includes("..") || name.startsWith("/") || name.includes(":")) {
-      throw new Error(`Unsafe path in backup archive: ${name}`);
+      throw new ValidationError("This file is not a backup made by this app: it holds a file with an unsafe name. Nothing was restored.");
     }
 
     if (zipBuf.readUInt32LE(localOffset) !== 0x04034b50) {
@@ -147,13 +147,17 @@ export function readZipBuffer(zipBuf: Buffer): ZipEntry[] {
     if (method === 0) {
       data = Buffer.from(compSlice);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compSlice);
+      try {
+        data = zlib.inflateRawSync(compSlice);
+      } catch {
+        throw new ValidationError("This backup file is damaged and cannot be read. Nothing was restored.");
+      }
     } else {
-      throw new Error(`Unsupported ZIP compression method: ${method}`);
+      throw new ValidationError("This zip file was not made by this app's backup. Nothing was restored.");
     }
 
     if (crc32(data) !== expectedCrc) {
-      throw new Error(`CRC mismatch in backup archive entry: ${name}`);
+      throw new ValidationError("This backup file is damaged and cannot be read. Nothing was restored.");
     }
     entries.push({ name, data });
   }

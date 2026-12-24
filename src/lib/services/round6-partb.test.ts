@@ -177,3 +177,39 @@ describe("Round 6 B7: what a billing clerk can do", () => {
     }
   });
 });
+
+describe("Round 6 B8: a backup protected with a password", () => {
+  it("cannot be read without the password, opens with it, and a wrong password or a damaged file is refused in plain words", async () => {
+    const { protectBackup, isProtectedBackup, openProtectedBackup } = await import("../backup/protect.ts");
+    const { createZipBuffer, readZipBuffer } = await import("../backup/zip.ts");
+    const zip = createZipBuffer([{ name: "app.db", data: Buffer.from("SQLite format 3\u0000 the books of Asha Stores") }]);
+    expect(isProtectedBackup(zip)).toBe(false);
+    const locked = protectBackup(zip, "rice-and-dal-2026");
+    expect(isProtectedBackup(locked)).toBe(true);
+    expect(locked.includes(Buffer.from("Asha Stores"))).toBe(false);
+    expect(locked.includes(Buffer.from("app.db"))).toBe(false);
+    const opened = openProtectedBackup(locked, "rice-and-dal-2026");
+    expect(opened.equals(zip)).toBe(true);
+    expect(readZipBuffer(opened)[0]!.name).toBe("app.db");
+    expect(() => openProtectedBackup(locked, "wrong-password")).toThrow(/password is not right/);
+    expect(() => openProtectedBackup(locked, "")).toThrow(/protected with a password/);
+    const damaged = Buffer.from(locked);
+    damaged[damaged.length - 5] = damaged[damaged.length - 5]! ^ 0xff;
+    expect(() => openProtectedBackup(damaged, "rice-and-dal-2026")).toThrow(/password is not right, or the file is damaged/);
+    expect(() => protectBackup(zip, "short")).toThrow(/at least 8/);
+    // Two backups with the same password do not look alike.
+    expect(protectBackup(zip, "rice-and-dal-2026").equals(locked)).toBe(false);
+  });
+
+  it("a backup holding a file with an unsafe name is refused in plain words", async () => {
+    const { readZipBuffer } = await import("../backup/zip.ts");
+    const { createZipBuffer } = await import("../backup/zip.ts");
+    const zip = createZipBuffer([{ name: "uploads/safe.txt", data: Buffer.from("x") }]);
+    // Rename the entry inside the archive to climb out of the folder (same length, so the archive stays well formed).
+    const bad = Buffer.from(zip.toString("latin1").split("uploads/safe.txt").join("../../../evil.tx"), "latin1");
+    let thrown: unknown;
+    try { readZipBuffer(bad); } catch (e) { thrown = e; }
+    expect((thrown as { code?: string }).code).toBe("VALIDATION_ERROR");
+    expect((thrown as Error).message).toMatch(/not a backup made by this app/);
+  });
+});

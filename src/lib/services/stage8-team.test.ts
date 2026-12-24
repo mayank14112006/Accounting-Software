@@ -420,7 +420,7 @@ describe("Stage 8 more than one company", () => {
     const zip = createZipBuffer(entries);
     // A backup that tries to write outside its own folders is refused outright.
     const evil = createZipBuffer([...entries, { name: "companies/../../evil.db", data: Buffer.from("SQLite format 3\0junk") }]);
-    expect(() => validateAndRestoreBackupZip({ zipBuffer: evil, dbPath, uploadsDir: path.join(tmpDir, "uploads"), companiesDir: companiesDir() })).toThrow(/Unsafe path/);
+    expect(() => validateAndRestoreBackupZip({ zipBuffer: evil, dbPath, uploadsDir: path.join(tmpDir, "uploads"), companiesDir: companiesDir() })).toThrow(/unsafe name/);
 
     // After the backup, the second company gets another party; the restore must undo that.
     makeParty(db2, "Added After Backup", "customer");

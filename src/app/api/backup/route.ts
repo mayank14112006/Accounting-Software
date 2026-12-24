@@ -6,13 +6,13 @@ import { closeCompanyDbs, companiesDir, flushCompanyDbs, companiesMissingFiles, 
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
 import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
 import { snapshotDataFile } from "@/lib/backup/snapshot.ts";
+import { isProtectedBackup, openProtectedBackup, protectBackup } from "@/lib/backup/protect.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
 import { apiErrorResponse, requireApiAuth } from "@/lib/api-utils.ts";
 
-export async function GET(req: NextRequest) {
-  const denied = requireApiAuth(req);
-  if (denied) return denied;
-  try {
+/** The whole backup as one zip: every company's books (without the AI key) and the uploaded files. */
+async function buildBackupZip(): Promise<Buffer> {
+  {
     // Flush SQLite WAL so app.db is a consistent single-file snapshot
     try {
       sqliteOf(getControlDb()).pragma("wal_checkpoint(TRUNCATE)");
@@ -54,7 +54,15 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const zip = createZipBuffer(entries);
+    return createZipBuffer(entries);
+  }
+}
+
+export async function GET(req: NextRequest) {
+  const denied = requireApiAuth(req);
+  if (denied) return denied;
+  try {
+    const zip = await buildBackupZip();
     const stamp = new Date().toISOString().slice(0, 10);
     return new NextResponse(new Uint8Array(zip), {
       status: 200,
@@ -72,13 +80,31 @@ export async function POST(req: NextRequest) {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   try {
+    // B8: a backup protected with a password. The password travels in the body, never in the address.
+    if ((req.headers.get("content-type") ?? "").includes("application/json")) {
+      const body = (await req.json()) as { action?: unknown; password?: unknown };
+      if (body.action !== "protectedBackup") return NextResponse.json({ error: "That request was not understood." }, { status: 400 });
+      const locked = protectBackup(await buildBackupZip(), typeof body.password === "string" ? body.password : "");
+      const stamp = new Date().toISOString().slice(0, 10);
+      return new NextResponse(new Uint8Array(locked), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename="accounting-backup-${stamp}.locked"`,
+        },
+      });
+    }
     const fd = await req.formData();
     const file = fd.get("file");
     if (!(file instanceof File)) {
-      return NextResponse.json({ error: "Select a backup .zip file." }, { status: 400 });
+      return NextResponse.json({ error: "Select a backup file." }, { status: 400 });
     }
 
-    const buf = Buffer.from(await file.arrayBuffer());
+    let buf: Buffer = Buffer.from(await file.arrayBuffer());
+    if (isProtectedBackup(buf)) {
+      const password = fd.get("password");
+      buf = openProtectedBackup(buf, typeof password === "string" ? password : null);
+    }
     const dbPath = resolveDbPath();
     const uploadsDir = resolveUploadsDir();
 

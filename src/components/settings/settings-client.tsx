@@ -122,6 +122,39 @@ export function SettingsClient({
   const [csvFile, setCsvFile] = React.useState<File | null>(null);
   const [backupFile, setBackupFile] = React.useState<File | null>(null);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = React.useState(false);
+  const [restorePw, setRestorePw] = React.useState("");
+  const [protectBackupOn, setProtectBackupOn] = React.useState(false);
+  const [backupPw, setBackupPw] = React.useState("");
+  const [backupPw2, setBackupPw2] = React.useState("");
+  const [backupBusy, setBackupBusy] = React.useState(false);
+
+  const downloadProtectedBackup = async () => {
+    setErr(null);
+    setMsg(null);
+    if (backupPw.length < 8) return setErr("Choose a password of at least 8 letters or digits for the backup.");
+    if (backupPw !== backupPw2) return setErr("The two passwords do not match.");
+    setBackupBusy(true);
+    try {
+      const res = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "protectedBackup", password: backupPw }) });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setErr(data.error ?? "The backup could not be made. Please try again.");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `accounting-backup-${new Date().toISOString().slice(0, 10)}.locked`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPw("");
+      setBackupPw2("");
+      setMsg("The protected backup was downloaded. Keep the password safe: without it the backup cannot be opened.");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const [curPw, setCurPw] = React.useState("");
   const [newPw, setNewPw] = React.useState("");
@@ -350,10 +383,11 @@ export function SettingsClient({
     try {
       const fd = new FormData();
       fd.append("file", backupFile);
+      if (restorePw) fd.append("password", restorePw);
       const res = await fetch("/api/backup", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) {
-        setErr(data.error ?? "Please choose a valid .zip backup file.");
+        setErr(data.error ?? "Please choose a backup file made by this app.");
         return;
       }
       setMsg(data.message);
@@ -711,9 +745,33 @@ export function SettingsClient({
                   The data file of {companiesNotInBackup.join(", ")} is missing from this computer, so this backup will not hold {companiesNotInBackup.length === 1 ? "that company" : "those companies"}. Your other books are backed up as usual. Keep your earlier backups.
                 </p>
               )}
-              <a href="/api/backup">
-                <Button size="sm"><Download className="h-3.5 w-3.5" /><span>Download Backup ZIP</span></Button>
-              </a>
+              <p className="text-xs text-[var(--color-muted-foreground)]">
+                The AI key is left out of every backup. After a restore, enter it again under AI.
+              </p>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={protectBackupOn} onChange={(e) => setProtectBackupOn(e.target.checked)} />
+                <span>Protect this backup with a password</span>
+              </label>
+              {protectBackupOn ? (
+                <div className="space-y-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="backup-pw">Password for the backup</Label>
+                    <Input id="backup-pw" type="password" autoComplete="new-password" value={backupPw} onChange={(e) => setBackupPw(e.target.value)} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="backup-pw2">Type it again</Label>
+                    <Input id="backup-pw2" type="password" autoComplete="new-password" value={backupPw2} onChange={(e) => setBackupPw2(e.target.value)} />
+                  </div>
+                  <p className="text-xs text-[var(--color-muted-foreground)]">If this password is lost, the backup cannot be opened by anyone.</p>
+                  <Button size="sm" onClick={() => void downloadProtectedBackup()} disabled={backupBusy}>
+                    <Download className="h-3.5 w-3.5" /><span>{backupBusy ? "Making the backup…" : "Download protected backup"}</span>
+                  </Button>
+                </div>
+              ) : (
+                <a href="/api/backup">
+                  <Button size="sm"><Download className="h-3.5 w-3.5" /><span>Download Backup ZIP</span></Button>
+                </a>
+              )}
             </CardContent>
           </Card>
 
@@ -722,9 +780,15 @@ export function SettingsClient({
             <CardContent className="space-y-3">
               <form onSubmit={restoreBackup} className="space-y-3">
                 <div className="space-y-1">
-                  <Label htmlFor="backup-zip-file">Backup ZIP file</Label>
-                  <input id="backup-zip-file" type="file" accept=".zip" onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)} className="text-xs block" />
+                  <Label htmlFor="backup-zip-file">Backup file</Label>
+                  <input id="backup-zip-file" type="file" accept=".zip,.locked" onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)} className="text-xs block" />
                 </div>
+                {backupFile?.name.toLowerCase().endsWith(".locked") && (
+                  <div className="space-y-1">
+                    <Label htmlFor="restore-pw">Password of this backup</Label>
+                    <Input id="restore-pw" type="password" autoComplete="off" value={restorePw} onChange={(e) => setRestorePw(e.target.value)} />
+                  </div>
+                )}
                 <Button type="submit" size="sm" variant="danger" disabled={busy || !backupFile}>
                   Restore Backup
                 </Button>
