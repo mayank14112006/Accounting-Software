@@ -3,7 +3,7 @@ import { assertReturnAllowed } from "./returns-guard.ts";
 import { assertBillHeader, assertBillLine, assertBillTotal } from "./bill-sanity.ts";
 import { assertNotStockLedger, checkManualJournalLines, recordJournalPartyChoices } from "./journals.ts";
 import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { hasAccountTotals, hasSearchIndex, searchPhrase, sqliteOf, type AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
 import {
   accountGroups,
@@ -18,6 +18,7 @@ import {
 import { items, stockMovements, units } from "@/db/schema/inventory.ts";
 import {
   allocateNextVoucherNumber,
+  noteTypedVoucherNumber,
   assertPeriodOpen,
   assertVoucherDateAllowed,
   cancelVoucher,
@@ -223,8 +224,17 @@ function collectPartyAndLineWarnings(
     }
   }
 
-  const ledger = getAccountLedger(db, { businessId, accountId: params.party.accountId });
-  const currentDr = toSignedDrMinusCr(ledger.closingBalancePaise, ledger.closingBalanceSide);
+  // B4: looked up only for a party that has a limit, and from the kept month totals, so a busy
+  // customer's whole ledger is not read on every bill.
+  let currentDr = 0;
+  if (params.party.creditLimitPaise > 0) {
+    const sq = sqliteOf(db);
+    const acc = sq.prepare("SELECT opening_balance_paise AS o, opening_balance_side AS s FROM accounts WHERE id = ?").get(params.party.accountId) as { o: number; s: string } | undefined;
+    const moved = sq
+      .prepare(`SELECT COALESCE(SUM(debit_paise - credit_paise), 0) AS n FROM ${hasAccountTotals(sq) ? "account_month_totals" : "journal_lines"} WHERE business_id = ? AND account_id = ?`)
+      .get(businessId, params.party.accountId) as { n: number };
+    currentDr = (acc ? (acc.s === "cr" ? -acc.o : acc.o) : 0) + moved.n;
+  }
   if (params.party.creditLimitPaise > 0 && currentDr + params.grandTotalPaise > params.party.creditLimitPaise) {
     warnings.push({
       code: "CREDIT_LIMIT",
@@ -232,19 +242,15 @@ function collectPartyAndLineWarnings(
     });
   }
 
-  const overdueBills = db
-    .select()
-    .from(billReferences)
-    .where(
-      and(
-        eq(billReferences.businessId, businessId),
-        eq(billReferences.partyId, params.party.id),
-        eq(billReferences.direction, "receivable"),
-        inArray(billReferences.status, ["open", "partial"])
-      )
-    )
-    .all()
-    .filter((b) => b.dueDate < params.voucherDate);
+  // B4: counted through the index on the party, so it reads this customer's bills only. (Left to
+  // itself the database could pick the index on direction and read every open bill in the books.)
+  const overdueBills = {
+    length: (
+      sqliteOf(db)
+        .prepare("SELECT COUNT(*) AS c FROM bill_references WHERE business_id = ? AND party_id = ? AND +direction = 'receivable' AND status IN ('open', 'partial') AND +due_date < ?")
+        .get(businessId, params.party.id, params.voucherDate) as { c: number }
+    ).c,
+  };
 
   if (overdueBills.length > 0) {
     warnings.push({
@@ -349,6 +355,7 @@ export function createItemVoucher(
       if (dup) {
         throw new DuplicateError(`Voucher number "${voucherNumber}" already exists in FY ${fy.label}.`);
       }
+      noteTypedVoucherNumber(tdb, input.businessId, input.voucherType, fy.id, voucherNumber);
     }
 
     // Compute per-line GST using Phase 1 integer engine
@@ -1732,7 +1739,22 @@ export function listVouchersPaged(
     params.push(filters.toDate);
   }
   const q = filters?.search?.trim().toLowerCase() ?? "";
-  if (q) {
+  // B4: three letters or more are answered from the search index; fewer are looked for in the records.
+  // The vouchers found (by their own text, or by their party's) are listed first and the rest of
+  // the filters applied to those, so a search with few or no matches does not read every voucher.
+  const phrase = q && hasSearchIndex(sqlite) ? searchPhrase(q) : null;
+  let withSql = "";
+  let fromSql = "vouchers v";
+  const withParams: unknown[] = [];
+  if (phrase) {
+    withSql = `WITH hit(id) AS MATERIALIZED (
+        SELECT r.ref FROM search_v t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ?
+        UNION
+        SELECT v2.id FROM vouchers v2 WHERE v2.business_id = ? AND v2.party_id IN (SELECT r.ref FROM search_p t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ?)
+      )`;
+    fromSql = "hit CROSS JOIN vouchers v ON v.id = hit.id";
+    withParams.push(phrase, businessId, phrase);
+  } else if (q) {
     const like = `%${q}%`;
     whereParts.push(
       "(v.voucher_number LIKE ? OR p.name LIKE ? OR v.narration LIKE ? OR v.party_bill_no LIKE ? OR v.custom_search_text LIKE ?)"
@@ -1741,16 +1763,18 @@ export function listVouchersPaged(
   }
 
   const whereSql = whereParts.join(" AND ");
+  // The party's name is needed for counting only when it is being searched letter by letter.
   const countRow = sqlite
     .prepare(
       `
+      ${withSql}
       SELECT COUNT(*) AS cnt
-      FROM vouchers v
-      LEFT JOIN parties p ON p.id = v.party_id
+      FROM ${fromSql}
+      ${q && !phrase ? "LEFT JOIN parties p ON p.id = v.party_id" : ""}
       WHERE ${whereSql}
       `
     )
-    .get(...params) as { cnt: number };
+    .get(...withParams, ...params) as { cnt: number };
   const totalCount = Number(countRow?.cnt ?? 0);
 
   let orderSql = "v.voucher_date DESC, v.created_at DESC";
@@ -1763,6 +1787,7 @@ export function listVouchersPaged(
   const rows = sqlite
     .prepare(
       `
+      ${withSql}
       SELECT
         v.id,
         v.business_id AS businessId,
@@ -1797,14 +1822,14 @@ export function listVouchersPaged(
         v.created_at AS createdAt,
         v.updated_at AS updatedAt,
         p.name AS partyName
-      FROM vouchers v
+      FROM ${fromSql}
       LEFT JOIN parties p ON p.id = v.party_id
       WHERE ${whereSql}
       ORDER BY ${orderSql}
       LIMIT ? OFFSET ?
       `
     )
-    .all(...params, pageSize, offset) as Array<{
+    .all(...withParams, ...params, pageSize, offset) as Array<{
     id: string;
     businessId: string;
     financialYearId: string;

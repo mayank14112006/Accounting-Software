@@ -1,6 +1,7 @@
+import { accountTotalsSql } from "../accounting/totals.ts";
 import ExcelJS from "exceljs";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { hasAccountTotals, sqliteOf, type AppDb } from "@/db/index.ts";
 import { businesses } from "@/db/schema/core.ts";
 import {
   accountGroups,
@@ -198,7 +199,17 @@ export function getCashBankBookPaged(
 
 /** 3. Profit & Loss (SQL GROUP BY) */
 export function getProfitAndLoss(db: AppDb, businessId: string, fromDate: string, toDate: string) {
-  const rows = db
+  // B4: whole months come from the kept month totals; only the part-months at the two ends are read entry by entry.
+  const totals = hasAccountTotals(sqliteOf(db)) ? accountTotalsSql(businessId, fromDate, toDate) : null;
+  const rows = totals
+    ? (sqliteOf(db)
+        .prepare(
+          `SELECT a.id AS accountId, a.name AS accountName, g.name AS groupName, g.nature AS nature, g.affects_gross_profit AS affectsGrossProfit, x.debit_paise AS dr, x.credit_paise AS cr
+           FROM ${totals.sql} AS x JOIN accounts a ON a.id = x.account_id JOIN account_groups g ON g.id = a.group_id
+           WHERE g.nature IN ('income', 'expense')`
+        )
+        .all(...totals.params) as Array<{ accountId: string; accountName: string; groupName: string; nature: "income" | "expense"; affectsGrossProfit: number; dr: number; cr: number }>)
+    : db
     .select({
       accountId: accounts.id,
       accountName: accounts.name,

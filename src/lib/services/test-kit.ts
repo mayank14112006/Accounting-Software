@@ -158,6 +158,12 @@ export function assertAllInvariants(db: TestDb, sqlite: TestSqlite): void {
   const tb = getTrialBalance(db, { businessId: BIZ, asOfDate: "2099-12-31" });
   expect(tb.totalDebitPaise, "trial balance").toBe(tb.totalCreditPaise);
 
+  // 1b. The kept month totals (which the reports add up) say exactly what the entries say.
+  const fromEntries = sqlite.prepare("SELECT account_id AS a, substr(line_date, 1, 7) AS m, SUM(debit_paise) AS d, SUM(credit_paise) AS c, COUNT(*) AS n FROM journal_lines WHERE business_id = ? GROUP BY account_id, substr(line_date, 1, 7) ORDER BY 1, 2").all(BIZ);
+  const kept = sqlite.prepare("SELECT account_id AS a, month AS m, debit_paise AS d, credit_paise AS c, line_count AS n FROM account_month_totals WHERE business_id = ? AND line_count > 0 ORDER BY 1, 2").all(BIZ);
+  expect(kept, "month totals vs entries").toEqual(fromEntries);
+  expect((sqlite.prepare("SELECT COUNT(*) AS n FROM account_month_totals WHERE line_count = 0 AND (debit_paise <> 0 OR credit_paise <> 0)").get() as { n: number }).n, "month totals left behind").toBe(0);
+
   // 2. Stock-in-Hand ledger = stock summary
   const stockAcc = getAccountByCode(db, BIZ, "STOCK");
   const stockSummary = listItems(db, BIZ)

@@ -24,14 +24,16 @@ export async function snapshotDataFile(filePath: string): Promise<Buffer> {
     const copy = new Database(tmp);
     try {
       const hasSettings = copy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").get();
-      if (hasSettings) copy.prepare("UPDATE settings SET value_json = json_remove(value_json, '$.apiKey') WHERE key = 'ai_config' AND json_valid(value_json)").run();
-      // One plain file, with nothing left behind in a side file and no trace of the removed key.
+      // One plain file, with nothing left behind in a side file. The space the key took is wiped
+      // as it is removed (secure delete), so no trace of it stays in the copy. (Rewriting the whole
+      // copy to be sure of that kept every bill save waiting on large books.)
       copy.pragma("journal_mode = DELETE");
-      copy.exec("VACUUM");
+      copy.pragma("secure_delete = ON");
+      if (hasSettings) copy.prepare("UPDATE settings SET value_json = json_remove(value_json, '$.apiKey') WHERE key = 'ai_config' AND json_valid(value_json)").run();
     } finally {
       copy.close();
     }
-    return fs.readFileSync(tmp);
+    return await fs.promises.readFile(tmp);
   } finally {
     for (const f of [tmp, `${tmp}-wal`, `${tmp}-shm`]) {
       try {

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { hasAccountTotals, sqliteOf, type AppDb } from "@/db/index.ts";
+import { accountTotalsSql } from "./totals.ts";
 import {
   auditLogs,
   businesses,
@@ -494,8 +495,19 @@ export function allocateNextVoucherNumber(
     // with the series' prefix, end with its suffix and have digits in between are counted, so a
     // number typed by hand with extra zeros (INV/000001), a longer number (INV/12345) and another
     // series' numbers are all handled the same way.
+    // B4: that search reads every voucher of the kind, so it grew with the books. The last number
+    // given out is kept in one row and trusted while the voucher carrying it is still there; the
+    // search runs only the first time in a year, or after that voucher was removed.
+    const counter = sqliteOf(db).prepare("SELECT last_number AS n FROM voucher_counters WHERE series_id = ? AND financial_year_id = ?").get(series.id, financialYearId) as { n: number } | undefined;
+    const counterHolds =
+      counter !== undefined &&
+      Boolean(
+        sqliteOf(db)
+          .prepare("SELECT 1 FROM vouchers WHERE business_id = ? AND voucher_number = ? AND voucher_type = ? AND financial_year_id = ? LIMIT 1")
+          .get(businessId, `${prefix}${String(counter.n).padStart(series.padding, "0")}${suffix}`, voucherType, financialYearId)
+      );
     const inner = sql`substr(${vouchers.voucherNumber}, ${prefix.length + 1}, length(${vouchers.voucherNumber}) - ${prefix.length + suffix.length})`;
-    const top = db
+    const top = counterHolds ? { n: counter!.n } : db
       .select({ n: sql<number | null>`MAX(CAST(${inner} AS INTEGER))` })
       .from(vouchers)
       .where(
@@ -541,9 +553,33 @@ export function allocateNextVoucherNumber(
       .set({ nextNumber: candidateNum + 1 })
       .where(eq(voucherSeries.id, series.id))
       .run();
+  } else {
+    sqliteOf(db)
+      .prepare("INSERT INTO voucher_counters (series_id, financial_year_id, last_number) VALUES (?, ?, ?) ON CONFLICT (series_id, financial_year_id) DO UPDATE SET last_number = excluded.last_number")
+      .run(series.id, financialYearId, candidateNum);
   }
 
   return { seriesId: series.id, voucherNumber: formatted };
+}
+
+/**
+ * A number typed by hand that fits a series moves that series on, so the next automatic number
+ * follows it (as it did when the highest number was searched for on every save).
+ */
+export function noteTypedVoucherNumber(db: AppDb, businessId: string, voucherType: VoucherType, financialYearId: string, voucherNumber: string): void {
+  const sqlite = sqliteOf(db);
+  const all = sqlite.prepare("SELECT id, prefix, suffix, padding FROM voucher_series WHERE business_id = ? AND voucher_type = ? AND reset_policy = 'fy'").all(businessId, voucherType) as Array<{ id: string; prefix: string; suffix: string; padding: number }>;
+  for (const s of all) {
+    if (voucherNumber.length <= s.prefix.length + s.suffix.length || !voucherNumber.startsWith(s.prefix) || !voucherNumber.endsWith(s.suffix)) continue;
+    const inner = voucherNumber.slice(s.prefix.length, voucherNumber.length - s.suffix.length);
+    if (!/^\d{1,12}$/.test(inner)) continue;
+    // Only where it is written the way the series writes it: then the counter still names a real voucher.
+    if (`${s.prefix}${String(Number(inner)).padStart(s.padding, "0")}${s.suffix}` !== voucherNumber) {
+      sqlite.prepare("DELETE FROM voucher_counters WHERE series_id = ? AND financial_year_id = ?").run(s.id, financialYearId);
+      continue;
+    }
+    sqlite.prepare("UPDATE voucher_counters SET last_number = ? WHERE series_id = ? AND financial_year_id = ? AND last_number < ?").run(Number(inner), s.id, financialYearId, Number(inner));
+  }
 }
 
 export interface PostJournalVoucherInput {
@@ -628,6 +664,7 @@ export function postJournalVoucher(db: AppDb, input: PostJournalVoucherInput) {
       if (dup) {
         throw new DuplicateError(`Voucher number "${voucherNumber}" already exists in FY ${fy.label}.`);
       }
+      noteTypedVoucherNumber(tdb, input.businessId, input.voucherType, fy.id, voucherNumber);
     }
 
     const now = new Date().toISOString();
@@ -1467,7 +1504,11 @@ export function getTrialBalance(
     .orderBy(asc(accountGroups.sortOrder), asc(accounts.name))
     .all();
 
-  const sums = db
+  // B4: whole months come from the kept month totals; only the last part-month is read entry by entry.
+  const totals = hasAccountTotals(sqliteOf(db)) ? accountTotalsSql(input.businessId, null, input.asOfDate ?? null) : null;
+  const sums = totals
+    ? (sqliteOf(db).prepare(`SELECT account_id AS accountId, debit_paise - credit_paise AS net FROM ${totals.sql} AS x`).all(...totals.params) as Array<{ accountId: string; net: number }>)
+    : db
     .select({
       accountId: journalLines.accountId,
       net: sql<number>`COALESCE(SUM(${journalLines.debitPaise} - ${journalLines.creditPaise}), 0)`,

@@ -440,6 +440,14 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
       base_qty_milli INTEGER NOT NULL
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_item_pack_unit_stage4 ON item_alt_units (item_id, unit_id)`,
+    // Round 6 B4: the last number given out by each series in each year, so the next number is
+    // read from one row instead of being searched for among every voucher.
+    `CREATE TABLE IF NOT EXISTS voucher_counters (
+      series_id TEXT NOT NULL,
+      financial_year_id TEXT NOT NULL,
+      last_number INTEGER NOT NULL,
+      PRIMARY KEY (series_id, financial_year_id)
+    )`,
     // Stage 4: counter billing
     `CREATE TABLE IF NOT EXISTS counter_held_bills (
       id TEXT PRIMARY KEY NOT NULL,
@@ -545,6 +553,145 @@ export function ensureCustomisationSchema(sqlite: Database.Database): void {
     } catch {
       // Ignore if table does not exist yet
     }
+  }
+  ensureSearchIndex(sqlite);
+  ensureAccountTotals(sqlite);
+}
+
+/**
+ * Round 6 B4: each ledger's total debits and credits for each month, kept in step by the database
+ * itself on every insert, change and delete of a journal line (whichever screen, upload or import
+ * made it). Reports add up whole months from here instead of reading every entry. If the totals
+ * are missing or do not agree with the entries (books made before this existed, or restored from
+ * an older backup) they are rebuilt here.
+ */
+export function ensureAccountTotals(sqlite: Database.Database): void {
+  try {
+    if (!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'journal_lines'").get()) return;
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS account_month_totals (
+        business_id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        month TEXT NOT NULL,
+        debit_paise INTEGER NOT NULL DEFAULT 0,
+        credit_paise INTEGER NOT NULL DEFAULT 0,
+        line_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (business_id, account_id, month)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_account_month_totals_month ON account_month_totals (business_id, month, account_id, debit_paise, credit_paise);
+      CREATE INDEX IF NOT EXISTS idx_journal_biz_date_acc_amt ON journal_lines (business_id, line_date, account_id, debit_paise, credit_paise);
+      CREATE TRIGGER IF NOT EXISTS journal_totals_ai AFTER INSERT ON journal_lines BEGIN
+        INSERT INTO account_month_totals (business_id, account_id, month, debit_paise, credit_paise, line_count)
+        VALUES (NEW.business_id, NEW.account_id, substr(NEW.line_date, 1, 7), NEW.debit_paise, NEW.credit_paise, 1)
+        ON CONFLICT (business_id, account_id, month) DO UPDATE SET
+          debit_paise = debit_paise + excluded.debit_paise, credit_paise = credit_paise + excluded.credit_paise, line_count = line_count + 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS journal_totals_ad AFTER DELETE ON journal_lines BEGIN
+        UPDATE account_month_totals SET debit_paise = debit_paise - OLD.debit_paise, credit_paise = credit_paise - OLD.credit_paise, line_count = line_count - 1
+        WHERE business_id = OLD.business_id AND account_id = OLD.account_id AND month = substr(OLD.line_date, 1, 7);
+      END;
+      CREATE TRIGGER IF NOT EXISTS journal_totals_au AFTER UPDATE OF business_id, account_id, line_date, debit_paise, credit_paise ON journal_lines BEGIN
+        UPDATE account_month_totals SET debit_paise = debit_paise - OLD.debit_paise, credit_paise = credit_paise - OLD.credit_paise, line_count = line_count - 1
+        WHERE business_id = OLD.business_id AND account_id = OLD.account_id AND month = substr(OLD.line_date, 1, 7);
+        INSERT INTO account_month_totals (business_id, account_id, month, debit_paise, credit_paise, line_count)
+        VALUES (NEW.business_id, NEW.account_id, substr(NEW.line_date, 1, 7), NEW.debit_paise, NEW.credit_paise, 1)
+        ON CONFLICT (business_id, account_id, month) DO UPDATE SET
+          debit_paise = debit_paise + excluded.debit_paise, credit_paise = credit_paise + excluded.credit_paise, line_count = line_count + 1;
+      END;`);
+    const real = sqlite.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(debit_paise), 0) AS d, COALESCE(SUM(credit_paise), 0) AS c FROM journal_lines").get() as { n: number; d: number; c: number };
+    const kept = sqlite.prepare("SELECT COALESCE(SUM(line_count), 0) AS n, COALESCE(SUM(debit_paise), 0) AS d, COALESCE(SUM(credit_paise), 0) AS c FROM account_month_totals").get() as { n: number; d: number; c: number };
+    if (real.n === kept.n && real.d === kept.d && real.c === kept.c) return;
+    sqlite.transaction(() => {
+      sqlite.exec(`
+        DELETE FROM account_month_totals;
+        INSERT INTO account_month_totals (business_id, account_id, month, debit_paise, credit_paise, line_count)
+        SELECT business_id, account_id, substr(line_date, 1, 7), SUM(debit_paise), SUM(credit_paise), COUNT(*) FROM journal_lines GROUP BY business_id, account_id, substr(line_date, 1, 7);`);
+    })();
+  } catch {
+    // Without the totals the reports still work: see `hasAccountTotals`.
+  }
+}
+
+/** True when this data file keeps month totals (it always does, unless creating them failed). */
+export function hasAccountTotals(sqlite: Database.Database): boolean {
+  try {
+    return Boolean(sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_month_totals'").get());
+  } catch {
+    return false;
+  }
+}
+
+/** What each kind of record is found by. Kept in one place for the triggers and for a rebuild. */
+const SEARCH_SOURCES = [
+  { kind: "v", table: "vouchers", text: (r: string) => `COALESCE(${r}.voucher_number, '') || ' ' || COALESCE(${r}.narration, '') || ' ' || COALESCE(${r}.party_bill_no, '') || ' ' || COALESCE(${r}.custom_search_text, '')`, cols: "voucher_number, narration, party_bill_no, custom_search_text" },
+  { kind: "p", table: "parties", text: (r: string) => `COALESCE(${r}.name, '') || ' ' || COALESCE(${r}.gstin, '') || ' ' || COALESCE(${r}.city, '') || ' ' || COALESCE(${r}.custom_search_text, '')`, cols: "name, gstin, city, custom_search_text" },
+  { kind: "i", table: "items", text: (r: string) => `COALESCE(${r}.name, '') || ' ' || COALESCE(${r}.sku, '') || ' ' || COALESCE(${r}.hsn_sac, '') || ' ' || COALESCE(${r}.custom_search_text, '')`, cols: "name, sku, hsn_sac, custom_search_text" },
+] as const;
+
+/**
+ * Round 6 B4: the search index. Every voucher, party and item has one row of searchable text in
+ * a full-text table that finds any part of a word (three letters or more) without reading every
+ * record. The database itself keeps it in step on every insert, change and delete, whichever
+ * screen, upload or import made the change. If the index is missing or out of step (books made
+ * before this existed, or restored from an older backup) it is rebuilt here, once.
+ */
+export function ensureSearchIndex(sqlite: Database.Database): void {
+  try {
+    const hasCore = sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('vouchers', 'parties', 'items')").get() as { n: number };
+    if (hasCore.n < 3) return;
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS search_rows (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, UNIQUE (kind, ref))`);
+    // One full-text table for each kind, so looking for a party never wades through vouchers.
+    for (const s of SEARCH_SOURCES) {
+      sqlite.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS search_${s.kind} USING fts5(text, tokenize = 'trigram')`);
+      sqlite.exec(`
+        CREATE TRIGGER IF NOT EXISTS search_${s.table}_ai AFTER INSERT ON ${s.table} BEGIN
+          INSERT OR IGNORE INTO search_rows (kind, ref) VALUES ('${s.kind}', NEW.id);
+          INSERT INTO search_${s.kind} (rowid, text) SELECT id, ${s.text("NEW")} FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS search_${s.table}_au AFTER UPDATE OF ${s.cols} ON ${s.table} BEGIN
+          UPDATE search_${s.kind} SET text = ${s.text("NEW")} WHERE rowid = (SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = NEW.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS search_${s.table}_ad AFTER DELETE ON ${s.table} BEGIN
+          DELETE FROM search_${s.kind} WHERE rowid = (SELECT id FROM search_rows WHERE kind = '${s.kind}' AND ref = OLD.id);
+          DELETE FROM search_rows WHERE kind = '${s.kind}' AND ref = OLD.id;
+        END;`);
+    }
+    const count = (sql: string) => (sqlite.prepare(sql).get() as { n: number }).n;
+    const inStep = SEARCH_SOURCES.every((s) => {
+      const n = count(`SELECT COUNT(*) AS n FROM ${s.table}`);
+      return count(`SELECT COUNT(*) AS n FROM search_rows WHERE kind = '${s.kind}'`) === n && count(`SELECT COUNT(*) AS n FROM search_${s.kind}`) === n;
+    });
+    if (inStep) return;
+    sqlite.transaction(() => {
+      sqlite.exec("DELETE FROM search_rows;");
+      for (const s of SEARCH_SOURCES) {
+        sqlite.exec(`DELETE FROM search_${s.kind}`);
+        sqlite.exec(`INSERT INTO search_rows (kind, ref) SELECT '${s.kind}', id FROM ${s.table}`);
+        sqlite.exec(`INSERT INTO search_${s.kind} (rowid, text) SELECT r.id, ${s.text("x")} FROM search_rows r JOIN ${s.table} x ON x.id = r.ref WHERE r.kind = '${s.kind}'`);
+      }
+    })();
+  } catch {
+    // A data file that cannot hold the index still works: search falls back to reading the records.
+  }
+}
+
+/** The words typed in a search box as a phrase for the search index, or null when they are too short for it. */
+export function searchPhrase(q: string): string | null {
+  const t = q.trim();
+  return [...t].length >= 3 ? `"${t.replace(/"/g, '""')}"` : null;
+}
+
+/** The ids of the records of one kind ("v" vouchers, "p" parties, "i" items) that hold this phrase, newest first. */
+export function searchIds(sqlite: Database.Database, kind: "v" | "p" | "i", phrase: string, limit: number): string[] {
+  return (sqlite.prepare(`SELECT r.ref AS ref FROM search_${kind} t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ? ORDER BY t.rowid DESC LIMIT ?`).all(phrase, limit) as Array<{ ref: string }>).map((r) => r.ref);
+}
+
+/** True when this data file has the search index (it always has, unless creating it failed). */
+export function hasSearchIndex(sqlite: Database.Database): boolean {
+  try {
+    return (sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('search_v', 'search_p', 'search_i')").get() as { n: number }).n === 3;
+  } catch {
+    return false;
   }
 }
 

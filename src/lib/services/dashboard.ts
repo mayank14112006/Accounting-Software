@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { AppDb } from "@/db/index.ts";
+import { hasAccountTotals, type AppDb } from "@/db/index.ts";
 
 export interface DashboardSummary {
   moneyToCollectPaise: number;
@@ -19,6 +19,9 @@ export interface DashboardSummary {
 export function getDashboardSummary(db: AppDb, businessId: string): DashboardSummary {
   const sqlite = (db as unknown as { $client: import("better-sqlite3").Database }).$client;
 
+  // B4: balances are added up from the kept month totals (a few rows for each ledger), not from every entry.
+  const lines = hasAccountTotals(sqlite) ? "account_month_totals" : "journal_lines";
+
   const partyRow = sqlite
     .prepare(
       `
@@ -30,7 +33,7 @@ export function getDashboardSummary(db: AppDb, businessId: string): DashboardSum
             + COALESCE(SUM(j.debit_paise - j.credit_paise), 0) AS net_paise
         FROM parties p
         INNER JOIN accounts a ON a.id = p.account_id
-        LEFT JOIN journal_lines j ON j.business_id = p.business_id AND j.account_id = p.account_id
+        LEFT JOIN ${lines} j ON j.business_id = p.business_id AND j.account_id = p.account_id
         WHERE p.business_id = ? AND p.is_active = 1
         GROUP BY p.id
       )
@@ -63,7 +66,7 @@ export function getDashboardSummary(db: AppDb, businessId: string): DashboardSum
       INNER JOIN account_groups g ON g.id = a.group_id
       LEFT JOIN (
         SELECT account_id, SUM(debit_paise - credit_paise) AS net_paise
-        FROM journal_lines
+        FROM ${lines}
         WHERE business_id = ?
         GROUP BY account_id
       ) j ON j.account_id = a.id

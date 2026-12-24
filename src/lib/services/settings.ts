@@ -4,7 +4,7 @@ import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
 import Papa from "papaparse";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { AppDb } from "@/db/index.ts";
+import { hasSearchIndex, searchIds, searchPhrase, sqliteOf, type AppDb } from "@/db/index.ts";
 import { auditLogs, businesses, periodLocks, settings, users } from "@/db/schema/core.ts";
 import { accounts, parties, vouchers } from "@/db/schema/accounting.ts";
 import { items } from "@/db/schema/inventory.ts";
@@ -47,75 +47,79 @@ export function globalSearch(
     return { parties: [], items: [], vouchers: [], accounts: [] };
   }
 
-  const partyHits = db
-    .select({
-      id: parties.id,
-      name: parties.name,
-      type: parties.type,
-      city: parties.city,
-      gstin: parties.gstin,
-      customSearchText: parties.customSearchText,
-    })
-    .from(parties)
-    .where(eq(parties.businessId, businessId))
-    .all()
-    .filter((p) =>
-      `${p.name} ${p.gstin ?? ""} ${p.city ?? ""} ${p.customSearchText ?? ""}`.toLowerCase().includes(q)
-    )
-    .slice(0, 6)
-    .map((p) => ({
-      id: p.id,
-      name: p.name,
-      subtitle: `${p.type}${p.city ? ` · ${p.city}` : ""}`,
-      href: `/parties/${p.id}`,
-    }));
+  // B4: answered from the search index, so it does not read every record. One or two letters
+  // (too short for the index) are looked for in the records themselves, stopping at the first few found.
+  const sqlite = sqliteOf(db);
+  const phrase = hasSearchIndex(sqlite) ? searchPhrase(q) : null;
+  const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  const marks = (n: number) => Array.from({ length: n }, () => "?").join(", ");
 
-  const itemHits = db
-    .select({
-      id: items.id,
-      name: items.name,
-      sku: items.sku,
-      hsnSac: items.hsnSac,
-      customSearchText: items.customSearchText,
-    })
-    .from(items)
-    .where(eq(items.businessId, businessId))
-    .all()
-    .filter((i) =>
-      `${i.name} ${i.sku ?? ""} ${i.hsnSac ?? ""} ${i.customSearchText ?? ""}`.toLowerCase().includes(q)
-    )
-    .slice(0, 6)
-    .map((i) => ({
-      id: i.id,
-      name: i.name,
-      subtitle: i.hsnSac ? `HSN ${i.hsnSac}` : (i.sku ?? "Item"),
-      href: `/items/${i.id}`,
-    }));
+  const partyIds = phrase ? searchIds(sqlite, "p", phrase, 6) : null;
+  const partyRows = (
+    partyIds
+      ? partyIds.length === 0
+        ? []
+        : sqlite.prepare(`SELECT id, name, type, city FROM parties WHERE id IN (${marks(partyIds.length)}) AND +business_id = ?`).all(...partyIds, businessId)
+      : sqlite
+          .prepare("SELECT id, name, type, city FROM parties WHERE business_id = ? AND (name LIKE ? ESCAPE '\\' OR gstin LIKE ? ESCAPE '\\' OR city LIKE ? ESCAPE '\\' OR custom_search_text LIKE ? ESCAPE '\\') LIMIT 6")
+          .all(businessId, like, like, like, like)
+  ) as Array<{ id: string; name: string; type: string; city: string | null }>;
+  const partyHits = partyRows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    subtitle: `${p.type}${p.city ? ` · ${p.city}` : ""}`,
+    href: `/parties/${p.id}`,
+  }));
 
-  const voucherHits = db
-    .select({
-      id: vouchers.id,
-      voucherNumber: vouchers.voucherNumber,
-      voucherType: vouchers.voucherType,
-      voucherDate: vouchers.voucherDate,
-      narration: vouchers.narration,
-      customSearchText: vouchers.customSearchText,
-    })
-    .from(vouchers)
-    .where(eq(vouchers.businessId, businessId))
-    .orderBy(desc(vouchers.voucherDate))
-    .all()
-    .filter((v) => !scope?.voucherTypes || scope.voucherTypes.includes(v.voucherType))
-    .filter((v) =>
-      `${v.voucherNumber} ${v.narration ?? ""} ${v.customSearchText ?? ""}`.toLowerCase().includes(q)
-    )
-    .slice(0, 6)
-    .map((v) => ({
-      id: v.id,
-      name: v.voucherNumber,
-      subtitle: `${VOUCHER_KIND_WORDS[v.voucherType] ?? "Voucher"} · ${v.voucherDate.slice(8, 10)}/${v.voucherDate.slice(5, 7)}/${v.voucherDate.slice(0, 4)}`,
-      href: `/vouchers/${v.id}`,
-    }));
+  const itemIds = phrase ? searchIds(sqlite, "i", phrase, 6) : null;
+  const itemRows = (
+    itemIds
+      ? itemIds.length === 0
+        ? []
+        : sqlite.prepare(`SELECT id, name, sku, hsn_sac AS hsnSac FROM items WHERE id IN (${marks(itemIds.length)}) AND +business_id = ?`).all(...itemIds, businessId)
+      : sqlite
+          .prepare("SELECT id, name, sku, hsn_sac AS hsnSac FROM items WHERE business_id = ? AND (name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR hsn_sac LIKE ? ESCAPE '\\' OR custom_search_text LIKE ? ESCAPE '\\') LIMIT 6")
+          .all(businessId, like, like, like, like)
+  ) as Array<{ id: string; name: string; sku: string | null; hsnSac: string | null }>;
+  const itemHits = itemRows.map((i) => ({
+    id: i.id,
+    name: i.name,
+    subtitle: i.hsnSac ? `HSN ${i.hsnSac}` : (i.sku ?? "Item"),
+    href: `/items/${i.id}`,
+  }));
+
+  // A person limited to some kinds of voucher is shown only those; more are fetched so six of theirs can be found.
+  const allowedTypes = scope?.voucherTypes ?? null;
+  const voucherIds = phrase ? searchIds(sqlite, "v", phrase, allowedTypes ? 300 : 6) : null;
+  const typeSql = allowedTypes ? (allowedTypes.length > 0 ? ` AND voucher_type IN (${marks(allowedTypes.length)})` : " AND 0") : "";
+  const voucherRows = (
+    voucherIds
+      ? voucherIds.length === 0
+        ? []
+        : sqlite
+            // Looked up by their ids (the "+" keeps the database from walking every voucher of the business), and sorted here.
+            .prepare(`SELECT id, voucher_number AS voucherNumber, voucher_type AS voucherType, voucher_date AS voucherDate, created_at AS createdAt FROM vouchers WHERE id IN (${marks(voucherIds.length)}) AND +business_id = ?${typeSql}`)
+            .all(...voucherIds, businessId, ...(allowedTypes ?? []))
+            .sort((x, y) => {
+              const a = x as { voucherDate: string; createdAt: string };
+              const b = y as { voucherDate: string; createdAt: string };
+              return a.voucherDate === b.voucherDate ? b.createdAt.localeCompare(a.createdAt) : b.voucherDate.localeCompare(a.voucherDate);
+            })
+            .slice(0, 6)
+      : sqlite
+          .prepare(
+            `SELECT id, voucher_number AS voucherNumber, voucher_type AS voucherType, voucher_date AS voucherDate FROM vouchers
+             WHERE business_id = ?${typeSql} AND (voucher_number LIKE ? ESCAPE '\\' OR narration LIKE ? ESCAPE '\\' OR custom_search_text LIKE ? ESCAPE '\\')
+             ORDER BY voucher_date DESC, created_at DESC LIMIT 6`
+          )
+          .all(businessId, ...(allowedTypes ?? []), like, like, like)
+  ) as Array<{ id: string; voucherNumber: string; voucherType: string; voucherDate: string }>;
+  const voucherHits = voucherRows.map((v) => ({
+    id: v.id,
+    name: v.voucherNumber,
+    subtitle: `${VOUCHER_KIND_WORDS[v.voucherType] ?? "Voucher"} · ${v.voucherDate.slice(8, 10)}/${v.voucherDate.slice(5, 7)}/${v.voucherDate.slice(0, 4)}`,
+    href: `/vouchers/${v.id}`,
+  }));
 
   const accountHits = db
     .select({ id: accounts.id, name: accounts.name, code: accounts.code })

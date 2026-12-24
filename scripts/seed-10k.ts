@@ -30,9 +30,17 @@ import {
 } from "../src/db/schema/accounting.ts";
 import { eq, and } from "drizzle-orm";
 
-const TOTAL_PARTIES = 500;
-const TOTAL_ITEMS = 300;
-const TOTAL_VOUCHERS = 10_000;
+// Sizes can be set from outside for the 100,000 and 500,000-voucher measurements:
+//   SEED_VOUCHERS=500000 SEED_PARTIES=20000 SEED_ITEMS=5000
+const envInt = (name: string, fallback: number) => {
+  const n = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const TOTAL_PARTIES = envInt("SEED_PARTIES", 500);
+const TOTAL_ITEMS = envInt("SEED_ITEMS", 300);
+const TOTAL_VOUCHERS = envInt("SEED_VOUCHERS", 10_000);
+const CUSTOMERS = Math.round(TOTAL_PARTIES * 0.7);
+const SUPPLIERS = TOTAL_PARTIES - CUSTOMERS;
 
 function id(prefix: string, n: number) {
   return `${prefix}_b10k_${n}`;
@@ -57,6 +65,8 @@ export function seed10k(dbPath: string): {
   try {
     runMigrations(db);
     seedChartOfAccounts(db, { businessId: DEFAULT_BUSINESS_ID });
+    // A registered business, so the sales that are timed carry GST like the seeded ones.
+    sqlite.prepare("UPDATE businesses SET gstin = '07AAACT1234F1ZT' WHERE id = ?").run(DEFAULT_BUSINESS_ID);
     const businessId = DEFAULT_BUSINESS_ID;
     const biz = db.select().from(businesses).where(eq(businesses.id, businessId)).get()!;
     const fy = db
@@ -140,7 +150,7 @@ export function seed10k(dbPath: string): {
     const tx = sqlite.transaction(() => {
       const partyIds: Array<{ id: string; accountId: string; type: "customer" | "supplier" }> = [];
       for (let i = 1; i <= TOTAL_PARTIES; i++) {
-        const isCust = i <= 350;
+        const isCust = i <= CUSTOMERS;
         const type = isCust ? "customer" : "supplier";
         const pId = id("pty", i);
         const aId = id("acc", i);
@@ -180,12 +190,12 @@ export function seed10k(dbPath: string): {
         const vId = id("vch", i);
 
         // First 600 vouchers are purchases (2 per item) so stock is healthy; rest mix sales/purchase/receipt/payment/journal
-        const mod = i <= 600 ? 0 : i % 10;
+        const mod = i <= TOTAL_ITEMS * 2 ? 0 : i % 10;
         if (mod <= 1) {
           // Purchase
           seqPurch++;
           const it = itemState[(i - 1) % TOTAL_ITEMS]!;
-          const p = partyIds[350 + ((i - 1) % 150)]!;
+          const p = partyIds[CUSTOMERS + ((i - 1) % SUPPLIERS)]!;
           const qtyUnits = 20;
           const qtyMilli = qtyUnits * 1000;
           const taxable = qtyUnits * it.costPaise;
@@ -209,7 +219,7 @@ export function seed10k(dbPath: string): {
           // Sales
           seqSales++;
           const it = itemState[(i - 1) % TOTAL_ITEMS]!;
-          const p = partyIds[(i - 1) % 350]!;
+          const p = partyIds[(i - 1) % CUSTOMERS]!;
           const qtyUnits = 2;
           const qtyMilli = qtyUnits * 1000;
           const taxable = qtyUnits * it.sellPaise;
@@ -234,7 +244,7 @@ export function seed10k(dbPath: string): {
           insertBillRef.run(id("brf", i), businessId, p.id, vId, vNo, vDate, dueDate, "receivable", grand, ts, ts);
         } else if (mod === 7) {
           seqRec++;
-          const p = partyIds[(i - 1) % 350]!;
+          const p = partyIds[(i - 1) % CUSTOMERS]!;
           const amt = 50000;
           const vNo = `RCP/${String(seqRec).padStart(5, "0")}`;
           insertVoucher.run(vId, businessId, fyId, "receipt", vNo, vDate, vDate, p.id, stateCode, amt, amt, 0, 0, amt, `Receipt ${vNo}`, ts, ts);
@@ -242,7 +252,7 @@ export function seed10k(dbPath: string): {
           insertJournal.run(id("jnl", ++jIdCounter), businessId, vId, p.accountId, p.id, vDate, 0, amt, vNo, ts);
         } else if (mod === 8) {
           seqPay++;
-          const p = partyIds[350 + ((i - 1) % 150)]!;
+          const p = partyIds[CUSTOMERS + ((i - 1) % SUPPLIERS)]!;
           const amt = 40000;
           const vNo = `PMT/${String(seqPay).padStart(5, "0")}`;
           insertVoucher.run(vId, businessId, fyId, "payment", vNo, vDate, vDate, p.id, stateCode, amt, amt, 0, 0, amt, `Payment ${vNo}`, ts, ts);

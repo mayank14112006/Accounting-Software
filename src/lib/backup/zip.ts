@@ -29,6 +29,46 @@ export function crc32(buf: Buffer): number {
  * Zero external dependencies.
  */
 export function createZipBuffer(entries: readonly ZipEntry[]): Buffer {
+  return assembleZip(entries.map((e) => ({ name: e.name, rawLength: e.data.length, compressed: zlib.deflateRawSync(e.data), crc: crc32(e.data) })));
+}
+
+/**
+ * The same zip, made without holding up everyone else (Round 6 B4). Packing a large data file in
+ * one go kept every bill save waiting until it was done; here the packing runs off the main
+ * thread and the check sum is worked out a piece at a time, letting other requests through.
+ */
+export async function createZipBufferAsync(entries: readonly ZipEntry[]): Promise<Buffer> {
+  const packed: PackedEntry[] = [];
+  for (const e of entries) {
+    const compressed = await new Promise<Buffer>((resolve, reject) => zlib.deflateRaw(e.data, (err, out) => (err ? reject(err) : resolve(out))));
+    packed.push({ name: e.name, rawLength: e.data.length, compressed, crc: await crc32Gently(e.data) });
+  }
+  return assembleZip(packed);
+}
+
+const nativeCrc32 = (zlib as unknown as { crc32?: (data: Buffer, value?: number) => number }).crc32;
+
+async function crc32Gently(buf: Buffer): Promise<number> {
+  const STEP = 8 * 1024 * 1024;
+  if (buf.length <= STEP) return nativeCrc32 ? nativeCrc32(buf) >>> 0 : crc32(buf);
+  let c = nativeCrc32 ? 0 : 0xffffffff;
+  for (let at = 0; at < buf.length; at += STEP) {
+    const piece = buf.subarray(at, Math.min(buf.length, at + STEP));
+    if (nativeCrc32) c = nativeCrc32(piece, c);
+    else for (let i = 0; i < piece.length; i++) c = CRC_TABLE[(c ^ piece[i]!) & 0xff]! ^ (c >>> 8);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return (nativeCrc32 ? c : c ^ 0xffffffff) >>> 0;
+}
+
+interface PackedEntry {
+  name: string;
+  rawLength: number;
+  compressed: Buffer;
+  crc: number;
+}
+
+function assembleZip(entries: readonly PackedEntry[]): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
@@ -36,9 +76,9 @@ export function createZipBuffer(entries: readonly ZipEntry[]): Buffer {
   for (const entry of entries) {
     const safeName = entry.name.replace(/\\/g, "/").replace(/^\/+/, "");
     const nameBuf = Buffer.from(safeName, "utf8");
-    const raw = entry.data;
-    const compressed = zlib.deflateRawSync(raw);
-    const crc = crc32(raw);
+    const raw = { length: entry.rawLength };
+    const compressed = entry.compressed;
+    const crc = entry.crc;
 
     // Local file header (30 bytes + name)
     const localHeader = Buffer.alloc(30);

@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getControlDb, resolveDbPath, sqliteOf } from "@/db/index.ts";
 import { closeCompanyDbs, companiesDir, flushCompanyDbs, companiesMissingFiles, listCompanyFiles } from "@/lib/companies.ts";
 import { resolveUploadsDir } from "@/lib/services/bank-import.ts";
-import { createZipBuffer, type ZipEntry } from "@/lib/backup/zip.ts";
+import { createZipBufferAsync, type ZipEntry } from "@/lib/backup/zip.ts";
 import { snapshotDataFile } from "@/lib/backup/snapshot.ts";
 import { isProtectedBackup, openProtectedBackup, protectBackup } from "@/lib/backup/protect.ts";
 import { validateAndRestoreBackupZip } from "@/lib/backup/restore.ts";
@@ -49,12 +49,12 @@ async function buildBackupZip(): Promise<Buffer> {
       for (const file of fs.readdirSync(uploadsDir)) {
         const full = path.join(uploadsDir, file);
         if (fs.statSync(full).isFile()) {
-          entries.push({ name: `uploads/${file}`, data: fs.readFileSync(full) });
+          entries.push({ name: `uploads/${file}`, data: await fs.promises.readFile(full) });
         }
       }
     }
 
-    return createZipBuffer(entries);
+    return await createZipBufferAsync(entries);
   }
 }
 

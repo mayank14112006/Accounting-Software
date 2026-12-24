@@ -286,3 +286,176 @@ describe("Round 6 B12: an answer that cannot apply says so", () => {
     }
   });
 });
+
+describe("Round 6 B4: a save does not grow with the number of vouchers", () => {
+  it("the next bill number is kept on hand instead of being searched for among every bill; typed numbers and removed bills are still respected", async () => {
+    const Database = (await import("better-sqlite3")).default;
+    const { createItemVoucher } = await import("./vouchers.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    const proto = Database.prototype as unknown as { prepare: (sql: string) => unknown };
+    const realPrepare = proto.prepare;
+    let scans = 0;
+    proto.prepare = function (this: unknown, sql: string) {
+      if (/MAX\(CAST\(/i.test(sql) && /vouchers/i.test(sql)) scans += 1;
+      return realPrepare.call(this, sql);
+    };
+    try {
+      sqlite.prepare("UPDATE businesses SET negative_stock_policy = 'allow' WHERE id = ?").run(BIZ);
+      const cust = makeParty(db, "Number Customer", "customer");
+      const soap = makeGoods(db, "Number Soap", 1800, 1_000_000);
+      const sell = (extra: Record<string, unknown> = {}) =>
+        createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-22", partyId: cust.id, lines: [{ itemId: soap.id, qtyMilli: 1_000, rateTenK: 500_000, gstRateBps: 1800 }], ...extra }).voucher;
+      expect(sell().voucherNumber).toBe("INV/0001");
+      const afterFirst = scans;
+      expect(sell().voucherNumber).toBe("INV/0002");
+      expect(sell().voucherNumber).toBe("INV/0003");
+      // No search through the bills for the second and third numbers.
+      expect(scans).toBe(afterFirst);
+      // A number typed by hand moves the series on.
+      expect(sell({ voucherNumber: "INV/0050" }).voucherNumber).toBe("INV/0050");
+      expect(sell().voucherNumber).toBe("INV/0051");
+      // A number typed below the last one is taken as it is and skipped later.
+      expect(sell({ voucherNumber: "INV/0053" }).voucherNumber).toBe("INV/0053");
+      expect(sell().voucherNumber).toBe("INV/0054");
+      // Next year starts again at 1.
+      expect(sell({ voucherDate: "2027-04-02", confirmUnusualDate: true }).voucherNumber).toBe("INV/0001");
+      expect(sell().voucherNumber).toBe("INV/0055");
+      assertAllInvariants(db, sqlite);
+    } finally {
+      proto.prepare = realPrepare;
+      cleanup();
+    }
+  });
+
+  it("the overdue-bills check on a save looks only at that customer's bills", () => {
+    const { sqlite, cleanup } = setupTempDb();
+    try {
+      const plan = sqlite
+        .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM bill_references WHERE business_id = ? AND party_id = ? AND +direction = 'receivable' AND status IN ('open', 'partial') AND +due_date < ?")
+        .all("b", "p", "2026-01-01") as Array<{ detail: string }>;
+      expect(plan.map((p) => p.detail).join(" ")).toMatch(/idx_bill_refs_party_status/);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 B4: search uses an index", () => {
+  it("parties, items and vouchers are found by any part of their text, kept up to date on every change, and rebuilt if the index is missing", async () => {
+    const { globalSearch } = await import("./settings.ts");
+    const { createItemVoucher, listVouchersPaged, cancelVoucherWithSettlements } = await import("./vouchers.ts");
+    const { ensureSearchIndex } = await import("@/db/index.ts");
+    const { updateParty } = await import("./parties.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      sqlite.prepare("UPDATE businesses SET negative_stock_policy = 'allow' WHERE id = ?").run(BIZ);
+      const cust = makeParty(db, "Shree Balaji Traders", "customer");
+      const other = makeParty(db, "Verma Kirana Store", "customer");
+      const soap = makeGoods(db, "Lifebuoy Soap 100g", 1800, 1_000_000);
+      const v1 = createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-20", partyId: cust.id, narration: "Diwali hamper order", lines: [{ itemId: soap.id, qtyMilli: 1_000, rateTenK: 500_000, gstRateBps: 1800 }] }).voucher;
+      createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-21", partyId: other.id, lines: [{ itemId: soap.id, qtyMilli: 1_000, rateTenK: 500_000, gstRateBps: 1800 }] });
+      const find = (q: string) => globalSearch(db, BIZ, q);
+      // Any part of the text, in any case.
+      expect(find("alaji").parties.map((p) => p.name)).toEqual(["Shree Balaji Traders"]);
+      expect(find("BUOY").items.map((p) => p.name)).toEqual(["Lifebuoy Soap 100g"]);
+      expect(find("hamper").vouchers.map((p) => p.name)).toEqual([v1.voucherNumber]);
+      expect(find("INV/0002").vouchers).toHaveLength(1);
+      expect(find("inv/").vouchers).toHaveLength(2);
+      expect(find("zzqqxx")).toMatchObject({ parties: [], items: [], vouchers: [] });
+      // One or two letters still work.
+      expect(find("ve").parties.map((p) => p.name)).toEqual(["Verma Kirana Store"]);
+      // The search is answered from the index, not by reading every voucher.
+      const plan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT r.ref FROM search_v t JOIN search_rows r ON r.id = t.rowid WHERE t.text MATCH ? ORDER BY t.rowid DESC LIMIT 6").all('"hamper"') as Array<{ detail: string }>;
+      expect(plan.map((p) => p.detail).join(" ")).toMatch(/VIRTUAL TABLE INDEX/);
+
+      // A change shows at once; the old words stop matching.
+      updateParty(db, BIZ, cust.id, { name: "Shri Ganesh Agencies" } as never);
+      expect(find("ganesh").parties).toHaveLength(1);
+      expect(find("balaji").parties).toHaveLength(0);
+      // The voucher list finds bills by the party's name and by narration.
+      expect(listVouchersPaged(db, BIZ, { search: "ganesh" }).totalCount).toBe(1);
+      expect(listVouchersPaged(db, BIZ, { search: "hamper" }).rows.map((r) => r.id)).toEqual([v1.id]);
+      expect(listVouchersPaged(db, BIZ, { search: "zzqqxx" }).totalCount).toBe(0);
+      // A cancelled bill is still found (it is kept, not deleted).
+      cancelVoucherWithSettlements(db, { businessId: BIZ, voucherId: v1.id, reason: "test" });
+      expect(find("hamper").vouchers).toHaveLength(1);
+
+      // An index that is missing or out of step (books restored from an older backup) rebuilds itself.
+      sqlite.exec("DELETE FROM search_v; DELETE FROM search_p; DELETE FROM search_i; DELETE FROM search_rows;");
+      expect(find("ganesh").parties).toHaveLength(0);
+      ensureSearchIndex(sqlite);
+      expect(find("ganesh").parties).toHaveLength(1);
+      expect(find("hamper").vouchers).toHaveLength(1);
+      expect(find("buoy").items).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Round 6 B4: reports add up whole months instead of every entry", () => {
+  it("the month totals follow every entry, change and cancel, and any period adds up to exactly what the entries say", async () => {
+    const { accountTotalsSql } = await import("../accounting/totals.ts");
+    const { ensureAccountTotals } = await import("@/db/index.ts");
+    const { getProfitAndLoss } = await import("./reports.ts");
+    const { runMixedOperations } = await import("./test-kit.ts");
+    const kit = runMixedOperations({ seed: 4242, count: 150 });
+    try {
+      const direct = (from: string | null, to: string | null) =>
+        kit.sqlite
+          .prepare(`SELECT account_id AS a, SUM(debit_paise) AS d, SUM(credit_paise) AS c FROM journal_lines WHERE business_id = ? AND line_date >= ? AND line_date <= ? GROUP BY account_id ORDER BY account_id`)
+          .all(BIZ, from ?? "0000-00-00", to ?? "9999-99-99");
+      const viaTotals = (from: string | null, to: string | null) => {
+        const t = accountTotalsSql(BIZ, from, to);
+        return kit.sqlite.prepare(`SELECT account_id AS a, debit_paise AS d, credit_paise AS c FROM ${t.sql} AS x ORDER BY account_id`).all(...t.params);
+      };
+      const dates = kit.sqlite.prepare("SELECT MIN(line_date) AS lo, MAX(line_date) AS hi FROM journal_lines").get() as { lo: string; hi: string };
+      expect(dates.lo < dates.hi).toBe(true);
+      const ranges: Array<[string | null, string | null]> = [
+        [null, null], [null, dates.hi], [dates.lo, null], [dates.lo, dates.hi],
+        ["2026-04-01", "2027-03-31"], ["2026-12-01", "2026-12-31"], ["2026-12-05", "2026-12-20"], ["2026-11-15", "2026-12-10"],
+        ["2026-11-01", "2026-12-10"], ["2026-11-15", "2026-12-31"], ["2026-12-15", "2026-12-15"], ["2026-12-31", "2027-01-01"], [null, "2026-12-14"], ["2026-12-14", null],
+        ["2027-01-01", "2026-01-01"],
+      ];
+      for (const [from, to] of ranges) expect(viaTotals(from, to), `${from} to ${to}`).toEqual(direct(from, to));
+      // The report built on it gives the same profit as adding the entries up directly.
+      const pl = getProfitAndLoss(kit.db, BIZ, "2026-11-10", "2026-12-20");
+      const net = kit.sqlite
+        .prepare(`SELECT COALESCE(SUM(CASE WHEN g.nature = 'income' THEN j.credit_paise - j.debit_paise ELSE j.debit_paise - j.credit_paise END * CASE WHEN g.nature = 'income' THEN 1 ELSE -1 END), 0) AS n
+                  FROM journal_lines j JOIN accounts a ON a.id = j.account_id JOIN account_groups g ON g.id = a.group_id
+                  WHERE j.business_id = ? AND g.nature IN ('income', 'expense') AND j.line_date BETWEEN '2026-11-10' AND '2026-12-20'`)
+        .get(BIZ) as { n: number };
+      expect(pl.netProfitPaise).toBe(net.n);
+      // Totals that are missing or wrong (books from an older backup) are rebuilt when the books are opened.
+      kit.sqlite.exec("UPDATE account_month_totals SET debit_paise = debit_paise + 100 WHERE (account_id, month) = (SELECT account_id, month FROM account_month_totals LIMIT 1)");
+      expect(viaTotals(null, null)).not.toEqual(direct(null, null));
+      ensureAccountTotals(kit.sqlite);
+      expect(viaTotals(null, null)).toEqual(direct(null, null));
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Round 6 B4: the backup zip is made without holding everyone up", () => {
+  it("the zip made a piece at a time is the same, readable zip", async () => {
+    const { createZipBuffer, createZipBufferAsync, readZipBuffer } = await import("../backup/zip.ts");
+    const big = Buffer.alloc(20 * 1024 * 1024);
+    for (let i = 0; i < big.length; i += 1) big[i] = (i * 31 + (i >> 8)) & 0xff;
+    const entries = [{ name: "app.db", data: big }, { name: "uploads/a.txt", data: Buffer.from("hello") }, { name: "empty.txt", data: Buffer.alloc(0) }];
+    let ticks = 0;
+    const timer = setInterval(() => { ticks += 1; }, 1);
+    const zip = await createZipBufferAsync(entries);
+    clearInterval(timer);
+    // Other work got a turn while it was being made.
+    expect(ticks).toBeGreaterThan(0);
+    const back = readZipBuffer(zip);
+    expect(back.map((e) => e.name)).toEqual(["app.db", "uploads/a.txt", "empty.txt"]);
+    expect(back[0]!.data.equals(big)).toBe(true);
+    expect(back[1]!.data.toString()).toBe("hello");
+    expect(createZipBuffer(entries.slice(1)).equals(await createZipBufferAsync(entries.slice(1)))).toBe(true);
+  });
+});
