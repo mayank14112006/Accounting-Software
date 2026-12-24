@@ -78,6 +78,22 @@ export function UploadsClient({
   paging,
 }: UploadsClientProps) {
   const router = useRouter();
+
+  // D3: while bills are still being read, keep the reader going and the counts fresh, so a bill
+  // never sits unread just because nobody opened it.
+  const readingId = billQueue ? Object.entries(billQueue.states).find(([, st]) => st === "reading")?.[0] : undefined;
+  React.useEffect(() => {
+    if (!readingId) return;
+    const timer = setInterval(async () => {
+      try {
+        await fetch(`/api/uploads/bills/${readingId}`, { cache: "no-store" });
+      } catch {
+        // tried again on the next tick
+      }
+      router.refresh();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [readingId, router]);
   // The filter and the page are chosen on the server, so the list never holds more than one page.
   const setQueueFilter = (next: "all" | "ready" | "attention" | "failed") => router.push(next === "all" ? "/uploads" : `/uploads?queue=${next}`);
   const shownBatches = initialBatches;

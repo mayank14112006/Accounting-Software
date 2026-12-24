@@ -408,6 +408,16 @@ export function BillReviewClient({
   const prevBatch = queueIdx > 0 ? queueBatches[queueIdx - 1] : null;
   const nextBatch = queueIdx >= 0 && queueIdx < queueBatches.length - 1 ? queueBatches[queueIdx + 1] : null;
 
+  // D3: a bill that is still unread after a minute is said so; the app keeps trying by itself.
+  const stillReading = batch.status === "uploaded" || batch.status === "reading";
+  const [waitedLong, setWaitedLong] = React.useState(false);
+  React.useEffect(() => {
+    setWaitedLong(false);
+    if (!stillReading) return;
+    const t = setTimeout(() => setWaitedLong(true), 60_000);
+    return () => clearTimeout(t);
+  }, [stillReading, batch.id]);
+
   // Poll while background extraction job runs
   React.useEffect(() => {
     if (batch.status !== "uploaded" && batch.status !== "reading") return;
@@ -858,6 +868,13 @@ export function BillReviewClient({
         </div>
       </div>
 
+      {stillReading && !batch.errorMessage && (
+        <div role="status" className="rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2 text-xs">
+          {waitedLong
+            ? "This bill is taking longer than usual to read. The app is still trying and will show it here by itself. You can also press Retry AI reading, or enter the bill by hand below."
+            : "This bill is being read. It will appear here by itself in a few seconds."}
+        </div>
+      )}
       {batch.errorMessage && (
         <div className="rounded-[6px] border border-[#fde68a] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)] flex flex-wrap items-center justify-between gap-2">
           <span>{batch.errorMessage}</span>
