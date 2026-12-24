@@ -1,4 +1,4 @@
-import { printRolesOf } from "./roles.ts";
+import { printRolesOf, usualSalesTitle } from "./roles.ts";
 import { amountInWordsINR, formatBps, formatDateDDMMYYYY, formatINR, formatQty, formatRate } from "../accounting/money.ts";
 import { DEFAULT_VOUCHER_TITLES } from "../customisation/defaults.ts";
 import { parseVoucherMeta } from "../customisation/meta.ts";
@@ -92,7 +92,7 @@ export function buildBillPdf(input: BillPdfInput): Buffer {
   const meta = parseVoucherMeta(v.metadataJson);
   const doc = new PdfDoc();
   // Who issued the bill: us (sales side) or the supplier (a purchase is our record of their bill).
-  const roles = printRolesOf(v, business, party, v.voucherType === "sales" ? "Tax Invoice" : (DEFAULT_VOUCHER_TITLES[v.voucherType] ?? "Bill"), meta.title);
+  const roles = printRolesOf(v, business, party, v.voucherType === "sales" ? (Number(v.cgstTotalPaise ?? 0) + Number(v.sgstTotalPaise ?? 0) + Number(v.igstTotalPaise ?? 0) === 0 ? usualSalesTitle(business) : "Tax Invoice") : (DEFAULT_VOUCHER_TITLES[v.voucherType] ?? "Bill"), meta.title);
   const title = roles.title;
 
   let y = 52;

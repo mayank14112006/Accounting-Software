@@ -89,6 +89,20 @@ function partyPerson(p: RolesParty): PrintPerson {
 }
 
 /**
+ * B11: only a business registered for GST, with its GSTIN entered, may charge GST on what it sells.
+ * Anyone else sells at the plain price.
+ */
+export function chargesNoGstOnSales(business: { gstin?: string | null; gstRegistrationType?: string | null }): boolean {
+  return business.gstRegistrationType === "composition" || business.gstRegistrationType === "unregistered" || !business.gstin?.trim();
+}
+
+/** What a sales bill is called when no title was chosen in Settings. */
+export function usualSalesTitle(business: { gstin?: string | null; gstRegistrationType?: string | null }): string {
+  if (!chargesNoGstOnSales(business)) return "Tax Invoice";
+  return business.gstRegistrationType === "composition" ? "Bill of Supply" : "Invoice";
+}
+
+/**
  * @param usualTitle the heading this print path uses for a document we issue (for example "Tax Invoice")
  * @param chosenTitle the title saved with the voucher from Settings > Customise, if any
  */

@@ -1,6 +1,6 @@
 "use client";
 
-import { printRolesOf } from "@/lib/print/roles";
+import { printRolesOf, usualSalesTitle } from "@/lib/print/roles";
 import * as React from "react";
 import { en } from "@/lib/i18n/en";
 import { amountInWordsINR, formatBps, formatDateDDMMYYYY, formatINR } from "@/lib/accounting/money";
@@ -161,7 +161,9 @@ export function InvoiceSheet({
       ? en.vouchers.types.bill_of_supply
       : voucher.voucherType === "credit_note"
         ? en.vouchers.types.credit_note
-        : en.vouchers.detail.taxInvoice,
+        : voucher.cgstTotalPaise + voucher.sgstTotalPaise + voucher.igstTotalPaise === 0
+          ? usualSalesTitle(business)
+          : en.vouchers.detail.taxInvoice,
     meta.title
   );
   const title = roles.title;

@@ -74,3 +74,34 @@ describe("Round 6 B2: Cash does not go below zero without a word", () => {
     }
   });
 });
+
+describe("Round 6 B11: a business with no GSTIN does not charge GST", () => {
+  it("a sale by a business with no GSTIN carries no tax and is not called a tax invoice; with a GSTIN it is taxed as before", async () => {
+    const { createItemVoucher } = await import("./vouchers.ts");
+    const { makeGoods, makeParty } = await import("./test-kit.ts");
+    const { chargesNoGstOnSales, usualSalesTitle } = await import("../print/roles.ts");
+    const { db, sqlite, cleanup } = setupTempDb();
+    try {
+      const gstin = (sqlite.prepare("SELECT gstin FROM businesses WHERE id = ?").get(BIZ) as { gstin: string }).gstin;
+      sqlite.prepare("UPDATE businesses SET gstin = NULL WHERE id = ?").run(BIZ);
+      const cust = makeParty(db, "Plain Customer", "customer");
+      const soap = makeGoods(db, "Plain Soap", 1800, 100_000);
+      const sell = () => createItemVoucher(db, { businessId: BIZ, voucherType: "sales", voucherDate: "2026-12-22", partyId: cust.id, lines: [{ itemId: soap.id, qtyMilli: 2_000, rateTenK: 500_000, gstRateBps: 1800 }] }).voucher;
+      const plain = sell();
+      expect(plain.grandTotalPaise).toBe(10_000);
+      expect(plain.cgstTotalPaise + plain.sgstTotalPaise + plain.igstTotalPaise).toBe(0);
+      expect(chargesNoGstOnSales({ gstin: null, gstRegistrationType: "regular" })).toBe(true);
+      expect(usualSalesTitle({ gstin: null, gstRegistrationType: "regular" })).toBe("Invoice");
+      expect(usualSalesTitle({ gstin: null, gstRegistrationType: "composition" })).toBe("Bill of Supply");
+      expect(usualSalesTitle({ gstin, gstRegistrationType: "regular" })).toBe("Tax Invoice");
+
+      sqlite.prepare("UPDATE businesses SET gstin = ? WHERE id = ?").run(gstin, BIZ);
+      const taxed = sell();
+      expect(taxed.grandTotalPaise).toBe(11_800);
+      expect(taxed.cgstTotalPaise).toBe(900);
+      assertAllInvariants(db, sqlite);
+    } finally {
+      cleanup();
+    }
+  });
+});

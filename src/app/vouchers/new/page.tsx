@@ -1,3 +1,5 @@
+import { chargesNoGstOnSales } from "@/lib/print/roles";
+import { getBusinessProfile } from "@/lib/services/settings";
 import { getDb } from "@/db/index.ts";
 import { pageActor } from "@/lib/request-context.ts";
 import { can, maySeeCosts, permissionForTradeSide, permissionForVoucherType } from "@/lib/permissions.ts";
@@ -111,6 +113,7 @@ export default async function NewVoucherPage({
       pricingEnabled={hasPricingRules(db, businessId) || hasPackUnits}
       godowns={listGodowns(db, businessId).map((g) => g.name)}
       businessStateCode={stateCode}
+      noGstOnSales={chargesNoGstOnSales(getBusinessProfile(db, businessId))}
       parties={parties}
       items={shownItems}
       accounts={accounts}

@@ -73,6 +73,7 @@ import {
 import { assertNoExpiredBatchSold, assertStockDepth } from "./batch-guard.ts";
 import { getFeatureSwitches } from "./customisation.ts";
 import { assertCashNotBelowZero } from "./cash-guard.ts";
+import { chargesNoGstOnSales } from "../print/roles.ts";
 
 export interface VoucherLineInput {
   itemId?: string | null;
@@ -309,7 +310,7 @@ export function createItemVoucher(
     const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
     // B11: on a sale under reverse charge the customer pays the tax to the government, so none is charged on the bill.
     const isTaxExemptDoc =
-      input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition" || ((input.voucherType === "sales" || input.voucherType === "credit_note") && Boolean(input.isReverseCharge));
+      input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition" || ((input.voucherType === "sales" || input.voucherType === "credit_note") && (Boolean(input.isReverseCharge) || chargesNoGstOnSales(biz)));
     const isReverseCharge =
       (input.voucherType === "purchase" || input.voucherType === "debit_note") &&
       Boolean(input.isReverseCharge);
@@ -1999,7 +2000,7 @@ export function previewItemVoucherWarnings(
   const placeOfSupply = input.placeOfSupplyStateCode ?? party.stateCode ?? biz.stateCode;
   const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
   const isTaxExemptDoc =
-    input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition";
+    input.voucherType === "bill_of_supply" || biz.gstRegistrationType === "composition" || chargesNoGstOnSales(biz);
 
   const lineChecks: Array<{
     itemName: string;
@@ -2258,7 +2259,7 @@ export function editPostedVoucher(
 
       const placeOfSupply = input.placeOfSupplyStateCode ?? existing.placeOfSupplyStateCode ?? party.stateCode ?? biz.stateCode;
       const isInterstate = isInterstateSupply(biz.stateCode, placeOfSupply);
-      const isTaxExemptDoc = vType === "bill_of_supply" || biz.gstRegistrationType === "composition";
+      const isTaxExemptDoc = vType === "bill_of_supply" || biz.gstRegistrationType === "composition" || ((vType === "sales" || vType === "credit_note") && chargesNoGstOnSales(biz));
       const isReverseCharge = (vType === "purchase" || vType === "debit_note") && Boolean(input.isReverseCharge ?? existing.isReverseCharge === 1);
 
       const computedLines = linesInput.map((line, idx) => {

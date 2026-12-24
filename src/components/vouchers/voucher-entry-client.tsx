@@ -192,6 +192,8 @@ interface EditVoucherSeed {
 interface VoucherEntryClientProps {
   initialType: VoucherType;
   businessStateCode: string;
+  /** The business has no GSTIN or is under composition, so its sales carry no GST. */
+  noGstOnSales?: boolean;
   parties: PartyOption[];
   items: ItemOption[];
   accounts: AccountOption[];
@@ -385,6 +387,7 @@ function makeJournalLine(): JournalDraft {
 export function VoucherEntryClient({
   initialType,
   businessStateCode,
+  noGstOnSales,
   parties,
   items,
   accounts,
@@ -414,7 +417,9 @@ export function VoucherEntryClient({
   // A saved bill keeps everything it was entered with, whatever is switched off today.
   const gstOn = storedMeta ? true : features.gst;
   const discountsOn = storedMeta ? true : features.discounts;
-  const isTaxExemptDoc = voucherType === "bill_of_supply";
+  // B11: a business with no GSTIN (or under composition) charges no GST on what it sells.
+  const noGstHere = Boolean(noGstOnSales) && !storedMeta && (voucherType === "sales" || voucherType === "credit_note");
+  const isTaxExemptDoc = voucherType === "bill_of_supply" || noGstHere;
   const headerDefs = React.useMemo(
     () => mergeFieldDefs(typeConfig.headerFields, storedMeta ? storedMeta.headerFields : null),
     [typeConfig, storedMeta]

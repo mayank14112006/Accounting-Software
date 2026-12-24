@@ -1,3 +1,5 @@
+import { chargesNoGstOnSales } from "@/lib/print/roles";
+import { getBusinessProfile } from "@/lib/services/settings";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/index.ts";
 import { ensureDefaultWorkspace } from "@/lib/accounting/engine.ts";
@@ -24,6 +26,7 @@ export default function CounterPage() {
       initialHeld={listHeldBills(db, businessId)}
       initialSummary={getCounterDaySummary(db, businessId, today)}
       moneyAccounts={moneyAccounts}
+      noGst={chargesNoGstOnSales(getBusinessProfile(db, businessId))}
     />
   );
 }

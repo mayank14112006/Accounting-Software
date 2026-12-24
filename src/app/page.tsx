@@ -229,7 +229,7 @@ export default async function HomePage() {
                       <CardContent className="p-3">
                         <div className="text-xs text-[var(--color-muted-foreground)]">{c.label}</div>
                         <div className="mt-1 flex items-baseline justify-between gap-2">
-                          <span className="text-lg font-semibold tabular-nums">{c.count.toLocaleString("en-IN")}</span>
+                          {c.note ? <span className="text-sm">{c.note}</span> : <span className="text-lg font-semibold tabular-nums">{c.count.toLocaleString("en-IN")}</span>}
                           {c.amountPaise !== null && <span className="text-xs tabular-nums text-[var(--color-muted-foreground)]">{formatINR(c.amountPaise)}</span>}
                         </div>
                       </CardContent>

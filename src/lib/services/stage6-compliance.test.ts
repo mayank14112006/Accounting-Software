@@ -192,6 +192,7 @@ describe("Stage 6 compliance", () => {
         lines: [{ itemId: item.id, hsnSac: "7306", description: "Steel Pipe", qtyMilli: 25_000, rateTenK: 4_000_000, gstRateBps: 1800, discountPaise: 50_000 }],
       }).voucher;
 
+      sqlite.prepare("UPDATE businesses SET gstin = NULL WHERE id = ?").run(BIZ);
       expect(() => buildEInvoiceJson(db, BIZ, v.id)).toThrow("Your GSTIN (Settings > Business Profile) is needed for this file. Fill it in and try again.");
       setBusiness(sqlite);
       expect(() => buildEInvoiceJson(db, BIZ, v.id)).toThrow(/The PIN code of Mumbai Buyer is needed/);

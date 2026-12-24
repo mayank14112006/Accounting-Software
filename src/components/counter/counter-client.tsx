@@ -51,7 +51,10 @@ export function CounterClient({
   initialHeld,
   initialSummary,
   moneyAccounts,
+  noGst,
 }: {
+  /** The business has no GSTIN or is under composition, so counter bills carry no GST. */
+  noGst?: boolean;
   today: string;
   initialSettings: CounterSettings;
   initialHeld: HeldBill[];
@@ -90,7 +93,7 @@ export function CounterClient({
       return computeLineGst({
         qtyMilli: Math.max(0, parseQtyToMilli(l.qty || "0")),
         rateTenK: Math.max(0, parseRateToTenK(l.rate || "0")),
-        gstRateBps: l.gstRateBps,
+        gstRateBps: noGst ? 0 : l.gstRateBps,
         isTaxInclusive: l.isTaxInclusive,
         isInterstate: false,
       });

@@ -1,3 +1,5 @@
+import { chargesNoGstOnSales } from "@/lib/print/roles";
+import { getBusinessProfile } from "@/lib/services/settings";
 import { notFound, redirect } from "next/navigation";
 import { pageActor } from "@/lib/request-context.ts";
 import { maySeeCosts, voucherChangeRefusal } from "@/lib/permissions.ts";
@@ -101,6 +103,7 @@ export default async function EditVoucherPage({
       initialCostCentreId={costCentresOn ? (currentCentre?.id ?? null) : null}
       initialType={detail.voucher.voucherType as VoucherType}
       businessStateCode={stateCode}
+      noGstOnSales={chargesNoGstOnSales(getBusinessProfile(db, businessId))}
       parties={partiesBase}
       items={seeCosts ? itemsBase : itemsBase.map((i) => ({ ...i, purchaseRateTenK: 0, avgCostTenK: 0, stockValuePaise: 0 }))}
       accounts={accounts}

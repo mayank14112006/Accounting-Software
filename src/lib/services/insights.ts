@@ -126,6 +126,8 @@ export interface TodoCard {
   count: number;
   amountPaise: number | null;
   href: string;
+  /** A card that says something rather than counts something. */
+  note?: string;
 }
 
 /** Things waiting for the user. Only cards with something in them are returned. */
@@ -133,6 +135,11 @@ export function getTodoCards(db: AppDb, businessId: string, today: string): Todo
   const sqlite = sqliteOf(db);
   const features = getFeatureSwitches(db, businessId);
   const cards: TodoCard[] = [];
+  // B11: a registered business that has not typed its GSTIN in sells without GST until it does.
+  const biz = sqlite.prepare("SELECT gstin, gst_registration_type AS reg FROM businesses WHERE id = ?").get(businessId) as { gstin: string | null; reg: string } | undefined;
+  if (biz && biz.reg === "regular" && !biz.gstin?.trim() && features.gst) {
+    cards.push({ key: "no_gstin", label: "GSTIN not entered", count: 0, amountPaise: null, href: "/settings", note: "Your bills carry no GST until you add it." });
+  }
   const bills = (direction: "receivable" | "payable") =>
     sqlite
       .prepare(

@@ -26,6 +26,7 @@ import {
 } from "./vouchers.ts";
 import { createBankAccount, parseBankRowMeta, postConfirmedBankRows } from "./bank-import.ts";
 import { getProfitAndLoss } from "./reports.ts";
+import { computeGstinCheckDigit } from "../accounting/gst.ts";
 
 export const BIZ = DEFAULT_BUSINESS_ID;
 
@@ -35,6 +36,9 @@ export function setupTempDb(prefix = "acc-stage-test-") {
   const { sqlite, db } = createDatabase(dbPath);
   runMigrations(db);
   seedChartOfAccounts(db, { businessId: BIZ, referenceDate: new Date("2026-12-21T00:00:00Z") });
+  // The test business is registered for GST (a business with no GSTIN charges none: Round 6 B11).
+  const gstinBody = "07AAACT1234F1Z";
+  sqlite.prepare("UPDATE businesses SET gstin = ? WHERE id = ?").run(gstinBody + computeGstinCheckDigit(gstinBody), BIZ);
   return {
     db,
     sqlite,

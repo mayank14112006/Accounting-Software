@@ -54,6 +54,8 @@ function setupTempDb() {
     businessId: DEFAULT_BUSINESS_ID,
     referenceDate: new Date("2026-12-21T00:00:00Z"),
   });
+  // The test business is registered for GST (a business with no GSTIN charges none: Round 6 B11).
+  sqlite.prepare("UPDATE businesses SET gstin = '07AAACT1234F1Z' || ?").run("T");
   return {
     db,
     sqlite,

@@ -1,6 +1,6 @@
 "use client";
 
-import { printRolesOf } from "@/lib/print/roles";
+import { printRolesOf, usualSalesTitle } from "@/lib/print/roles";
 import { upiAmountForPrint } from "@/lib/print/template";
 import * as React from "react";
 import Link from "next/link";
@@ -250,7 +250,9 @@ export function InvoicePrintClient({
       ? en.vouchers.types.bill_of_supply
       : voucher.voucherType === "credit_note"
         ? en.vouchers.types.credit_note
-        : en.vouchers.detail.taxInvoice,
+        : voucher.cgstTotalPaise + voucher.sgstTotalPaise + voucher.igstTotalPaise === 0
+          ? usualSalesTitle(business)
+          : en.vouchers.detail.taxInvoice,
     meta.title
   );
   const title = roles.title;
