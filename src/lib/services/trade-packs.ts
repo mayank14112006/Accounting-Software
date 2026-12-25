@@ -5,6 +5,8 @@ import { BUILTIN_ENTRY_COLUMNS, FEATURE_SWITCH_META, type CustomFieldLevel, type
 import { createCustomField, getEntryColumns, getFeatureSwitches, getVoucherBehaviour, listCustomFields, saveEntryColumns, saveFeatureSwitches, saveVoucherBehaviour } from "./customisation.ts";
 import { createUnit } from "./masters.ts";
 import { createPrintTemplate, listPrintTemplates } from "./print-templates.ts";
+import { jobLabel } from "../customisation/field-jobs.ts";
+import { setFieldJob, type FieldJobInput } from "./tracked-fields.ts";
 
 /**
  * Stage 10: trade packs. A pack is a ready-made set-up for one kind of business: it switches on
@@ -23,6 +25,8 @@ interface PackField {
   voucherTypes?: VoucherType[];
   showInPrint?: boolean;
   useInQtyFormula?: boolean;
+  /** What the field does for stock (a tracked field). A pack only gives fields jobs; it adds no code of its own. */
+  job?: FieldJobInput;
 }
 
 export interface TradePack {
@@ -59,6 +63,7 @@ export const TRADE_PACKS: TradePack[] = [
       { level: "item", key: "manufacturer", label: "Manufacturer", type: "text" },
       { level: "item", key: "pack_size", label: "Pack (for example 10 tablets in a strip)", type: "text" },
       { level: "party", key: "drug_licence_no", label: "Drug licence no.", type: "text" },
+      { level: "voucher_line", key: "rack", label: "Rack", type: "select", options: ["Counter", "Rack A", "Rack B", "Fridge"], voucherTypes: ["sales", "purchase"], job: { job: "place" } },
       { level: "voucher_header", key: "doctor_name", label: "Doctor's name", type: "text", voucherTypes: ["sales"], showInPrint: true },
       { level: "voucher_header", key: "patient_name", label: "Patient's name", type: "text", voucherTypes: ["sales"], showInPrint: true },
     ],
@@ -172,6 +177,169 @@ export const TRADE_PACKS: TradePack[] = [
   },
 ];
 
+
+/** Lines of the two kinds of bill a tracked field is typed on. */
+const BOTH: VoucherType[] = ["sales", "purchase", "credit_note", "debit_note"];
+const group = (...groups: string[]) => ({ mode: "groups" as const, groups });
+const plainPack = (p: Pick<TradePack, "key" | "name" | "forWhom" | "fields" | "nextSteps"> & Partial<TradePack>): TradePack => ({
+  features: { stock: true },
+  units: [],
+  columns: {},
+  printTemplateName: `${p.name} bill`,
+  ...p,
+});
+
+/**
+ * Tracked-field packs. Each one only switches on fields with jobs (see accounting/tracked.ts);
+ * none has code of its own. A field that numbers or sorts stock applies to one item group, so
+ * the same company can sell other things by plain quantity.
+ */
+const TRACKED_PACKS: TradePack[] = [
+  plainPack({
+    key: "mobiles",
+    name: "Mobiles and electronics",
+    forWhom: "Mobile phone, laptop and electronics shops",
+    fields: [
+      { level: "voucher_line", key: "imei", label: "IMEI / Serial no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "piece", applies: group("Mobiles") } },
+      { level: "voucher_line", key: "colour", label: "Colour", type: "select", options: ["Black", "White", "Blue", "Silver", "Gold", "Green", "Red", "Grey"], voucherTypes: BOTH, showInPrint: true, job: { job: "kind", applies: group("Mobiles") } },
+      { level: "voucher_line", key: "warranty_until", label: "Warranty until", type: "date", voucherTypes: ["sales"], showInPrint: true },
+    ],
+    nextSteps: [
+      "Open each phone or gadget under Items and set its item group to Mobiles. Covers, chargers and other things without numbers stay as they are.",
+      "Enter the phones you already have from each item's page: Adjust stock, with one IMEI on each line.",
+      "Add or remove colours under Settings > Customise > Your fields.",
+    ],
+  }),
+  plainPack({
+    key: "garments",
+    name: "Garments and footwear",
+    forWhom: "Readymade garment and shoe shops",
+    fields: [
+      { level: "voucher_line", key: "size", label: "Size", type: "select", options: ["XS", "S", "M", "L", "XL", "XXL", "6", "7", "8", "9", "10", "11"], voucherTypes: BOTH, showInPrint: true, job: { job: "kind", applies: group("Garments", "Footwear") } },
+      { level: "voucher_line", key: "colour", label: "Colour", type: "select", options: ["Black", "White", "Blue", "Red", "Green", "Yellow", "Grey", "Brown", "Pink"], voucherTypes: BOTH, showInPrint: true, job: { job: "kind", applies: group("Garments", "Footwear") } },
+    ],
+    nextSteps: [
+      "Set the item group of each design to Garments or Footwear under Items. Its stock is then kept for each size and colour.",
+      "Change the lists of sizes and colours under Settings > Customise > Your fields.",
+      "Enter what you have from each item's page: Adjust stock, once for each size and colour.",
+    ],
+  }),
+  plainPack({
+    key: "steel",
+    name: "Steel, pipes, tiles and plywood",
+    forWhom: "Traders who sell by pieces and length, and keep stock by heat or lot",
+    fields: [
+      { level: "voucher_line", key: "pieces", label: "Pieces", type: "number", defaultValue: "1", voucherTypes: BOTH, showInPrint: true, useInQtyFormula: true },
+      { level: "voucher_line", key: "length", label: "Length", type: "number", defaultValue: "1", voucherTypes: BOTH, showInPrint: true, useInQtyFormula: true },
+      { level: "voucher_line", key: "heat_no", label: "Heat / lot no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "lot" } },
+      { level: "voucher_line", key: "weight", label: "Weight", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure" } },
+    ],
+    qtyFormula: { voucherTypes: ["sales", "purchase"], formula: "pieces * length", inWords: "quantity = pieces x length" },
+    nextSteps: [
+      "Type the heat or lot number on each purchase line; a sale then names the heat it is cut from.",
+      "Type the weight on each line. The reports show quantity and weight side by side.",
+    ],
+  }),
+  plainPack({
+    key: "cloth",
+    name: "Cloth",
+    forWhom: "Cloth merchants who keep stock by roll or than",
+    fields: [
+      { level: "voucher_line", key: "roll_no", label: "Roll / than no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "lot" } },
+      { level: "voucher_line", key: "metres", label: "Metres", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure" } },
+    ],
+    nextSteps: ["Type the roll number and its metres on each purchase line. A sale names the roll it is cut from and the metres cut."],
+  }),
+  plainPack({
+    key: "jewellery",
+    name: "Jewellery",
+    forWhom: "Jewellers who tag every piece",
+    fields: [
+      { level: "voucher_line", key: "tag_no", label: "Tag no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "piece", uniqueAcrossItems: true, applies: group("Jewellery") } },
+      { level: "voucher_line", key: "purity", label: "Purity", type: "select", options: ["24K", "22K", "18K", "14K", "Silver 925"], voucherTypes: BOTH, showInPrint: true, job: { job: "kind", applies: group("Jewellery") } },
+      { level: "voucher_line", key: "gross_weight", label: "Gross weight", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure", applies: group("Jewellery") } },
+      { level: "voucher_line", key: "net_weight", label: "Net weight", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure", applies: group("Jewellery") } },
+    ],
+    nextSteps: [
+      "Set the item group of each kind of ornament to Jewellery under Items.",
+      "Enter each tagged piece on its own line, with its tag number, purity and weights.",
+    ],
+  }),
+  plainPack({
+    key: "vehicles",
+    name: "Vehicles",
+    forWhom: "Two-wheeler and car dealers",
+    fields: [
+      { level: "voucher_line", key: "chassis_no", label: "Chassis no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "piece", uniqueAcrossItems: true, applies: group("Vehicles") } },
+      { level: "voucher_line", key: "engine_no", label: "Engine no.", type: "text", voucherTypes: BOTH, showInPrint: true },
+      { level: "voucher_line", key: "colour", label: "Colour", type: "select", options: ["Black", "White", "Red", "Blue", "Silver", "Grey"], voucherTypes: BOTH, showInPrint: true, job: { job: "kind", applies: group("Vehicles") } },
+    ],
+    nextSteps: [
+      "Set the item group of each model to Vehicles under Items.",
+      "Each vehicle is one line with its chassis number, engine number and colour. The chassis number is what the stock is kept by.",
+    ],
+  }),
+  plainPack({
+    key: "autoparts",
+    name: "Auto parts and hardware",
+    forWhom: "Spare parts and hardware shops with racks",
+    features: { stock: true },
+    fields: [
+      { level: "voucher_line", key: "part_no", label: "Part no.", type: "text", voucherTypes: BOTH, showInPrint: true },
+      { level: "voucher_line", key: "rack", label: "Rack", type: "select", options: ["Counter", "Rack A", "Rack B", "Rack C", "Store"], voucherTypes: BOTH, job: { job: "place" } },
+    ],
+    nextSteps: ["Change the list of racks under Settings > Customise > Your fields. Stock with no rack named is taken as at the first one."],
+  }),
+  plainPack({
+    key: "grain",
+    name: "Grain and FMCG wholesale",
+    forWhom: "Grain merchants and wholesalers who keep lots in godowns",
+    features: { stock: true, godowns: true },
+    fields: [
+      { level: "voucher_line", key: "lot_no", label: "Lot", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "lot", hasExpiry: true } },
+      { level: "voucher_line", key: "bags", label: "Bags", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure" } },
+      { level: "voucher_line", key: "weight", label: "Weight", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure" } },
+    ],
+    nextSteps: [
+      "Add your godowns under Items > Godowns. The Godown column on a bill line says where the stock is.",
+      "Type the lot, bags and weight on each purchase line; a sale names the lot.",
+    ],
+  }),
+  plainPack({
+    key: "transport",
+    name: "Transport",
+    forWhom: "Transporters who bill against GR (bilty) numbers",
+    features: { stock: false },
+    fields: [
+      { level: "voucher_line", key: "gr_no", label: "GR no.", type: "text", voucherTypes: ["sales"], showInPrint: true, job: { job: "issued" } },
+      { level: "voucher_line", key: "vehicle_no", label: "Vehicle no.", type: "text", voucherTypes: ["sales"], showInPrint: true },
+      { level: "voucher_line", key: "from_place", label: "From", type: "text", voucherTypes: ["sales"], showInPrint: true },
+      { level: "voucher_line", key: "to_place", label: "To", type: "text", voucherTypes: ["sales"], showInPrint: true },
+      { level: "voucher_line", key: "charged_weight", label: "Charged weight", type: "number", defaultValue: "1", voucherTypes: ["sales"], showInPrint: true, useInQtyFormula: true },
+    ],
+    qtyFormula: { voucherTypes: ["sales"], formula: "charged_weight", inWords: "quantity = charged weight" },
+    nextSteps: [
+      "Add Freight as an item of the kind \"service\" with its SAC code.",
+      "Enter each GR in the register as it is made: Reports > Tracked Fields > Not yet billed. A bill can then use only a GR that is in the register, and only once.",
+    ],
+  }),
+  plainPack({
+    key: "jobwork",
+    name: "Job work and repairs",
+    forWhom: "Workshops, service centres and repair shops",
+    features: { stock: true },
+    fields: [
+      { level: "voucher_line", key: "job_card_no", label: "Job card no.", type: "text", voucherTypes: ["sales"], showInPrint: true, job: { job: "issued" } },
+      { level: "voucher_line", key: "customer_item_serial", label: "Customer's item serial", type: "text", voucherTypes: ["sales"], showInPrint: true },
+    ],
+    nextSteps: [
+      "Enter each job card in the register when the work comes in: Reports > Tracked Fields > Not yet billed shows the jobs still to be billed, with their age.",
+      "Add each kind of work as an item of the kind \"service\".",
+    ],
+  }),
+];
+TRADE_PACKS.push(...TRACKED_PACKS);
+
 export interface PackStep {
   /** What the step sets up, in plain words. */
   label: string;
@@ -241,7 +409,7 @@ function walk(db: AppDb, businessId: string, pack: TradePack, apply: boolean): P
   const existing = listCustomFields(db, businessId, { includeInactive: true });
   const addedFieldColumns = new Set<string>();
   for (const f of pack.fields) {
-    const label = `Field "${f.label}" on each ${LEVEL_NAMES[f.level]}`;
+    const label = `Field "${f.label}" on each ${LEVEL_NAMES[f.level]}${f.job ? ` (${jobLabel(f.job.job).toLowerCase()}${f.job.applies?.mode === "groups" ? `, for items in the group ${(f.job.applies.groups ?? []).join(" or ")}` : ""})` : ""}`;
     if (existing.some((e) => e.level === f.level && e.fieldKey === f.key)) steps.push({ label, state: "there" });
     else {
       steps.push({ label, state: "new" });
@@ -258,6 +426,10 @@ function walk(db: AppDb, businessId: string, pack: TradePack, apply: boolean): P
           showInPrint: f.showInPrint ?? false,
           useInQtyFormula: f.useInQtyFormula ?? false,
         });
+        if (f.job && f.level === "voucher_line") {
+          const made = listCustomFields(db, businessId, { includeInactive: true }).find((e) => e.level === "voucher_line" && e.fieldKey === f.key);
+          if (made) setFieldJob(db, businessId, made.id, { ...f.job, options: f.job.options ?? f.options });
+        }
       }
     }
   }

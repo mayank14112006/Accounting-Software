@@ -498,3 +498,60 @@ describe("Tracked fields: seeing it", () => {
     }
   });
 });
+
+describe("Tracked fields: ready-made packs", () => {
+  it("each pack only switches on fields with jobs; after one press a mobile shop sells by IMEI and a transporter bills against the GR register", async () => {
+    const { TRADE_PACKS, applyTradePack } = await import("./trade-packs.ts");
+    const wanted: Record<string, Array<[string, string]>> = {
+      mobiles: [["imei", "piece"], ["colour", "kind"]],
+      pharma: [["rack", "place"]],
+      garments: [["size", "kind"], ["colour", "kind"]],
+      steel: [["heat_no", "lot"], ["weight", "measure"]],
+      cloth: [["roll_no", "lot"], ["metres", "measure"]],
+      jewellery: [["tag_no", "piece"], ["purity", "kind"], ["gross_weight", "measure"], ["net_weight", "measure"]],
+      vehicles: [["chassis_no", "piece"], ["colour", "kind"]],
+      autoparts: [["rack", "place"]],
+      grain: [["lot_no", "lot"], ["bags", "measure"], ["weight", "measure"]],
+      transport: [["gr_no", "issued"]],
+      jobwork: [["job_card_no", "issued"]],
+    };
+    for (const [key, fields] of Object.entries(wanted)) {
+      const kit = setupTempDb();
+      try {
+        expect(TRADE_PACKS.some((p) => p.key === key), key).toBe(true);
+        applyTradePack(kit.db, BIZ, key, "2026-12-20");
+        const jobs = listFieldJobs(kit.db, BIZ);
+        for (const [fieldKey, job] of fields) expect(jobs.find((j) => j.fieldKey === fieldKey)?.job, `${key}: ${fieldKey}`).toBe(job);
+        // Applying it again adds nothing and changes nothing.
+        expect(applyTradePack(kit.db, BIZ, key, "2026-12-21").added).toBe(0);
+        assertAllInvariants(kit.db, kit.sqlite);
+      } finally {
+        kit.cleanup();
+      }
+    }
+
+    const kit = setupTempDb();
+    try {
+      applyTradePack(kit.db, BIZ, "mobiles", "2026-12-20");
+      applyTradePack(kit.db, BIZ, "transport", "2026-12-20");
+      const phone = makeGoods(kit.db, "Pack Phone", 1800, 0);
+      const cover = makeGoods(kit.db, "Pack Cover", 1800, 10_000);
+      setItemTracking(kit.db, BIZ, phone.id, { group: "Mobiles" });
+      const { bill } = shop(kit);
+      bill("purchase", phone.id, 2_000, { imei: "350000000000017\n350000000000025", colour: "Black" });
+      expect(() => bill("sales", phone.id, 1_000, { imei: "350000000000017" })).toThrow(/choose the Colour of Pack Phone/);
+      expect(() => bill("sales", phone.id, 1_000, { imei: "350000000000017", colour: "Blue" })).toThrow(/is in stock in Colour Black, not where this line says/);
+      bill("sales", phone.id, 1_000, { imei: "350000000000017", colour: "Black" });
+      // A cover is not in the Mobiles group: plain quantity, on the same kind of bill.
+      bill("sales", cover.id, 2_000, {});
+      // Transport: a GR must be in the register, and is billed once.
+      expect(() => bill("sales", cover.id, 1_000, { gr_no: "GR-1" })).toThrow(/GR no\. GR-1 is not in the GR no\. register/);
+      issueNumbers(kit.db, BIZ, "gr_no", "GR-1", { date: "2026-12-09" });
+      bill("sales", cover.id, 1_000, { gr_no: "GR-1" });
+      expect(() => bill("sales", cover.id, 1_000, { gr_no: "GR-1" })).toThrow(/GR no\. GR-1 is already billed on/);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  }, 240_000);
+});
