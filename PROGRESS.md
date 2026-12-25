@@ -3,6 +3,7 @@
 Project build status across phases.
 
 ## Current Phase
+- **Tracked fields: any bill-line field can be tied to stock** — Stages 1 to 5 are built and committed one by one; what is not built or not tested is listed under "Known limits of tracked fields"
 - **Round 6: a restless owner with thousands of bills a day** — Parts A, C and D are done; Part B is done except for the items under "Known limits of Round 6" (reports and exports still run in the request that saves bills; payee cards and the line table are not paged). 47 test files / 360 tests, `tsc --noEmit` 0 errors, build clean. On 500,000 vouchers a bill saved in 26 ms and 8 people at once had 95% of saves under 0.41 s while the test laptop was fresh; a second run on the final build, with the laptop short of memory, missed the 0.5 s target (0.63 to 0.73 s). Read the two runs under "Round 6" before relying on the speed figures.
 - **Round 5: for a person who knows no accounting** — Built and tested (42/42 test files / 315/315 tests including a 650-operation invariant run with parties made from bills and bank cards, undo and re-answering; `tsc --noEmit` 0 errors; `next build` clean; used in a browser on a production build with a new empty company, on desktop and at 375 px). Tried with the real AI key on made-up data: see "Known limits of Round 5" for what that covered.
 - **Review pass 4** — Complete (one fresh reviewer re-read the pass-3 changes and reported 7 faults, none in the accounting totals; all 7 fixed, 6 new tests and 1 strengthened; 34/34 test files / 220/220 tests, `tsc --noEmit` 0 errors, `next build` clean, fixes confirmed on the running production build). This pass again found faults, so the work has not yet had a clean review.
@@ -475,6 +476,24 @@ Project build status across phases.
   - Confirmed on the running production build: a reports-only user got 403 for the Tally export, a builder report with journals, a party's unpaid bills and the full ledger list, and 200 for a builder report of sales; the cost of goods on a sale read 0 for the billing user and ₹660.00 for the owner; a billing user was refused posting a statement and charging interest; three wrong passwords sent with a claimed address of "name:owner" did not stop the owner signing in; adding a price list wrote "Owner | Price lists and schemes | Price list added: Review Wholesale" to the edit log.
   - **Not tested in a browser:** the bank-line release, the GSTR-1 document list, the print-layout fallbacks and the restore refusals (each covered by a new Vitest test).
 
+- **Tracked fields** (one engine, `src/lib/accounting/tracked.ts`; commits "Tracked fields, stage 1" to "stage 5" and two follow-ups):
+  - **Stage 1, engine.** Every bill-line field has a job: information, works out the quantity, one number = one piece, lot, kind, place, second measure, use once, issue then use. Stock is kept by item + the values of its tracked fields in two generic tables. One function settles every stock movement inside the save (sales, bill of supply, purchase, both returns, counter billing, adjustment, transfer, opening stock, uploads, recurring, approvals, edit, cancel). Batch, expiry, serial number and godown became ordinary fields with the jobs lot, one piece and place; old data is migrated on first start and old bills open as before. New invariant 6 in `AGENTS.md` and in the random test.
+  - **Stage 2, setting up.** "What does this field do?" and "Which items use this field?" on the field form; the job is locked once a posted bill uses it; the item page says what the item is tracked by, keeps its group and lot rule, and asks for tracked values on a stock adjustment.
+  - **Stage 3, entering bills.** Tracked boxes appear under a line only when its item uses them; each box says what the typed value is now; pick lists show only what is available; pasted or scanned numbers set the quantity; the bill reader returns batch, dates, numbers and other particulars and the review screen shows them.
+  - **Stage 4, seeing it.** Stock under each value and the life of one number or lot on the item page; the search box finds any number, lot or document number; reports (stock by field, numbers in stock with age, lots near expiry, not yet billed, movement of one lot or number), each with Excel; a register form for "issue, then use" fields; tracked values print under the item.
+  - **Stage 5, packs.** Mobiles, garments, steel, cloth, jewellery, vehicles, auto parts, grain, transport, job work, and a rack for chemists. A pack only switches on fields with jobs.
+  - **Feature switch:** a field does nothing for stock until the owner gives it a job, and the built-in batch and godown fields follow the existing Batches and Godowns switches, so existing data is unchanged until something is switched on.
+  - **Checks run (25/12/2026):** `npm test` 48 files, 378 of 379 tests passed in the full run; the one that did not, the older 500-operation random test in `stage0-repairs.test.ts`, ran out of its 60-second limit while the whole suite was running on a laptop short of memory, and passed when run by itself straight after (12.5 s). The run before the last fixes was 375 of 375; `npm run typecheck` clean; `npm run build` compiled. The tracked-field tests cover, for each job, stock in, out, return, edit, cancel and the wrong cases; two saves at the same instant (one succeeds); the migration on a copy of an old database; a random run of 500 mixed operations under Block and under Allow with every invariant including the new one; over 400 odd inputs with no server error; every pack.
+  - **Speed, 500,000 vouchers and 200,000 tracked numbers** (`scripts/bench-tracked.ts`, one run, laptop short of memory): save a bill for one phone by IMEI 32 ms (95%: 66 ms); pick list of numbers in stock 1.5 ms, with typed digits 97 ms; state of a typed number 1 ms; search box for a whole number 11 ms. Giving a field its job on books of that size took 21 s once (it re-sorts the stock of the items the field applies to); entering 200,000 opening numbers took 61 s.
+  - **Used in a browser (production build, new empty company, desktop and 390 px):**
+    - Packs: applied Mobiles on the screen (confirm dialog, "Applied on 25/12/2026"), then the chemist and Transport packs. Transport switches Stock off, so Stock was switched back on to test phones and medicines in the same company.
+    - Mobiles: bought 3 phones on the purchase screen by typing three IMEIs under the line (quantity became 3, each showed "Not in stock"); opening stock of 2 more by adjustment; sold one on the sales screen (pick list showed only numbers in stock, the box showed "In stock"); the bill and its print show "Colour: Black · IMEI / Serial no.: …" under the item; returned it; sold it again. Refused in plain words: no colour, a number never bought, the wrong colour, 1 number for a quantity of 2, buying a number already in stock, selling a number already sold (names the bill and customer), returning twice, cancelling the purchase of a sold phone.
+    - Chemist: bought two batches with expiry into Rack A, sold from one. Refused or asked: a batch already expired when bought, expiry before manufacture, more than the batch holds, a batch never bought, the wrong rack, a rack not in the list, a sale naming no batch.
+    - Transport: a bill with a GR not in the register was refused; numbers entered in the register on the report screen (and a duplicate refused); billed once; a second bill for the same GR refused with the first bill's number; cancelling the bill freed the number.
+    - Reports: stock by field, numbers in stock, lots near expiry (120 days), not yet billed, and the life of one IMEI opened and were right; Ctrl+K found an IMEI with its four bills and its history. Trial balance "Balanced" at the end.
+    - 390 px: item page, the reports, the register form, the bill screen, packs and Customise had no sideways page scroll.
+  - **Faults the browser check found, each fixed with a test:** a service item was offered batch and rack; a single IMEI, a colour or a GR number was shown nowhere on the saved bill or its print; the Excel download of two reports failed when the field's name held a slash ("IMEI / Serial no."); a sale naming no batch said only "0 there"; small wording ("each of the 1", two full stops, "the Rack A Rack").
+
 ## Remaining V2 / V3 Ideas (After Fixes 1–7)
 - Bank reconciliation statement, Quotations → Sales Orders → Delivery Challans, Year-end closing, GSTR-1/3B portal exports & e-invoice/e-way bill data export, TDS/TCS, Godowns/batches/alternate units, Roles & multi-company, Customisation.
 
@@ -496,6 +515,29 @@ Project build status across phases.
 - The "must match this pattern" rule on a text field uses a technical pattern and has no guided builder.
 - On the printed bill, a title the business chose is printed; the default titles still print as "Tax Invoice" / "Bill of Supply". Full print layout control is Stage 2.
 - Own line fields that are not chosen as columns are not printed.
+
+### Known limits of tracked fields
+- **Not built:**
+  - "Each lot keeps its own cost". Cost of goods sold is the item's weighted average for every lot and number. The reports show the average; "Numbers in stock" also shows the rate each number came in at.
+  - Low-stock and reorder per kind (they still work per item only).
+  - Stock count screen and Excel import of opening numbers or lots. Opening stock of a tracked item is entered from the item's page (Adjust stock), where numbers can be pasted, one entry for each lot, kind or place. Opening quantity typed on the new-item form of an item that is tracked lands as "Not sorted".
+  - Counter billing has no boxes for tracked values. Its save goes through the same engine, so an item that must name a number or a kind should be refused there and billed from the sales screen instead; this was not tried in the browser.
+  - The downloaded PDF of a bill (the file made on the server) does not list tracked values under the item; the print screen and the bill screen do.
+  - The print designer has no separate control for tracked fields: a tracked value prints under the item when the field's "show on print" is on.
+- **Behaviour to know:**
+  - A shortage in a lot, kind or place is checked against what it holds now, not as on the bill's date (the item as a whole is still checked on the bill's date).
+  - A line that names no lot draws on stock "not sorted" by lot and is refused or asked about under the negative-stock setting; the message says to choose the lot. It is not picked silently unless the item's lot rule is "first expiry first" or "oldest first".
+  - The built-in batch, serial number and godown fields apply to every goods item while their switch is on; they cannot be limited to an item group. A business's own fields can.
+  - Two places (godown and rack) are kept as two separate fields; there is no "rack inside godown" tree. Not tested beyond the automated test of one place field with a lot.
+  - The pick list of numbers lists every number of the item in stock; it is not narrowed by the kind already chosen on the line (a wrong pair is refused on save).
+  - Bills saved before this work show many numbers under the item as before; single tracked values show under the item only on bills saved from now on.
+  - The old "Stock by batch" report treats "b1" and "B1" as two batches; tracked stock treats them as one.
+- **Not tested:**
+  - Reading tracked values (batch, expiry, serial numbers, sizes) from a real supplier bill with the AI service. The reading and the review screen were tested with a made-up answer only.
+  - Paper printing; a barcode scanner (a scanner types the number and Enter, which was tried by typing and pasting only).
+  - The 8-people-at-once measure with tracked numbers. The laptop was short of memory during the timing run, so the figures below are one run, not a careful measurement.
+  - Garments, steel, cloth, jewellery, vehicles, auto parts, grain and job-work packs were tested by the automated tests only, not in the browser.
+- **Later work (not part of this piece):** manufacturing (bill of materials); how the Tally link sends lots and places.
 
 ### Known limits of Round 6
 - **Not built:**

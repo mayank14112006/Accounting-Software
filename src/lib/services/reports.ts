@@ -892,7 +892,9 @@ export async function buildExcelBuffer(
   rows: ReadonlyArray<Record<string, string | number | null>>
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  const sheet = wb.addWorksheet(title.slice(0, 31));
+  // A sheet name may not hold * ? : \ / [ ] (a field called "IMEI / Serial no." would), nor start or end with a quote.
+  const sheetName = title.replace(/[*?:\\/[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 31).replace(/^'+|'+$/g, "").trim() || "Report";
+  const sheet = wb.addWorksheet(sheetName);
   sheet.columns = columns.map((c) => ({
     header: c.header,
     key: c.key,

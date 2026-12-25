@@ -434,7 +434,7 @@ describe("Tracked fields: setting a field up", () => {
       recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-01", adjustmentType: "increase", qtyMilli: 2_000, rateTenK: 5_000_000, reason: "Opening stock" }, { tracked: { [imei]: "A1\nA2", [made.fieldKey]: "Red" } });
       expect(bal(kit, phone.id)).toEqual({ [`{"${made.fieldKey}":"Red","${imei}":"A1"}`]: 1000, [`{"${made.fieldKey}":"Red","${imei}":"A2"}`]: 1000 });
       expect(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-02", adjustmentType: "decrease", qtyMilli: 1_000, rateTenK: 5_000_000, reason: "Lost" }, { tracked: { [imei]: "ZZ", [made.fieldKey]: "Red" } })).toThrow(/IMEI ZZ of Setup Phone was never bought/);
-      expect(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-02", adjustmentType: "increase", qtyMilli: 1_000, rateTenK: 5_000_000, reason: "Found" }, {})).toThrow(/enter the IMEI of each of the 1 Setup Phone/);
+      expect(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-02", adjustmentType: "increase", qtyMilli: 1_000, rateTenK: 5_000_000, reason: "Found" }, {})).toThrow(/enter the IMEI of this Setup Phone/);
       // Now used: what the fields do can no longer be changed.
       const jobs = listFieldJobs(kit.db, BIZ);
       expect(jobs.find((j) => j.fieldKey === imei)!.inUse).toBe(true);
@@ -606,4 +606,82 @@ describe("Tracked fields: no ordinary bad input is a server error", () => {
       kit.cleanup();
     }
   }, 240_000);
+});
+
+describe("Tracked fields: a service has no stock to sort", () => {
+  it("a service item is offered document numbers only, never a lot, a place, a kind or a number of its own", async () => {
+    const kit = setupTempDb();
+    try {
+      const { trackedFieldsOfItem } = await import("./tracked-fields.ts");
+      const { createItem } = await import("./items.ts");
+      const { itemInputSchema } = await import("../accounting/validators.ts");
+      field(kit, "Rack", { job: "place", options: ["A", "B"] });
+      field(kit, "Lot", { job: "lot" });
+      field(kit, "GR", { job: "once" });
+      const unit = kit.sqlite.prepare("SELECT id FROM units WHERE code = 'PCS'").get() as { id: string };
+      const service = createItem(kit.db, BIZ, itemInputSchema.parse({ name: "Freight", itemType: "service", baseUnitId: unit.id, gstRateBps: 500 }));
+      const goods = makeGoods(kit.db, "Box", 1800, 0);
+      expect(trackedFieldsOfItem(kit.db, BIZ, service.id).map((f) => f.job)).toEqual(["once"]);
+      expect(trackedFieldsOfItem(kit.db, BIZ, goods.id).map((f) => f.job).sort()).toEqual(["lot", "once", "place"]);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: what a saved bill shows", () => {
+  it("one IMEI, a colour and a document number are shown under the item on the bill and its print, because they are no longer columns", async () => {
+    const kit = setupTempDb();
+    try {
+      const { formatLineCell } = await import("../customisation/meta.ts");
+      const { resolveVoucherCustomisation } = await import("./customisation.ts");
+      const imei = field(kit, "IMEI", { job: "piece" });
+      const colour = field(kit, "Colour", { job: "kind", options: ["Black", "Blue"] });
+      const note = field(kit, "Remarks", { job: "info" });
+      const values = { [imei]: "350000000000017", [colour]: "Black", [note]: "Box opened" };
+      // What the save remembers about the bill's fields, as every save route asks for it.
+      const remembered = resolveVoucherCustomisation(kit.db, BIZ, "sales", { lineCustomValues: [values] });
+      const fields = remembered.lineFields ?? [];
+      expect(fields.find((f) => f.key === imei)?.under).toBe(true);
+      expect(fields.find((f) => f.key === colour)?.under).toBe(true);
+      expect(fields.find((f) => f.key === note)?.under).toBeUndefined();
+      const line = { description: "Shown Phone", customValuesJson: JSON.stringify({ fields: values, extras: {} }), qtyMilli: 1000, rateTenK: 1_200_000 };
+      const cell = formatLineCell("item", line as never, fields);
+      expect(cell).toContain("Shown Phone");
+      expect(cell).toContain("IMEI: 350000000000017");
+      expect(cell).toContain("Colour: Black");
+      // An information field keeps its own column and is not repeated under the item.
+      expect(cell).not.toContain("Box opened");
+      // A bill saved before this (nothing remembered about "under") prints as it did.
+      expect(formatLineCell("item", line as never, fields.map(({ under: _u, ...f }) => f))).toBe("Shown Phone");
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: a sale that names no lot", () => {
+  it("is told to choose the lot when the item's stock is kept by lot, and a place is named without repeating its label", () => {
+    const kit = setupTempDb();
+    try {
+      const lot = field(kit, "Lot", { job: "lot" });
+      const rack = field(kit, "Rack", { job: "place", options: ["Rack A", "Rack B"] });
+      const item = makeGoods(kit.db, "Syrup", 1200, 0);
+      const { bill } = shop(kit);
+      bill("purchase", item.id, 10_000, { [lot]: "L1", [rack]: "Rack A" });
+      expect(() => bill("sales", item.id, 3_000, { [rack]: "Rack A" })).toThrow(/Not enough of Syrup in Rack A: 0 there, 3 on this bill\. Stock of Syrup is kept by Lot: choose the Lot on the line\./);
+      expect(() => bill("sales", item.id, 30_000, { [lot]: "L1", [rack]: "Rack A" })).toThrow(/Not enough of Syrup in Lot L1 in Rack A: 10 there, 30 on this bill\. Confirm/);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  });
+});
+
+describe("Tracked fields: Excel", () => {
+  it("a report whose title holds a slash or a colon (\"IMEI / Serial no. in stock\") still downloads", async () => {
+    const { buildExcelBuffer } = await import("./reports.ts");
+    const buf = await buildExcelBuffer("IMEI / Serial no.: in stock [all] * ? \\ and a very long name beyond the limit", [{ header: "A", key: "a", width: 10 }], [{ a: 1 }]);
+    expect(buf.byteLength).toBeGreaterThan(1000);
+  });
 });

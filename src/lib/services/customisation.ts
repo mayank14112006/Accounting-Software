@@ -1176,6 +1176,9 @@ export function resolveVoucherCustomisation(
     assertChargeLedgerAllowed(db, businessId, ch.accountId, ch.name);
   }
 
+  // A field with a job for stock or a document number has no column: the bill remembers to show it under the item.
+  const underKeys = new Set(listFieldJobs(db, businessId).filter((j) => j.job !== "info" && j.job !== "qty").map((j) => j.fieldKey));
+  const lineSnapshot = (f: CustomFieldDefDTO): FieldSnapshot => (underKeys.has(f.fieldKey) ? { ...toFieldSnapshot(f), under: true } : toFieldSnapshot(f));
   const mergeSnapshots = (current: FieldSnapshot[], old: FieldSnapshot[]) => {
     const keys = new Set(current.map((f) => f.key));
     return [...current, ...old.filter((f) => !keys.has(f.key))];
@@ -1188,7 +1191,7 @@ export function resolveVoucherCustomisation(
       qtyFormula: stored.qtyFormula,
       columns: stored.columns,
       headerFields: mergeSnapshots(headerDefs.map(toFieldSnapshot), stored.headerFields),
-      lineFields: mergeSnapshots(lineDefs.map(toFieldSnapshot), stored.lineFields),
+      lineFields: mergeSnapshots(lineDefs.map(lineSnapshot), stored.lineFields),
       title: stored.title,
     };
   }
@@ -1200,7 +1203,7 @@ export function resolveVoucherCustomisation(
       qtyFormula: null,
       columns: null,
       headerFields: headerDefs.map(toFieldSnapshot),
-      lineFields: lineDefs.map(toFieldSnapshot),
+      lineFields: lineDefs.map(lineSnapshot),
       title: null,
     };
   }
@@ -1214,7 +1217,7 @@ export function resolveVoucherCustomisation(
     qtyFormula: behaviour.qtyFormula,
     columns,
     headerFields: headerDefs.map(toFieldSnapshot),
-    lineFields: lineDefs.map(toFieldSnapshot),
+    lineFields: lineDefs.map(lineSnapshot),
     title: behaviour.title,
   };
 }

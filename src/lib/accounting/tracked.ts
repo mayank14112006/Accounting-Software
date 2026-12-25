@@ -56,7 +56,8 @@ export class ExpiredLotError extends AccountingError {
 
 /** A field's name inside a sentence: the built-in ones as ordinary words ("batch"), the business's own as typed ("IMEI"). */
 const low = (f: { label: string; builtin?: unknown }): string => (f.builtin ? f.label.toLowerCase() : f.label);
-const refuse = (message: string) => new AccountingError("VALIDATION_ERROR", message, 400);
+// A label that ends in a full stop ("Serial no.") must not leave two at the end of a sentence.
+const refuse = (message: string) => new AccountingError("VALIDATION_ERROR", message.replace(/\.\.(?!\.)/g, "."), 400);
 const fmtQty = (milli: number) => String(Math.round(milli) / 1000);
 const dmy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 const isRealDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
@@ -311,7 +312,7 @@ const lotDates = (field: TrackedField, src: LineSource) => ({
 });
 
 const phrase = (field: TrackedField, value: string) =>
-  field.job === "place" ? `the ${value} ${low(field)}` : `${low(field)} ${value}`;
+  field.job !== "place" ? `${low(field)} ${value}` : value.toLowerCase().includes(field.label.toLowerCase()) ? value : `the ${value} ${low(field)}`;
 
 /**
  * Tracked values given by name (for a stock adjustment, opening stock or a count) in the shape a
@@ -501,7 +502,7 @@ export function settleItem(sqlite: Database.Database, businessId: string, itemId
       const numbers = piece ? splitNumbers(rawValue(piece, src)) : [];
       if (piece && numbers.length === 0 && !piece.whenTyped && !options.repair && (isBill || m.type.startsWith("adjustment"))) {
         const n = abs / 1000;
-        throw refuse(`${where}: enter the ${low(piece)} of ${Number.isInteger(n) ? `each of the ${n}` : "each"} ${item.name}. Every piece of this item is tracked by its ${low(piece)}.`);
+        throw refuse(`${where}: enter the ${low(piece)} of ${!Number.isInteger(n) ? "each" : n === 1 ? "this" : `each of the ${n}`} ${item.name}. Every piece of this item is tracked by its ${low(piece)}.`);
       }
       if (piece && numbers.length > 0) {
         if (abs !== numbers.length * 1000 && !options.repair) {
@@ -667,7 +668,10 @@ export function settleItem(sqlite: Database.Database, businessId: string, itemId
     const after = balanceOf(key);
     if (after >= 0) continue;
     if (policy === "allow" || (policy === "warn" && options.confirmNegativeStock)) continue;
-    const message = `Not enough of ${item.name} in ${a.words}: ${fmtQty(Math.max(0, after + a.qty))} there, ${fmtQty(a.qty)} on this bill.`;
+    // A line that names no lot draws on stock not sorted by lot; say so when the item's stock is kept by lot.
+    const lot = fields.find((f) => f.job === "lot");
+    const hint = lot && !safeJson<Record<string, string>>(key, {})[lot.key] ? ` Stock of ${item.name} is kept by ${low(lot)}: choose the ${low(lot)} on the line.` : "";
+    const message = `Not enough of ${item.name} in ${a.words}: ${fmtQty(Math.max(0, after + a.qty))} there, ${fmtQty(a.qty)} on this bill.${hint}`;
     if (policy === "block") throw new AccountingError("VALIDATION_ERROR", `${message} Selling or returning more than you have is blocked in Settings.`, 400);
     throw new AccountingError("NEGATIVE_STOCK_CONFIRM", `${message} Confirm to save anyway.`, 409);
   }

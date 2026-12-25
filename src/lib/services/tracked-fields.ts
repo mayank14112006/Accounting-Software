@@ -186,9 +186,10 @@ export function setItemTracking(db: AppDb, businessId: string, itemId: string, i
 /** The tracked fields one item uses, in the order they are shown. */
 export function trackedFieldsOfItem(db: AppDb, businessId: string, itemId: string): TrackedField[] {
   const sqlite = sqliteOf(db);
-  const item = sqlite.prepare("SELECT id, item_group AS grp FROM items WHERE id = ? AND business_id = ?").get(itemId, businessId) as { id: string; grp: string | null } | undefined;
+  const item = sqlite.prepare("SELECT id, item_group AS grp, item_type AS type FROM items WHERE id = ? AND business_id = ?").get(itemId, businessId) as { id: string; grp: string | null; type: string } | undefined;
   if (!item) return [];
-  return loadTrackedFields(sqlite, businessId).filter((f) => fieldApplies(f, { id: item.id, group: item.grp }));
+  // A service has no stock to sort: only document numbers (use once, issue then use) apply to it.
+  return loadTrackedFields(sqlite, businessId).filter((f) => fieldApplies(f, { id: item.id, group: item.grp }) && (item.type !== "service" || !STOCK_JOBS.includes(f.job)));
 }
 
 /* ----------------------------------- the register ------------------------------------------ */

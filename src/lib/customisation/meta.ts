@@ -101,6 +101,8 @@ export interface FieldSnapshot {
   label: string;
   fieldType: string;
   showInPrint: boolean;
+  /** A field with a job for stock or a document number: it has no column, so it is shown under the item. */
+  under?: boolean;
 }
 
 /** What a voucher remembers about how it was entered, so it always opens and prints the same way. */
@@ -225,9 +227,14 @@ export function formatLineCell(
       // number columns stay narrow. One number stays in its own column.
       const under: string[] = [];
       if (manyNumbers(x.serialNo)) under.push(`Serial no.: ${numbersText(x.serialNo)}`);
+      const short: string[] = [];
       for (const f of lineFields) {
-        if (f.showInPrint && manyNumbers(custom.fields[f.key])) under.push(`${f.label}: ${numbersText(custom.fields[f.key])}`);
+        const v = custom.fields[f.key];
+        if (!f.showInPrint) continue;
+        if (manyNumbers(v)) under.push(`${f.label}: ${numbersText(v)}`);
+        else if (f.under && !isBlank(v)) short.push(`${f.label}: ${formatCustomValue(v, f.fieldType)}`);
       }
+      if (short.length > 0) under.unshift(short.join(" · "));
       return under.length > 0 ? `${line.description ?? ""}\n${under.join("\n")}` : (line.description ?? "");
     }
     case "hsn_sac":

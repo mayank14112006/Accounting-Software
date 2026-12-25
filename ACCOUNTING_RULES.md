@@ -214,3 +214,13 @@ Primary groups and standard ledgers seeded automatically:
 - A business that is not registered for GST, is under composition, or has not entered its GSTIN charges no GST on what it sells. Its purchases are entered as billed.
 - A bill that takes a customer over their credit limit is saved with a warning, or refused where the owner chose Block; an approver can let it through.
 - Month totals kept for the reports always equal the sum of the entries of that ledger and month.
+
+## 23. Tracked fields
+- A bill-line field has one job. Information and "works out the quantity" never touch stock. One number = one piece, lot, kind, place and second measure sort the item's stock; use once and issue-then-use guard a document number and work for services too.
+- For every item, the sum of its tracked balances equals its stock quantity (invariant 6). Tracked fields never change a ledger entry: valuation stays the item's weighted average on its main quantity, and a second measure is carried beside it without value.
+- One number = one piece: the quantity of a line is the count of its numbers; a number comes in only when it is not in stock and goes out only when it is; a return puts it back. These are refused whatever the negative-stock setting.
+- Lot, kind and place: a line can take only what the named lot, kind or place holds, under the same Block / Warn / Allow setting as stock as a whole. A kind must be named. A lot's expiry must be after its manufacture date; buying or selling an expired lot asks first.
+- Use once: a value is billed once; cancelling the bill frees it. Issue, then use: the value must be in the register and free.
+- A field's job cannot be changed once a posted bill has used it.
+- A service item is offered document-number fields only.
+- All of this runs in `src/lib/accounting/tracked.ts` inside the save; no screen, upload or import writes stock around it.
