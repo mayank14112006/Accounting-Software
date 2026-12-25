@@ -1,3 +1,4 @@
+import { searchTrackedValues } from "./tracked-fields.ts";
 import { getCashBelowZeroPolicy, setCashBelowZeroPolicy } from "./cash-guard.ts";
 import { getCreditLimitPolicy, setCreditLimitPolicy } from "./role-limits.ts";
 import { syncOpeningBalanceEquity } from "../accounting/opening.ts";
@@ -33,6 +34,8 @@ export interface GlobalSearchResult {
   items: Array<{ id: string; name: string; subtitle: string; href: string }>;
   vouchers: Array<{ id: string; name: string; subtitle: string; href: string }>;
   accounts: Array<{ id: string; name: string; subtitle: string; href: string }>;
+  /** Tracked values: a serial number, IMEI, lot or document number, opening its history. */
+  tracked?: Array<{ id: string; name: string; subtitle: string; href: string }>;
 }
 
 export function globalSearch(
@@ -142,6 +145,8 @@ export function globalSearch(
     items: scope?.items === false ? [] : itemHits,
     vouchers: voucherHits,
     accounts: scope?.accounts === false ? [] : accountHits,
+    // A number or lot is stock: shown to those who may see items.
+    tracked: scope?.items === false ? [] : searchTrackedValues(db, businessId, q, 6),
   };
 }
 

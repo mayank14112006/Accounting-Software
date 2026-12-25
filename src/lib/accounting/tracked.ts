@@ -130,6 +130,7 @@ export function ensureTrackedSchema(sqlite: Database.Database): void {
       PRIMARY KEY (business_id, field_key, value, item_id, key)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_tracked_key_values_item ON tracked_key_values (business_id, item_id, field_key, value);
+    CREATE INDEX IF NOT EXISTS idx_tracked_key_values_value ON tracked_key_values (business_id, value);
     CREATE TABLE IF NOT EXISTS tracked_lots (
       business_id TEXT NOT NULL,
       item_id TEXT NOT NULL,
@@ -157,6 +158,7 @@ export function ensureTrackedSchema(sqlite: Database.Database): void {
       UNIQUE (business_id, field_key, value_norm)
     );
     CREATE INDEX IF NOT EXISTS idx_tracked_numbers_voucher ON tracked_numbers (voucher_id);
+    CREATE INDEX IF NOT EXISTS idx_tracked_numbers_value ON tracked_numbers (business_id, value_norm);
     CREATE INDEX IF NOT EXISTS idx_stock_mov_tracked_pending ON stock_movements (item_id) WHERE tracked_done = 0;
     CREATE TRIGGER IF NOT EXISTS tracked_mov_ai AFTER INSERT ON tracked_movements BEGIN
       INSERT INTO tracked_balances (business_id, item_id, key, measure, qty_milli) VALUES (NEW.business_id, NEW.item_id, NEW.key, NEW.measure, NEW.qty_milli)

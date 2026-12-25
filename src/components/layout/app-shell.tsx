@@ -232,6 +232,7 @@ export function AppShell({
     items: Array<{ id: string; name: string; subtitle: string; href: string }>;
     vouchers: Array<{ id: string; name: string; subtitle: string; href: string }>;
     accounts: Array<{ id: string; name: string; subtitle: string; href: string }>;
+    tracked?: Array<{ id: string; name: string; subtitle: string; href: string }>;
   }>({ parties: [], items: [], vouchers: [], accounts: [] });
 
   React.useEffect(() => {
@@ -598,6 +599,7 @@ export function AppShell({
                 ["Items", searchResults.items],
                 ["Vouchers", searchResults.vouchers],
                 ["Ledgers", searchResults.accounts],
+                ["Numbers and lots", searchResults.tracked ?? []],
               ].map(([label, list]) => {
                 const itemsArr = list as Array<{ id: string; name: string; subtitle: string; href: string }>;
                 if (itemsArr.length === 0) return null;
@@ -639,7 +641,8 @@ export function AppShell({
                 searchResults.parties.length === 0 &&
                 searchResults.items.length === 0 &&
                 searchResults.vouchers.length === 0 &&
-                searchResults.accounts.length === 0 && (
+                searchResults.accounts.length === 0 &&
+                (searchResults.tracked ?? []).length === 0 && (
                   <div className="py-6 text-center text-xs text-[var(--color-muted-foreground)]">
                     No matching records found.
                   </div>

@@ -68,6 +68,12 @@ export function ItemLedgerClient({
   const tracked = useTrackedFields(item.itemType === "goods" ? item.id : null);
   const [adjTracked, setAdjTracked] = React.useState<Record<string, string>>({});
   const [trackedTick, setTrackedTick] = React.useState(0);
+  // A search for a number or lot lands here with it named in the address: its history is opened.
+  const [initialLookup] = React.useState(() => {
+    if (typeof window === "undefined") return null;
+    const q = new URLSearchParams(window.location.search);
+    return q.get("field") && q.get("value") ? { fieldKey: q.get("field")!, value: q.get("value")! } : null;
+  });
   const pieceField = tracked.fields.find((f) => f.job === "piece" && !f.whenTyped) ?? tracked.fields.find((f) => f.job === "piece" && (adjTracked[f.key] ?? "").trim());
   const pieceCount = pieceField ? countNumbers(adjTracked[pieceField.key] ?? "") : 0;
   const [error, setError] = React.useState<string | null>(null);
@@ -267,7 +273,7 @@ export function ItemLedgerClient({
       )}
 
       {item.itemType === "goods" && (
-        <TrackedItemPanel itemId={item.id} unitCode={item.unitCode} fields={tracked.fields} group={tracked.group} lotRule={tracked.lotRule} groups={tracked.groups} onSaved={tracked.reload} refreshKey={trackedTick} />
+        <TrackedItemPanel itemId={item.id} unitCode={item.unitCode} fields={tracked.fields} group={tracked.group} lotRule={tracked.lotRule} groups={tracked.groups} onSaved={tracked.reload} refreshKey={trackedTick} initialLookup={initialLookup} />
       )}
 
       {/* Stock Movement Ledger Table */}

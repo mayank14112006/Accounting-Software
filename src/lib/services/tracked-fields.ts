@@ -398,3 +398,177 @@ export function trackedStock(db: AppDb, businessId: string, opts: { itemId?: str
 }
 
 export { keyText };
+
+/* --------------------------------- search and reports -------------------------------------- */
+
+/** Finds a tracked value (a number, a lot, a document number) by its start, for the search box. */
+export function searchTrackedValues(db: AppDb, businessId: string, query: string, limit = 6): Array<{ id: string; name: string; subtitle: string; href: string }> {
+  const q = query.trim().toUpperCase();
+  if (q.length < 2) return [];
+  const sqlite = sqliteOf(db);
+  const fields = loadTrackedFields(sqlite, businessId);
+  const labelOf = (key: string) => fields.find((f) => f.key === key)?.label ?? "Value";
+  const out: Array<{ id: string; name: string; subtitle: string; href: string }> = [];
+  const stock = sqlite
+    .prepare(
+      `SELECT kv.field_key AS fieldKey, kv.value AS value, kv.item_id AS itemId, i.name AS itemName, COALESCE(SUM(b.qty_milli), 0) AS qty
+       FROM tracked_key_values kv JOIN items i ON i.id = kv.item_id
+       LEFT JOIN tracked_balances b ON b.business_id = kv.business_id AND b.item_id = kv.item_id AND b.key = kv.key AND b.measure = ''
+       WHERE kv.business_id = ? AND kv.value >= ? AND kv.value < ? GROUP BY kv.field_key, kv.value, kv.item_id ORDER BY kv.value LIMIT ?`
+    )
+    .all(businessId, q, `${q}\uffff`, limit * 3) as Array<{ fieldKey: string; value: string; itemId: string; itemName: string; qty: number }>;
+  for (const r of stock) {
+    const f = fields.find((x) => x.key === r.fieldKey);
+    if (!f || (f.job !== "piece" && f.job !== "lot")) continue;
+    out.push({
+      id: `${r.fieldKey}:${r.itemId}:${r.value}`,
+      name: r.value,
+      subtitle: `${f.label} · ${r.itemName} · ${f.job === "piece" ? (r.qty > 0 ? "in stock" : "not in stock") : `${qtyText(Math.max(0, r.qty))} left`}`,
+      href: `/items/${r.itemId}?field=${encodeURIComponent(r.fieldKey)}&value=${encodeURIComponent(r.value)}`,
+    });
+    if (out.length >= limit) return out;
+  }
+  const numbers = sqlite
+    .prepare(
+      `SELECT t.field_key AS fieldKey, t.value AS value, t.status AS status, t.voucher_id AS voucherId, v.voucher_number AS number
+       FROM tracked_numbers t LEFT JOIN vouchers v ON v.id = t.voucher_id WHERE t.business_id = ? AND t.value_norm >= ? AND t.value_norm < ? ORDER BY t.value_norm LIMIT ?`
+    )
+    .all(businessId, q, `${q}\uffff`, limit) as Array<{ fieldKey: string; value: string; status: string; voucherId: string | null; number: string | null }>;
+  for (const r of numbers) {
+    if (out.length >= limit) break;
+    out.push({
+      id: `${r.fieldKey}:${r.value}`,
+      name: r.value,
+      subtitle: `${labelOf(r.fieldKey)} · ${r.status === "used" ? `billed on ${r.number ?? "a bill"}` : "not yet billed"}`,
+      href: r.voucherId ? `/vouchers/${r.voucherId}` : `/reports/tracked?view=register&field=${encodeURIComponent(r.fieldKey)}&q=${encodeURIComponent(r.value)}`,
+    });
+  }
+  return out;
+}
+
+/** Lots that hold stock and expire on or before `asOf` + `withinDays`, soonest first. */
+export function lotsNearExpiry(db: AppDb, businessId: string, asOf: string, withinDays: number) {
+  const until = new Date(Date.parse(`${asOf}T00:00:00Z`) + withinDays * 86_400_000).toISOString().slice(0, 10);
+  const rows = sqliteOf(db)
+    .prepare(
+      `SELECT l.field_key AS fieldKey, l.shown AS lot, l.expiry_date AS expiryDate, i.id AS itemId, i.name AS itemName, i.avg_cost_ten_k AS cost, SUM(b.qty_milli) AS qtyMilli
+       FROM tracked_lots l JOIN items i ON i.id = l.item_id
+       JOIN tracked_key_values kv ON kv.business_id = l.business_id AND kv.item_id = l.item_id AND kv.field_key = l.field_key AND kv.value = l.value
+       JOIN tracked_balances b ON b.business_id = kv.business_id AND b.item_id = kv.item_id AND b.key = kv.key AND b.measure = ''
+       WHERE l.business_id = ? AND l.expiry_date IS NOT NULL AND l.expiry_date <= ?
+       GROUP BY l.field_key, l.value, l.item_id HAVING SUM(b.qty_milli) > 0 ORDER BY l.expiry_date, i.name`
+    )
+    .all(businessId, until) as Array<{ fieldKey: string; lot: string; expiryDate: string; itemId: string; itemName: string; cost: number; qtyMilli: number }>;
+  return rows.map((r) => ({ ...r, daysLeft: Math.round((Date.parse(`${r.expiryDate}T00:00:00Z`) - Date.parse(`${asOf}T00:00:00Z`)) / 86_400_000), valuePaise: Math.round((r.qtyMilli * r.cost) / 100_000) }));
+}
+
+/** Every number of a "one number = one piece" field that is in stock, with how long it has been there. */
+export function numbersInStock(db: AppDb, businessId: string, fieldKey: string, asOf: string, opts: { search?: string; page?: number; pageSize?: number } = {}) {
+  const sqlite = sqliteOf(db);
+  const pageSize = Math.min(5000, Math.max(1, opts.pageSize ?? 50));
+  const page = Math.max(1, opts.page ?? 1);
+  const q = (opts.search ?? "").trim().toUpperCase();
+  const base = `FROM tracked_key_values kv JOIN items i ON i.id = kv.item_id
+     JOIN tracked_balances b ON b.business_id = kv.business_id AND b.item_id = kv.item_id AND b.key = kv.key AND b.measure = '' AND b.qty_milli > 0
+     WHERE kv.business_id = ? AND kv.field_key = ? ${q ? "AND kv.value LIKE ?" : ""}`;
+  const params = q ? [businessId, fieldKey, `%${q}%`] : [businessId, fieldKey];
+  const total = (sqlite.prepare(`SELECT COUNT(*) AS n ${base}`).get(...params) as { n: number }).n;
+  const rows = sqlite
+    .prepare(
+      `SELECT kv.value AS value, kv.key AS key, i.id AS itemId, i.name AS itemName,
+              (SELECT MAX(t.movement_date) FROM tracked_movements t WHERE t.business_id = kv.business_id AND t.item_id = kv.item_id AND t.key = kv.key AND t.measure = '' AND t.qty_milli > 0) AS since,
+              (SELECT sm.unit_rate_ten_k FROM tracked_movements t JOIN stock_movements sm ON sm.id = t.stock_movement_id WHERE t.business_id = kv.business_id AND t.item_id = kv.item_id AND t.key = kv.key AND t.measure = '' AND t.qty_milli > 0 ORDER BY t.movement_date DESC, t.id DESC LIMIT 1) AS rateTenK
+       ${base} ORDER BY i.name, kv.value LIMIT ? OFFSET ?`
+    )
+    .all(...params, pageSize, (page - 1) * pageSize) as Array<{ value: string; key: string; itemId: string; itemName: string; since: string | null; rateTenK: number | null }>;
+  return {
+    rows: rows.map((r) => ({ ...r, values: parse<Record<string, string>>(r.key, {}), ageDays: r.since ? Math.max(0, Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${r.since}T00:00:00Z`)) / 86_400_000)) : null })),
+    totalCount: total,
+    page,
+    pageSize,
+  };
+}
+
+export type TrackedReportView = "stock" | "numbers" | "expiry" | "register" | "life";
+export interface TrackedReport {
+  title: string;
+  columns: Array<{ key: string; header: string; numeric?: boolean }>;
+  rows: Array<Record<string, string | number | null> & { _href?: string | null }>;
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+const dmyOrBlank = (iso: string | null | undefined) => (iso ? ddmmyyyy(iso) : "");
+
+/**
+ * One of the tracked field reports, as rows of plain text and numbers: the same rows are shown on
+ * the screen and written to Excel.
+ */
+export function buildTrackedReport(
+  db: AppDb,
+  businessId: string,
+  view: TrackedReportView,
+  p: { fieldKey?: string; search?: string; days?: number; status?: "free" | "used"; page?: number; pageSize?: number; asOf: string }
+): TrackedReport {
+  const sqlite = sqliteOf(db);
+  const fields = loadTrackedFields(sqlite, businessId);
+  const page = Math.max(1, p.page ?? 1);
+  const pageSize = Math.min(5000, Math.max(1, p.pageSize ?? 50));
+  const qty = (milli: number) => Math.round(milli) / 1000;
+  if (view === "numbers") {
+    const f = fields.find((x) => x.key === p.fieldKey && x.job === "piece") ?? fields.find((x) => x.job === "piece");
+    if (!f) return { title: "Numbers in stock", columns: [], rows: [], totalCount: 0, page, pageSize };
+    const r = numbersInStock(db, businessId, f.key, p.asOf, { search: p.search, page, pageSize });
+    const others = fields.filter((x) => STOCK_JOBS.includes(x.job) && x.key !== f.key && x.job !== "measure");
+    return {
+      title: `${f.label} in stock`,
+      columns: [{ key: "value", header: f.label }, { key: "item", header: "Item" }, ...others.map((o) => ({ key: `v_${o.key}`, header: o.label })), { key: "since", header: "In stock since" }, { key: "age", header: "Days in stock", numeric: true }, { key: "cost", header: "Cost (₹)", numeric: true }],
+      rows: r.rows.map((x) => ({ value: x.value, item: x.itemName, ...Object.fromEntries(others.map((o) => [`v_${o.key}`, x.values[o.key] ?? ""])), since: dmyOrBlank(x.since), age: x.ageDays, cost: x.rateTenK === null ? null : Math.round(x.rateTenK / 100) / 100, _href: `/items/${x.itemId}?field=${encodeURIComponent(f.key)}&value=${encodeURIComponent(x.value)}` })),
+      totalCount: r.totalCount, page, pageSize,
+    };
+  }
+  if (view === "expiry") {
+    const all = lotsNearExpiry(db, businessId, p.asOf, p.days ?? 60);
+    return {
+      title: `Lots expiring within ${p.days ?? 60} days`,
+      columns: [{ key: "lot", header: "Lot" }, { key: "item", header: "Item" }, { key: "expiry", header: "Expiry date" }, { key: "days", header: "Days left", numeric: true }, { key: "qty", header: "Quantity", numeric: true }, { key: "value", header: "Value (₹)", numeric: true }],
+      rows: all.slice((page - 1) * pageSize, page * pageSize).map((x) => ({ lot: x.lot, item: x.itemName, expiry: ddmmyyyy(x.expiryDate), days: x.daysLeft, qty: qty(x.qtyMilli), value: x.valuePaise / 100, _href: `/items/${x.itemId}?field=${encodeURIComponent(x.fieldKey)}&value=${encodeURIComponent(x.lot)}` })),
+      totalCount: all.length, page, pageSize,
+    };
+  }
+  if (view === "register") {
+    const f = fields.find((x) => x.key === p.fieldKey && NUMBER_JOBS.includes(x.job)) ?? fields.find((x) => NUMBER_JOBS.includes(x.job));
+    if (!f) return { title: "Not yet billed", columns: [], rows: [], totalCount: 0, page, pageSize };
+    const r = listRegister(db, businessId, f.key, { status: p.status ?? (f.job === "issued" ? "free" : undefined), search: p.search, page, pageSize, asOf: p.asOf });
+    return {
+      title: f.job === "issued" && (p.status ?? "free") === "free" ? `${f.label}: not yet billed` : `${f.label}: register`,
+      columns: [{ key: "value", header: f.label }, { key: "status", header: "State" }, { key: "issued", header: "Entered on" }, { key: "age", header: "Days waiting", numeric: true }, { key: "party", header: "Party" }, { key: "bill", header: "Billed on" }, { key: "note", header: "Note" }],
+      rows: r.rows.map((x) => ({ value: x.value, status: x.status === "used" ? "Billed" : "Not yet billed", issued: dmyOrBlank(x.issuedOn), age: x.ageDays, party: x.partyName ?? "", bill: x.voucherNumber ? `${x.voucherNumber}${x.usedOn ? ` (${ddmmyyyy(x.usedOn)})` : ""}` : "", note: x.note ?? "", _href: x.voucherId ? `/vouchers/${x.voucherId}` : null })),
+      totalCount: r.totalCount, page, pageSize,
+    };
+  }
+  if (view === "life") {
+    const f = fields.find((x) => x.key === p.fieldKey) ?? fields.find((x) => x.job === "piece" || x.job === "lot");
+    const value = (p.search ?? "").trim();
+    if (!f || !value) return { title: "Movement of one lot or number", columns: [], rows: [], totalCount: 0, page, pageSize };
+    const h = valueHistory(db, businessId, f.key, value);
+    const words: Record<string, string> = { opening: "Opening stock", purchase: "Bought", sale: "Sold", sales_return: "Returned by customer", purchase_return: "Returned to supplier", adjustment_in: "Added", adjustment_out: "Removed" };
+    return {
+      title: `${f.label} ${value}`,
+      columns: [{ key: "date", header: "Date" }, { key: "what", header: "What happened" }, { key: "item", header: "Item" }, { key: "qty", header: "Quantity", numeric: true }, { key: "party", header: "Party" }, { key: "bill", header: "Bill" }, { key: "rate", header: "Rate (₹)", numeric: true }],
+      rows: h.map((x) => ({ date: ddmmyyyy(x.date), what: x.transferId ? (x.qtyMilli > 0 ? "Moved in" : "Moved out") : (words[x.movementType ?? ""] ?? "Stock entry"), item: x.itemName, qty: qty(x.qtyMilli), party: x.partyName ?? "", bill: x.voucherNumber ?? "", rate: x.rateTenK === null ? null : Math.round(x.rateTenK / 100) / 100, _href: x.voucherId ? `/vouchers/${x.voucherId}` : null })),
+      totalCount: h.length, page: 1, pageSize: h.length || 1,
+    };
+  }
+  // Stock by any tracked field, or by every combination.
+  const s = trackedStock(db, businessId, { fieldKey: p.fieldKey || undefined, page, pageSize });
+  const dims = s.fields.filter((f) => f.job !== "measure");
+  const measures = s.fields.filter((f) => f.job === "measure");
+  return {
+    title: p.fieldKey ? `Stock by ${fields.find((f) => f.key === p.fieldKey)?.label ?? "field"}` : "Stock by tracked fields",
+    columns: [{ key: "item", header: "Item" }, ...dims.map((d) => ({ key: `v_${d.key}`, header: d.label })), { key: "qty", header: "Quantity", numeric: true }, ...measures.map((m) => ({ key: `m_${m.key}`, header: m.label, numeric: true })), { key: "value", header: "Value (₹)", numeric: true }, { key: "since", header: "In stock since" }],
+    rows: s.rows.map((r) => ({ item: r.itemName, ...Object.fromEntries(dims.map((d) => [`v_${d.key}`, r.values[d.key] ?? ""])), qty: qty(r.qtyMilli), ...Object.fromEntries(measures.map((m) => [`m_${m.key}`, qty(r.measures[m.key] ?? 0)])), value: r.valuePaise / 100, since: dmyOrBlank(r.firstIn), _href: `/items/${r.itemId}` })),
+    totalCount: s.totalCount, page, pageSize,
+  };
+}

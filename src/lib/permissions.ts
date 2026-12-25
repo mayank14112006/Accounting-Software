@@ -145,7 +145,7 @@ export type Rule = "public" | "any" | Permission[] | null;
 
 function reportRule(key: string): Rule {
   if (FINANCIAL_REPORT_KEYS.has(key)) return ["reportsFinancial"];
-  if (key === "stock-summary" || key === "stock-depth") return ["items"];
+  if (key === "stock-summary" || key === "stock-depth" || key === "tracked") return ["items"];
   if (key === "gst-returns" || key === "tds" || key === "edit-log") return ["compliance"];
   if (key === "pending-orders") return ["sales", "purchases"];
   return ["reportsOther"];
@@ -204,6 +204,7 @@ export function apiRule(method: string, pathname: string, search = ""): Rule {
   // Tracked fields: anyone signed in may look a number up while billing; setting an item up or
   // keeping a register needs items or sales.
   if (p === "/api/tracked") return read ? "any" : ["items", "sales"];
+  if (p === "/api/tracked/export") return ["items"];
   if (p === "/api/items") return read ? "any" : ["items"];
   if (startsWith(p, "/api/items")) return ["items"];
   if (p === "/api/parties") return read ? "any" : ["parties"];

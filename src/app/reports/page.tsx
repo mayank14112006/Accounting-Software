@@ -51,6 +51,7 @@ const SECTIONS = [
       { key: "purchase-register", title: "Purchase Register", desc: "Posted purchases & debit notes with ITC", icon: ShoppingCart },
       { key: "stock-summary", title: "Stock Summary", desc: "Weighted-average valuation & low stock", icon: Package },
       { key: "stock-depth", title: "Stock in Detail", desc: "By batch and godown, near expiry, reorder list, slow moving, serial numbers", icon: Package },
+      { key: "tracked", title: "Tracked Fields", desc: "Stock by your own fields, numbers in stock with age, lots near expiry, numbers not yet billed", icon: Package },
     ],
   },
   {
@@ -75,7 +76,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => allows(pageRule(`/reports/${i.key}`), actor) && (i.key !== "builder" || features.insights) && ((i.key !== "cost-centres" && i.key !== "budgets") || features.costCentres) && ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
+      (i) => allows(pageRule(`/reports/${i.key}`), actor) && (i.key !== "builder" || features.insights) && ((i.key !== "cost-centres" && i.key !== "budgets") || features.costCentres) && ((i.key !== "stock-summary" && i.key !== "stock-depth" && i.key !== "tracked") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
     ),
   })).filter((s) => s.items.length > 0);
   return (

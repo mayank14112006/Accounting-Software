@@ -53,7 +53,9 @@ export function TrackedItemPanel({
   groups,
   onSaved,
   refreshKey,
+  initialLookup,
 }: {
+  initialLookup?: { fieldKey: string; value: string } | null;
   itemId: string;
   unitCode: string;
   fields: TrackedFieldInfo[];
@@ -72,7 +74,7 @@ export function TrackedItemPanel({
   const [rows, setRows] = React.useState<StockRow[] | null>(null);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(1);
-  const [lookup, setLookup] = React.useState<{ fieldKey: string; value: string } | null>(null);
+  const [lookup, setLookup] = React.useState<{ fieldKey: string; value: string } | null>(initialLookup ?? null);
   const [history, setHistory] = React.useState<HistoryRow[] | null>(null);
 
   React.useEffect(() => setGroupText(group), [group]);

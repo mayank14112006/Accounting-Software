@@ -448,3 +448,53 @@ describe("Tracked fields: setting a field up", () => {
     }
   });
 });
+
+describe("Tracked fields: seeing it", () => {
+  it("search finds a number, a lot and a document number; the reports give stock by field, numbers with age, lots near expiry and what is not yet billed; many numbers print under the item", async () => {
+    const { globalSearch } = await import("./settings.ts");
+    const { buildTrackedReport } = await import("./tracked-fields.ts");
+    const { formatLineCell } = await import("../customisation/meta.ts");
+    const kit = setupTempDb();
+    try {
+      const imei = field(kit, "IMEI", { job: "piece", applies: { mode: "groups", groups: ["Phones"] } });
+      const lot = field(kit, "Lot", { job: "lot", hasExpiry: true, applies: { mode: "groups", groups: ["Medicine"] } });
+      const job = field(kit, "Job card", { job: "issued" });
+      const phone = makeGoods(kit.db, "Report Phone", 1800, 0);
+      const syrup = makeGoods(kit.db, "Report Syrup", 1200, 0);
+      setItemTracking(kit.db, BIZ, phone.id, { group: "Phones" });
+      setItemTracking(kit.db, BIZ, syrup.id, { group: "Medicine" });
+      const { bill, cust } = shop(kit);
+      const bought = bill("purchase", phone.id, 3_000, { [imei]: "356700001\n356700002\n356700003" });
+      bill("purchase", syrup.id, 20_000, { [lot]: "LT-9", [`${lot}_expiry`]: "2027-01-15" });
+      bill("sales", phone.id, 1_000, { [imei]: "356700001" });
+      issueNumbers(kit.db, BIZ, job, "JC-77", { date: "2026-12-01", partyId: cust.id });
+
+      const found = (q: string) => (globalSearch(kit.db, BIZ, q).tracked ?? []).map((t) => [t.name, t.subtitle]);
+      expect(found("3567000")).toEqual([["356700001", "IMEI · Report Phone · not in stock"], ["356700002", "IMEI · Report Phone · in stock"], ["356700003", "IMEI · Report Phone · in stock"]]);
+      expect(found("lt-9")).toEqual([["LT-9", "Lot · Report Syrup · 20 left"]]);
+      expect(found("jc-7")).toEqual([["JC-77", "Job card · not yet billed"]]);
+      expect(globalSearch(kit.db, BIZ, "3567000").tracked![1]!.href).toBe(`/items/${phone.id}?field=${imei}&value=356700002`);
+      // Someone who may not see items is not shown stock numbers.
+      expect(globalSearch(kit.db, BIZ, "3567000", { items: false }).tracked).toEqual([]);
+
+      const rep = (view: Parameters<typeof buildTrackedReport>[2], p: Record<string, unknown> = {}) => buildTrackedReport(kit.db, BIZ, view, { asOf: "2026-12-20", ...p });
+      expect(rep("numbers", { fieldKey: imei }).rows.map((r) => [r.value, r.item, r.age])).toEqual([["356700002", "Report Phone", 10], ["356700003", "Report Phone", 10]]);
+      expect(rep("expiry", { days: 60 }).rows.map((r) => [r.lot, r.item, r.expiry, r.days, r.qty])).toEqual([["LT-9", "Report Syrup", "15/01/2027", 26, 20]]);
+      expect(rep("expiry", { days: 10 }).rows).toEqual([]);
+      expect(rep("register", { fieldKey: job }).rows.map((r) => [r.value, r.status, r.age, r.party])).toEqual([["JC-77", "Not yet billed", 19, "Asha Stores"]]);
+      expect(rep("life", { fieldKey: imei, search: "356700001" }).rows.map((r) => [r.what, r.qty, r.party])).toEqual([["Bought", 1, "Tracked Supplier"], ["Sold", -1, "Asha Stores"]]);
+      const stock = rep("stock");
+      expect(stock.columns.map((c) => c.header)).toEqual(["Item", "IMEI", "Lot", "Quantity", "Value (₹)", "In stock since"]);
+      expect(stock.rows.map((r) => [r.item, r[`v_${imei}`], r[`v_${lot}`], r.qty])).toEqual([["Report Phone", "356700002", "", 1], ["Report Phone", "356700003", "", 1], ["Report Syrup", "", "LT-9", 20]]);
+
+      // Print: several numbers on a line are listed under the item, and the column says how many.
+      const line = kit.sqlite.prepare("SELECT description, custom_values_json AS customValuesJson FROM voucher_lines WHERE voucher_id = ?").get(bought.id) as { description: string | null; customValuesJson: string };
+      const display = { description: "Report Phone", hsnSac: null, qtyMilli: 3000, rateTenK: 0, discountPaise: 0, taxableValuePaise: 0, gstRateBps: 0, lineTotalPaise: 0, customValuesJson: line.customValuesJson };
+      const snap = [{ key: imei, label: "IMEI", fieldType: "text", showInPrint: true }];
+      expect(formatLineCell("item", display, snap)).toBe("Report Phone\nIMEI: 356700001, 356700002, 356700003");
+      expect(formatLineCell(`cf:${imei}`, display, snap)).toBe("3 (listed under the item)");
+    } finally {
+      kit.cleanup();
+    }
+  });
+});

@@ -396,6 +396,8 @@ export function InvoiceSheet({
                     fontVariantNumeric: isNumeric(c.key) ? "tabular-nums" : undefined,
                     fontWeight: c.key === "line_total" ? 600 : 400,
                     fontFamily: c.key === "hsn_sac" ? "monospace" : undefined,
+                    // Numbers listed under the item keep their own lines.
+                    whiteSpace: c.key === "item" || c.key === "description" ? "pre-line" : undefined,
                   }}
                 >
                   {cell(c.key, l)}

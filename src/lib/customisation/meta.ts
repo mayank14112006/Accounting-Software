@@ -205,6 +205,11 @@ const TAXABILITY_LABELS: Record<string, string> = {
   non_gst: "Non-GST",
 };
 
+const numbersOf = (v: unknown): string[] => (typeof v === "string" ? v.split(/[,;\n\t]+/).map((s) => s.trim()).filter(Boolean) : []);
+/** True for a value that holds several numbers typed or scanned into one line. */
+const manyNumbers = (v: unknown): boolean => typeof v === "string" && /[,;\n\t]/.test(v) && numbersOf(v).length > 1;
+const numbersText = (v: unknown): string => numbersOf(v).join(", ");
+
 /** Text for one cell of a saved bill line, for the detail screen, print and exports. */
 export function formatLineCell(
   columnKey: string,
@@ -215,8 +220,16 @@ export function formatLineCell(
   const x = custom.extras;
   switch (columnKey) {
     case "item":
-    case "description":
-      return line.description ?? "";
+    case "description": {
+      // Many numbers on one line (serial numbers, IMEIs) are listed under the item, so the
+      // number columns stay narrow. One number stays in its own column.
+      const under: string[] = [];
+      if (manyNumbers(x.serialNo)) under.push(`Serial no.: ${numbersText(x.serialNo)}`);
+      for (const f of lineFields) {
+        if (f.showInPrint && manyNumbers(custom.fields[f.key])) under.push(`${f.label}: ${numbersText(custom.fields[f.key])}`);
+      }
+      return under.length > 0 ? `${line.description ?? ""}\n${under.join("\n")}` : (line.description ?? "");
+    }
     case "hsn_sac":
       return line.hsnSac ?? "";
     case "qty":
@@ -252,7 +265,7 @@ export function formatLineCell(
     case "expiry":
       return x.expiryDate ? formatDateDDMMYYYY(x.expiryDate) : "";
     case "serial_no":
-      return x.serialNo ?? "";
+      return manyNumbers(x.serialNo) ? `${numbersOf(x.serialNo).length} (listed under the item)` : (x.serialNo ?? "");
     case "godown":
       return x.godown ?? "";
     case "mfg":
@@ -265,6 +278,7 @@ export function formatLineCell(
       if (columnKey.startsWith("cf:")) {
         const key = columnKey.slice(3);
         const def = lineFields.find((f) => f.key === key);
+        if (manyNumbers(custom.fields[key])) return `${numbersOf(custom.fields[key]).length} (listed under the item)`;
         return formatCustomValue(custom.fields[key], def?.fieldType);
       }
       return "";
