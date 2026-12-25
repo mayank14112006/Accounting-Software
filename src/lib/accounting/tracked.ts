@@ -60,7 +60,13 @@ const refuse = (message: string) => new AccountingError("VALIDATION_ERROR", mess
 const fmtQty = (milli: number) => String(Math.round(milli) / 1000);
 const dmy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 const isRealDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
-export const splitNumbers = (text: unknown): string[] => [...new Set(String(text ?? "").split(/[,;\n\t]+/).map((s) => s.trim()).filter(Boolean))];
+/** A typed value as text: words and numbers as they are, a list one on each line, anything else nothing. Control characters are dropped. */
+export const plain = (v: unknown): string => {
+  const t = typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").join("\n") : "";
+  // eslint-disable-next-line no-control-regex
+  return t.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trim();
+};
+export const splitNumbers = (text: unknown): string[] => [...new Set(plain(text).split(/[,;\n\t]+/).map((s) => s.trim()).filter(Boolean))];
 const norm = (s: string) => s.trim().toUpperCase();
 const safeJson = <T>(raw: string | null | undefined, fallback: T): T => {
   if (!raw) return fallback;
@@ -296,11 +302,11 @@ const parseSource = (raw: string | null | undefined): LineSource => {
 
 export function rawValue(field: TrackedField, src: { fields: Record<string, unknown>; extras: Record<string, unknown> }): string {
   const v = field.builtin ? src.extras[field.builtin] : src.fields[field.key];
-  return v === undefined || v === null ? "" : String(v).trim();
+  return plain(v);
 }
 const lotDates = (field: TrackedField, src: LineSource) => ({
-  expiry: String((field.builtin === "batchNo" ? src.extras.expiryDate : src.fields[`${field.key}_expiry`]) ?? "").trim(),
-  mfg: String((field.builtin === "batchNo" ? src.extras.mfgDate : src.fields[`${field.key}_mfg`]) ?? "").trim(),
+  expiry: plain(field.builtin === "batchNo" ? src.extras.expiryDate : src.fields[`${field.key}_expiry`]),
+  mfg: plain(field.builtin === "batchNo" ? src.extras.mfgDate : src.fields[`${field.key}_mfg`]),
   mrpPaise: Number((field.builtin === "batchNo" ? src.extras.mrpPaise : src.fields[`${field.key}_mrp`]) ?? 0) || 0,
 });
 
@@ -410,6 +416,11 @@ export function settleItem(sqlite: Database.Database, businessId: string, itemId
     const outward = m.qty < 0;
     const abs = Math.abs(m.qty);
     const isBill = m.type === "purchase" || m.type === "sale" || m.type === "sales_return" || m.type === "purchase_return";
+    if (!options.repair) {
+      for (const f of fields) {
+        if (splitNumbers(rawValue(f, src)).some((v) => v.length > 120)) throw refuse(`${where}: that ${low(f)} is too long. Use 120 letters or fewer.`);
+      }
+    }
 
     let parts: Array<{ values: Record<string, string>; qty: number; explicit: string[]; measures?: Record<string, number> }> = [];
     const stored =
@@ -783,12 +794,30 @@ export function settleVoucherNumbers(sqlite: Database.Database, businessId: stri
  * version that has tracked fields, and whenever a field's job, its items or a feature switch changes.
  */
 export function rebuildTracked(sqlite: Database.Database, businessId: string, itemIds?: readonly string[]): { items: number } {
-  const ids = itemIds ?? (sqlite.prepare("SELECT DISTINCT item_id AS id FROM stock_movements WHERE business_id = ?").all(businessId) as Array<{ id: string }>).map((r) => r.id);
+  const all = itemIds ?? (sqlite.prepare("SELECT DISTINCT item_id AS id FROM stock_movements WHERE business_id = ?").all(businessId) as Array<{ id: string }>).map((r) => r.id);
+  // Only items that a tracked field applies to, or that hold tracked rows from before, need working
+  // out. On large books most items are neither, and are settled in one statement.
+  const fields = loadTrackedFields(sqlite, businessId).filter((f) => STOCK_JOBS.includes(f.job));
+  const groupOf = sqlite.prepare("SELECT item_group AS grp FROM items WHERE id = ?");
+  const hasRows = sqlite.prepare("SELECT 1 FROM tracked_movements WHERE business_id = ? AND item_id = ? LIMIT 1");
+  const ids = all.filter((id) => {
+    if (hasRows.get(businessId, id)) return true;
+    if (fields.length === 0) return false;
+    const grp = (groupOf.get(id) as { grp: string | null } | undefined)?.grp ?? null;
+    return fields.some((f) => fieldApplies(f, { id, group: grp }));
+  });
   const run = sqlite.transaction(() => {
     for (const id of ids) {
       sqlite.prepare("DELETE FROM tracked_movements WHERE business_id = ? AND item_id = ? AND stock_movement_id IS NOT NULL").run(businessId, id);
       sqlite.prepare("UPDATE stock_movements SET tracked_done = 0 WHERE business_id = ? AND item_id = ?").run(businessId, id);
       settleItem(sqlite, businessId, id, { repair: true });
+    }
+    if (!itemIds) {
+      sqlite.exec("CREATE TEMP TABLE IF NOT EXISTS tracked_rebuilt (id TEXT PRIMARY KEY)");
+      sqlite.exec("DELETE FROM tracked_rebuilt");
+      const add = sqlite.prepare("INSERT OR IGNORE INTO tracked_rebuilt (id) VALUES (?)");
+      for (const id of ids) add.run(id);
+      sqlite.prepare("UPDATE stock_movements SET tracked_done = 1 WHERE business_id = ? AND tracked_done = 0 AND item_id NOT IN (SELECT id FROM tracked_rebuilt)").run(businessId);
     }
     sqlite.prepare("DELETE FROM tracked_balances WHERE business_id = ? AND qty_milli = 0 AND NOT EXISTS (SELECT 1 FROM tracked_movements t WHERE t.business_id = tracked_balances.business_id AND t.item_id = tracked_balances.item_id AND t.key = tracked_balances.key AND t.measure = tracked_balances.measure)").run(businessId);
   });

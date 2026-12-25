@@ -489,10 +489,13 @@ export function getEntryColumns(
   voucherType: VoucherType
 ): EntryColumnConfig[] {
   const features = getFeatureSwitches(db, businessId);
+  const trackedKeys = new Set(listFieldJobs(db, businessId).filter((j) => j.job !== "info" && j.job !== "qty").map((j) => j.fieldKey));
   const customLineFields = listCustomFields(db, businessId, {
     level: "voucher_line",
     voucherType,
-  });
+  })
+    // A field with a job for stock (a tracked field) is shown under each line whose item uses it, not as a column.
+    .filter((f) => !trackedKeys.has(f.fieldKey));
 
   const row = db
     .select()

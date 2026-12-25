@@ -151,7 +151,7 @@ export function setFieldJob(db: AppDb, businessId: string, fieldId: string, inpu
         : { mode: "all" };
   if (applies.mode === "groups" && (applies.groups ?? []).length === 0) throw new ValidationError("Choose at least one item group, or choose all items.");
   if (applies.mode === "items" && (applies.itemIds ?? []).length === 0) throw new ValidationError("Choose at least one item, or choose all items.");
-  const formula = input.job === "measure" && input.formula?.trim() ? input.formula.trim().slice(0, 200) : null;
+  const formula = input.job === "measure" && typeof input.formula === "string" && input.formula.trim() ? input.formula.trim().slice(0, 200) : null;
   const jobOptions = {
     ...(old.builtin ? { builtin: old.builtin } : {}),
     ...(old.builtin === "serialNo" ? { whenTyped: true } : {}),
@@ -198,7 +198,7 @@ export function issueNumbers(db: AppDb, businessId: string, fieldKey: string, va
   const sqlite = sqliteOf(db);
   const field = loadTrackedFields(sqlite, businessId).find((f) => f.key === fieldKey && f.job === "issued");
   if (!field) throw new ValidationError("That field has no register.");
-  const list = splitNumbers(Array.isArray(values) ? values.join("\n") : values);
+  const list = splitNumbers(Array.isArray(values) ? values.join("\n") : typeof values === "string" || typeof values === "number" ? String(values) : "").filter((v) => v.length <= 120);
   if (list.length === 0) throw new ValidationError(`Enter at least one ${field.label}.`);
   if (list.length > 5000) throw new ValidationError("Enter at most 5,000 numbers at a time.");
   return db.transaction((tx) => {
@@ -216,7 +216,7 @@ export function issueNumbers(db: AppDb, businessId: string, fieldKey: string, va
 /** Takes a free number out of the register. One that a bill has used stays. */
 export function withdrawNumber(db: AppDb, businessId: string, fieldKey: string, value: string): void {
   const sqlite = sqliteOf(db);
-  const row = sqlite.prepare("SELECT id, status FROM tracked_numbers WHERE business_id = ? AND field_key = ? AND value_norm = ?").get(businessId, fieldKey, value.trim().toUpperCase()) as { id: number; status: string } | undefined;
+  const row = sqlite.prepare("SELECT id, status FROM tracked_numbers WHERE business_id = ? AND field_key = ? AND value_norm = ?").get(businessId, fieldKey, String(value ?? "").trim().toUpperCase()) as { id: number; status: string } | undefined;
   if (!row) throw new NotFoundError("That number is not in the register.");
   if (row.status === "used") throw new ConflictError("That number has been billed. Cancel the bill first.");
   sqlite.prepare("DELETE FROM tracked_numbers WHERE id = ?").run(row.id);
@@ -232,9 +232,9 @@ export function listRegister(db: AppDb, businessId: string, fieldKey: string, op
     where.push("t.status = ?");
     params.push(opts.status);
   }
-  if (opts.search?.trim()) {
+  if (String(opts.search ?? "").trim()) {
     where.push("t.value_norm LIKE ?");
-    params.push(`%${opts.search.trim().toUpperCase()}%`);
+    params.push(`%${String(opts.search).trim().toUpperCase()}%`);
   }
   const total = (sqlite.prepare(`SELECT COUNT(*) AS n FROM tracked_numbers t WHERE ${where.join(" AND ")}`).get(...params) as { n: number }).n;
   const rows = sqlite
@@ -259,7 +259,7 @@ const qtyText = (milli: number) => (Math.round(milli) / 1000).toLocaleString("en
 export function valueState(db: AppDb, businessId: string, fieldKey: string, value: string, itemId?: string | null): { state: "in" | "out" | "never" | "free" | "used" | "unknown" | "lot"; words: string; voucherId?: string | null } {
   const sqlite = sqliteOf(db);
   const field = loadTrackedFields(sqlite, businessId).find((f) => f.key === fieldKey);
-  const v = value.trim();
+  const v = String(value ?? "").trim();
   if (!field || !v) return { state: "unknown", words: "" };
   if (NUMBER_JOBS.includes(field.job)) {
     const row = sqlite
@@ -313,7 +313,7 @@ export function listAvailable(db: AppDb, businessId: string, itemId: string, fie
   const fields = trackedFieldsOfItem(db, businessId, itemId);
   const field = fields.find((f) => f.key === fieldKey);
   if (!field) return [];
-  const q = (opts.search ?? "").trim().toUpperCase();
+  const q = String(opts.search ?? "").trim().toUpperCase();
   const rows = sqlite
     .prepare(
       `SELECT kv.value AS value, kv.key AS key, b.qty_milli AS qty, l.shown AS shown, l.expiry_date AS expiry, l.first_in_date AS firstIn
@@ -351,7 +351,7 @@ export function valueHistory(db: AppDb, businessId: string, fieldKey: string, va
        WHERE kv.business_id = ? AND kv.field_key = ? AND kv.value = ? ${itemId ? "AND kv.item_id = ?" : ""}
        ORDER BY t.movement_date, t.id`
     )
-    .all(...(itemId ? [businessId, fieldKey, value.trim().toUpperCase(), itemId] : [businessId, fieldKey, value.trim().toUpperCase()])) as Array<{
+    .all(...(itemId ? [businessId, fieldKey, String(value ?? "").trim().toUpperCase(), itemId] : [businessId, fieldKey, String(value ?? "").trim().toUpperCase()])) as Array<{
     date: string; qtyMilli: number; key: string; itemId: string; itemName: string; voucherId: string | null; voucherNumber: string | null; voucherType: string | null;
     partyName: string | null; movementType: string | null; rateTenK: number | null; transferId: string | null;
   }>;
@@ -403,7 +403,7 @@ export { keyText };
 
 /** Finds a tracked value (a number, a lot, a document number) by its start, for the search box. */
 export function searchTrackedValues(db: AppDb, businessId: string, query: string, limit = 6): Array<{ id: string; name: string; subtitle: string; href: string }> {
-  const q = query.trim().toUpperCase();
+  const q = String(query ?? "").trim().toUpperCase();
   if (q.length < 2) return [];
   const sqlite = sqliteOf(db);
   const fields = loadTrackedFields(sqlite, businessId);
@@ -467,7 +467,7 @@ export function numbersInStock(db: AppDb, businessId: string, fieldKey: string, 
   const sqlite = sqliteOf(db);
   const pageSize = Math.min(5000, Math.max(1, opts.pageSize ?? 50));
   const page = Math.max(1, opts.page ?? 1);
-  const q = (opts.search ?? "").trim().toUpperCase();
+  const q = String(opts.search ?? "").trim().toUpperCase();
   const base = `FROM tracked_key_values kv JOIN items i ON i.id = kv.item_id
      JOIN tracked_balances b ON b.business_id = kv.business_id AND b.item_id = kv.item_id AND b.key = kv.key AND b.measure = '' AND b.qty_milli > 0
      WHERE kv.business_id = ? AND kv.field_key = ? ${q ? "AND kv.value LIKE ?" : ""}`;

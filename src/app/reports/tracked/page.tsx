@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { PaginationBar } from "@/components/ui/pagination-bar";
 import { PrintReportButton } from "@/components/reports/print-report-button";
 import { SwitchedOff } from "@/components/ui/switched-off";
+import { RegisterForm } from "@/components/reports/register-form";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 export const dynamic = "force-dynamic";
@@ -22,10 +23,12 @@ export default async function TrackedReportsPage({ searchParams }: { searchParam
   const sp = await searchParams;
   const db = getDb();
   const { businessId } = ensureDefaultWorkspace(db);
-  if (!getFeatureSwitches(db, businessId).stock) return <SwitchedOff feature="stock" />;
   const jobs = listFieldJobs(db, businessId);
+  // With stock switched off the stock reports are hidden, but document numbers are still kept.
+  const stockOn = getFeatureSwitches(db, businessId).stock;
+  if (!stockOn && !jobs.some((j) => j.job === "once" || j.job === "issued")) return <SwitchedOff feature="stock" />;
   const usable = jobs.filter((j) => j.job !== "info" && j.job !== "qty");
-  const has = (list: string[]) => usable.some((j) => list.includes(j.job));
+  const has = (list: string[]) => usable.some((j) => list.includes(j.job) && (stockOn || j.job === "once" || j.job === "issued"));
   const views = [
     { key: "stock", label: "Stock by field", show: has(["piece", "lot", "kind", "place", "measure"]), jobs: ["piece", "lot", "kind", "place"] },
     { key: "numbers", label: "Numbers in stock", show: has(["piece"]), jobs: ["piece"] },
@@ -130,6 +133,10 @@ export default async function TrackedReportsPage({ searchParams }: { searchParam
         )}
         <Button type="submit" size="sm" variant="outline">Show</Button>
       </form>
+
+      {view.key === "register" && fieldChoices.find((f) => f.fieldKey === fieldKey)?.job === "issued" && (
+        <RegisterForm fieldKey={fieldKey} label={fieldChoices.find((f) => f.fieldKey === fieldKey)!.label} today={today} />
+      )}
 
       <Card className="overflow-hidden">
         {report.rows.length === 0 ? (

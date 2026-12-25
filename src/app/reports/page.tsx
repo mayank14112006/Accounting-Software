@@ -76,7 +76,7 @@ export default function ReportsHubPage() {
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (i) => allows(pageRule(`/reports/${i.key}`), actor) && (i.key !== "builder" || features.insights) && ((i.key !== "cost-centres" && i.key !== "budgets") || features.costCentres) && ((i.key !== "stock-summary" && i.key !== "stock-depth" && i.key !== "tracked") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
+      (i) => allows(pageRule(`/reports/${i.key}`), actor) && (i.key !== "builder" || features.insights) && ((i.key !== "cost-centres" && i.key !== "budgets") || features.costCentres) && ((i.key !== "stock-summary" && i.key !== "stock-depth") || features.stock) && ((i.key !== "gst-summary" && i.key !== "gstr2b" && i.key !== "gst-returns") || features.gst) && (i.key !== "tds" || features.tds)
     ),
   })).filter((s) => s.items.length > 0);
   return (

@@ -555,3 +555,55 @@ describe("Tracked fields: ready-made packs", () => {
     }
   }, 240_000);
 });
+
+describe("Tracked fields: no ordinary bad input is a server error", () => {
+  it("odd values in tracked boxes, registers and field set-up are refused in plain words or saved, never crashed on", () => {
+    const kit = setupTempDb();
+    try {
+      const imei = field(kit, "IMEI", { job: "piece", applies: { mode: "groups", groups: ["P"] } });
+      const lot = field(kit, "Lot", { job: "lot", hasExpiry: true, applies: { mode: "groups", groups: ["L"] } });
+      const size = field(kit, "Size", { job: "kind", options: ["S", "M"], applies: { mode: "groups", groups: ["L"] } });
+      const weight = field(kit, "Weight", { job: "measure", formula: "qty * (2", applies: { mode: "groups", groups: ["L"] } }, "number");
+      const gr = field(kit, "GR", { job: "issued" });
+      const phone = makeGoods(kit.db, "Odd Phone", 1800, 0);
+      const cloth = makeGoods(kit.db, "Odd Cloth", 500, 0);
+      setItemTracking(kit.db, BIZ, phone.id, { group: "P" });
+      setItemTracking(kit.db, BIZ, cloth.id, { group: "L" });
+      const { bill } = shop(kit);
+      const odd: unknown[] = ["", " ", "\n\n,,;", "a".repeat(5000), "💎💎", "' OR 1=1 --", '{"x":1}', "\u0000", 0, -1, 1.5, 1e21, true, null, ["a", "b"], { a: 1 }, "A,A,A", Array.from({ length: 3000 }, (_, i) => `N${i}`).join(",")];
+      let tries = 0;
+      const attempt = (fn: () => unknown) => {
+        tries += 1;
+        try {
+          fn();
+        } catch (e) {
+          const status = (e as { statusCode?: number }).statusCode;
+          const message = (e as Error).message ?? "";
+          expect(typeof status === "number" && status < 500, `server error: ${(e as Error).name}: ${message.slice(0, 160)}`).toBe(true);
+          expect(message, message).not.toMatch(/SQLITE|constraint|undefined|NaN|\[object|tracked_|_milli|qtyMilli/);
+        }
+      };
+      for (const v of odd) {
+        for (const type of ["purchase", "sales", "credit_note", "debit_note"] as const) {
+          attempt(() => bill(type, phone.id, 1_000, { [imei]: v }));
+          attempt(() => bill(type, cloth.id, 2_000, { [lot]: v, [size]: "M", [weight]: v, [`${lot}_expiry`]: v }));
+          attempt(() => bill(type, cloth.id, 2_000, { [lot]: "L1", [size]: v }));
+          attempt(() => bill(type, phone.id, 1_000, { [gr]: v }));
+        }
+        attempt(() => recordStockAdjustment(kit.db, BIZ, phone.id, { adjustmentDate: "2026-12-10", adjustmentType: "increase", qtyMilli: 1_000, rateTenK: 100_000, reason: "x" }, { tracked: { [imei]: v, nonsense: v } as Record<string, unknown> }));
+        attempt(() => recordStockAdjustment(kit.db, BIZ, cloth.id, { adjustmentDate: "2026-12-10", adjustmentType: "decrease", qtyMilli: 1_000, rateTenK: 100_000, reason: "x" }, { tracked: { [lot]: v, [size]: v } as Record<string, unknown>, confirmNegativeStock: true }));
+        attempt(() => issueNumbers(kit.db, BIZ, gr, v as string, { date: "2026-12-10" }));
+        attempt(() => issueNumbers(kit.db, BIZ, "no_such_field", "X", { date: "2026-12-10" }));
+        attempt(() => setItemTracking(kit.db, BIZ, phone.id, { lotRule: v as "ask" }));
+        attempt(() => setFieldJob(kit.db, BIZ, "no_such_field", { job: "lot" }));
+        attempt(() => setFieldJob(kit.db, BIZ, listFieldJobs(kit.db, BIZ).find((j) => j.fieldKey === size)!.fieldId, { job: v as "kind", options: [v as string] }));
+        attempt(() => valueState(kit.db, BIZ, imei, v as string, phone.id));
+        attempt(() => listAvailable(kit.db, BIZ, phone.id, imei, { search: v as string }));
+      }
+      expect(tries).toBeGreaterThan(400);
+      assertAllInvariants(kit.db, kit.sqlite);
+    } finally {
+      kit.cleanup();
+    }
+  }, 240_000);
+});

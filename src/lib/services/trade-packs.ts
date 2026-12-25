@@ -248,7 +248,10 @@ const TRACKED_PACKS: TradePack[] = [
       { level: "voucher_line", key: "roll_no", label: "Roll / than no.", type: "text", voucherTypes: BOTH, showInPrint: true, job: { job: "lot" } },
       { level: "voucher_line", key: "metres", label: "Metres", type: "number", voucherTypes: BOTH, showInPrint: true, job: { job: "measure" } },
     ],
-    nextSteps: ["Type the roll number and its metres on each purchase line. A sale names the roll it is cut from and the metres cut."],
+    nextSteps: [
+      "Type the roll number and its metres on each purchase line. A sale names the roll it is cut from and the metres cut.",
+      "Enter the rolls you already have from each item's page: Adjust stock, once for each roll.",
+    ],
   }),
   plainPack({
     key: "jewellery",
@@ -288,7 +291,10 @@ const TRACKED_PACKS: TradePack[] = [
       { level: "voucher_line", key: "part_no", label: "Part no.", type: "text", voucherTypes: BOTH, showInPrint: true },
       { level: "voucher_line", key: "rack", label: "Rack", type: "select", options: ["Counter", "Rack A", "Rack B", "Rack C", "Store"], voucherTypes: BOTH, job: { job: "place" } },
     ],
-    nextSteps: ["Change the list of racks under Settings > Customise > Your fields. Stock with no rack named is taken as at the first one."],
+    nextSteps: [
+      "Change the list of racks under Settings > Customise > Your fields. Stock with no rack named is taken as at the first one.",
+      "Type the maker's part number on a line when you want it printed; it is found by the search box.",
+    ],
   }),
   plainPack({
     key: "grain",
@@ -413,7 +419,8 @@ function walk(db: AppDb, businessId: string, pack: TradePack, apply: boolean): P
     if (existing.some((e) => e.level === f.level && e.fieldKey === f.key)) steps.push({ label, state: "there" });
     else {
       steps.push({ label, state: "new" });
-      if (f.level === "voucher_line") addedFieldColumns.add(`cf:${f.key}`);
+      // A field with a job for stock is shown under each line whose item uses it, not as a column.
+      if (f.level === "voucher_line" && (!f.job || f.job.job === "info" || f.job.job === "qty")) addedFieldColumns.add(`cf:${f.key}`);
       if (apply) {
         createCustomField(db, businessId, {
           level: f.level,

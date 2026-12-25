@@ -24,10 +24,12 @@ describe("Stage 10 trade packs", () => {
       expect(listCustomFields(db, BIZ, { includeInactive: true })).toEqual([]);
       const before = getFeatureSwitches(db, BIZ);
       const packs = listTradePacks(db, BIZ);
-      expect(packs.map((p) => p.key)).toEqual(["pharma", "fmcg", "dimensions", "services"]);
+      // The first four packs, then the tracked-field packs added later.
+      expect(packs.map((p) => p.key)).toEqual(["pharma", "fmcg", "dimensions", "services", "mobiles", "garments", "steel", "cloth", "jewellery", "vehicles", "autoparts", "grain", "transport", "jobwork"]);
       for (const p of packs) {
         expect(p.appliedOn).toBeNull();
-        expect(p.steps.filter((s) => s.state === "new").length).toBeGreaterThan(5);
+        // The smallest packs (cloth, auto parts) set up a feature, two fields and a print layout.
+        expect(p.steps.filter((s) => s.state === "new").length).toBeGreaterThan(2);
         expect(p.nextSteps.length).toBeGreaterThan(1);
         // No developer wording reaches the screen.
         for (const s of p.steps) expect(s.label).not.toMatch(/cf:|_|voucher_|sqlite|json/i);
